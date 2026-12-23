@@ -1,0 +1,109 @@
+# AI Cam design
+
+Reference: `design/study/viewfinder-states.png` (our own drawn study of five viewfinder states). Values are dp unless noted.
+
+## Principles
+1. **Two frames become one.** The rangefinder merge is the signature. Boldness goes there.
+2. **The photo stays clean.** No glow, tint or dot grid over the live view. One exception: the scanning dots, for the 1 to 4 seconds a scan lasts.
+3. **Colour says where you are.** One job per colour, at most two coloured cards on a screen.
+4. **Dots are measurements.** Numbers, scales and levels are dots. Words never are.
+5. **One ring for every value.**
+
+## Colour
+| Token | Hex | Job | On black |
+|---|---|---|---|
+| Black | `#000000` | every background | |
+| Surface | `#141416` | round buttons, pills | |
+| White | `#FFFFFF` | text, dots, shutter | 21:1 |
+| Muted | `#9A9AA2` | secondary text; nothing darker | 7.5:1 |
+| Lime | `#E3EE4A` | current value mark only | 16.6:1 |
+| Orchid | `#D85A9E` | the coach | 5.9:1 |
+| Indigo | `#3A3FB8`, rim `#8F8CE0` | Pro and video | 2.6:1, rim 7.0:1 |
+| Ember | `#F0532D` | recording, warnings, delete | 6.0:1 |
+| Sand | `#E9C48A` | Looks and editor | 12.7:1 |
+| Graphite | `#3A3A3E` | neutral cards | |
+
+- Indigo is a glow, never text or an icon. Use the rim tone for those.
+- **Text sits in the dark middle of a card, never on the rim.** White on orchid is 3.6:1 and on ember 3.5:1; muted on either is about 1.3:1. Muted text is allowed only over black, Surface or a card core.
+- Never colour alone: orchid is also dotted, recording also has a word and a clock, warnings also have text.
+
+## Glow card
+Squircle, corner 34, p-norm exponent 2.7. Colour is strongest at the rim and falls to near-black.
+
+For each pixel, `d` is the distance in from the edge of a squircle with radius `min(0.42h, 96)`, so the dark centre is softly rounded.
+```
+v     = y / height
+depth = (1.05 - 0.6 * smoothstep(v)) * min(height, 190) * 0.46   // deep at the top, shallow at the foot
+e     = 1 - (1 - clamp(d / depth))^1.7
+colour = core + (rim - core)*(1-e)^1.5 + (turn - core)*(1-e)*e*1.5   + about 1 level of noise against banding
+```
+| Card | Rim | Turn (hue shifted) | Core |
+|---|---|---|---|
+| Graphite | 78,78,84 | 36,36,40 | 9,9,10 |
+| Orchid | 216,90,158 | 104,34,112 | 20,5,17 |
+| Ember | 240,83,45 | 128,34,20 | 22,6,4 |
+| Indigo | 143,140,224 | 58,63,184 | 7,8,24 |
+| Sand | 233,196,138 | 122,78,40 | 18,12,7 |
+ Render once per size and colour into a small bitmap, scale up, clip to the squircle. A card changes colour by cross-fading two bitmaps over 240 ms. A flat gradient or a coloured outline is wrong.
+
+## Dots
+- **Digits:** 5x7 grid, dot radius 0.41 of the pitch. Pitch 4 for ring values, 6 for the recording clock, up to 24 for the countdown. Set: `0-9 . : x + - / s`.
+- Units, `Auto`, `K`, `EV`, `ISO` and `f` are Urbanist beside the digits.
+- Changing value: dots switch one by one, 120 ms in total. While the ring is moving fast they switch at once, so the number never lags the finger.
+- Not used below 24 sp. TalkBack reads the whole value as normal text.
+- **Scales:** pitch 9, radius 1.3, every fifth 2.1, fading towards the ends. Current value is a lime line 2.6 wide, 18 tall.
+- **Background grid:** pitch 9, white at 7%, empty black areas only.
+
+## Type: Urbanist (OFL), Latin subset, weight axis
+| Role | Size / weight |
+|---|---|
+| Coach line, screen title | 24 / 600 |
+| Mode, value unit | 16 to 17 / 600 to 700 |
+| Body, buttons | 14 to 16 / 500 to 600 |
+| Smallest allowed | 14 |
+
+Urbanist has **no tabular figures** (its 1 is less than half as wide as its 0). Changing small numbers are drawn with each digit centred in a fixed 0.6 em cell.
+Sentence case everywhere.
+
+## Icons
+24 grid, 1.7 stroke, round caps and joins, no fills. No sparkles. The coach icon is two overlapping frames.
+
+## Frames
+- **Fixed frame:** white corners, 2.2 stroke, radius 16, soft dark edge. Idle: 1.6 and 60%.
+- **Ghost frame:** three layers, so it reads on warm clouds, snow and night. An orchid line; a thin dark outline around it; a fine light line on its inner edge. The orchid layer is dotted while far away and closes to solid as the frames approach. Widths: outline 6.6 at 82%, orchid 4.4, light edge 1.1 set 2.9 inwards.
+- Test it on bright, dark, busy and pink/orange scenes. The outline carries it on snow, the light edge at night, both on orange.
+- **Sample label:** a small dark pill inside the view. It goes away with the live camera.
+- Both take the size of the final crop when guiding starts, so they can truly coincide.
+- As they approach, the dots close up and the corners lean towards each other. Pull starts within 48 and is strongest within 16.
+- Merge: dots lock into one closed white line, one firm haptic, then the view zooms to the crop in about 420 ms.
+
+## Ring
+Horizontal dotted scale. Inertia, snap at real stops, light haptic per detent, firm at natural stops (1x, 0 EV, Auto). Double tap resets to auto. Lens stops are printed on the scale and tappable. While the coach guides, the scale shows how far the two frames are apart.
+
+## Viewfinder layout
+Tall phone (412x915): status, top line 48, live view 396 wide at the photo's ratio, gap 8, control card 212, mode strip.
+Short phone (360x640): the top line becomes a column beside the live view. Otherwise a 3:4 picture leaves no room for controls.
+At text sizes above 130%, and on cards under 330 wide, the coach button takes its own full-width row above the shutter.
+Landscape: card on the thumb side, live view fills the height. Left-handed layout mirrors it.
+
+| Control card | When |
+|---|---|
+| Graphite | default |
+| Orchid | coach scanning, guiding, almost, merged, ready, lost |
+| Indigo | Pro and Video |
+| Ember | recording |
+
+The live view has rounded corners; the saved photo does not. The corners hidden by the squircle are still in the saved picture.
+
+## Motion, haptics, sound
+- Springs, short and firm. No decorative bounce. Response within one frame.
+- Shutter: frame closes and opens in 120 ms, then the photo shrinks into the thumbnail.
+- Four haptics: detent, frames merged, shutter, level reached.
+- Mechanical shutter sound, can be turned off.
+- "Remove animations" on: cross-fades of 0 ms, dots do not travel, merge is a cut plus the haptic.
+
+## Editor and gallery
+Everything touching the photo is black or graphite. Sand glow only on the Looks card. Gallery is black.
+
+## Avoid
+Glass panels, glowing buttons, all-caps labels, tiny grey text, emoji, fake camera-body textures, rows of identical cards.
