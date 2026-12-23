@@ -41,6 +41,7 @@ fun why(f: Frame): List<Pair<String, String>> = buildList {
     n.parts.forEach { (name, v) -> add("  $name" to "$v") }
     add("Zoom" to "%.1fx".format(Locale.ROOT, n.zoom) + (n.lens?.let { ", $it" } ?: ""))
     n.way?.let { add("Taken with" to it) }
+    if (n.outOf > 1) add("Chosen from" to "${n.outOf} photos in a row")
     if (n.merged > 1) add("Photos merged" to "${n.merged}")
     if (f.width > 0) add("Size" to "${f.width} x ${f.height} pixels")
     if (f.saved != null) if (f.steps.isEmpty()) add("Edits" to "None") else f.steps.forEach { (a, b) -> add(a to b) }

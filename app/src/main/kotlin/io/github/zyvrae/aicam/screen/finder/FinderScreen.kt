@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -234,6 +235,9 @@ private fun OptionsLine(state: FinderState, vertical: Boolean, modifier: Modifie
                 }
             }
             add { Press("Picture shape ${state.ratio.title}", { state.ratio = Ratio.entries[(state.ratio.ordinal + 1) % 4] }) { Words(state.ratio.title, Type.Label, maxLines = 1) } }
+            if (!state.live || state.capabilities.hasFront && state.capabilities.hasBack) add {
+                Press(if (state.live) "Switch camera" else "Next sample scene", state::flip) { Glyph(Icon.Flip) }
+            }
             // Looks cannot be drawn over the live camera yet, so they are offered on the sample scenes only.
             if (!state.live) add {
                 val names = listOf(null) + SampleLooks.names
@@ -265,7 +269,6 @@ private fun Tray(state: FinderState, onDebug: (() -> Unit)?) = FlowRow(
     Modifier.fillMaxWidth().background(Color(0xF0000000), Squircle(28.dp)).verticalScroll(rememberScrollState()).padding(14.dp),
     Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Arrangement.spacedBy(8.dp),
 ) {
-    if (state.mode.coached) Chip("Auto shutter", state.autoShutter, { state.chooseAutoShutter(!state.autoShutter) })
     if (state.mode.coached) Chip("Auto zoom", state.autoZoom, { state.chooseAutoZoom(!state.autoZoom) })
     Chip("Grid", state.grid, { state.grid = !state.grid })
     Chip("Level", state.levelOn, { state.levelOn = !state.levelOn })
@@ -328,9 +331,9 @@ private fun ControlCard(
                     }
                 } else Row(Modifier.align(Alignment.CenterStart), Arrangement.spacedBy(if (narrow) 4.dp else 10.dp)) {
                     Thumbnail(state, onThumb)
-                    if (!stacked) FlipButton(state)
+                    if (!stacked) AutoButton(state)
                 }
-                if (stacked && !state.recording) FlipButton(state, Modifier.align(Alignment.CenterEnd))
+                if (stacked && !state.recording) AutoButton(state, Modifier.align(Alignment.CenterEnd))
                 Shutter(look, state::press, Modifier.align(Alignment.Center), shutter, if (state.autoArmed) ({ state.autoFill }) else null)
                 if (!stacked && !state.recording) coachButton(Modifier.align(Alignment.CenterEnd).width(if (narrow) 114.dp else 140.dp))
             }
@@ -338,11 +341,21 @@ private fun ControlCard(
     }
 }
 
+/** The photo takes itself, or it does not. Says which in words, as colour alone is easy to misread. */
 @Composable
-private fun FlipButton(state: FinderState, modifier: Modifier = Modifier) {
-    val both = state.capabilities.hasFront && state.capabilities.hasBack
-    if (state.live && !both) return
-    RoundButton(Icon.Flip, if (state.live) "Switch camera" else "Next sample scene", state::flip, modifier)
+private fun AutoButton(state: FinderState, modifier: Modifier = Modifier) {
+    if (!state.live || !state.mode.coached) return
+    val on = state.autoShutter
+    Press(if (on) "Auto shutter, on" else "Auto shutter, off", { state.chooseAutoShutter(!on) }, modifier) {
+        Column(
+            Modifier.defaultMinSize(48.dp, 48.dp).background(if (on) Ink.White else Ink.Surface, remember { Squircle(16.dp) }).padding(horizontal = 9.dp),
+            Arrangement.Center, Alignment.CenterHorizontally,
+        ) {
+            val ink = if (on) Ink.Black else Ink.White
+            Words("Auto", Type.Button, color = ink, maxLines = 1)
+            Words(if (on) "on" else "off", Type.Button, color = ink.copy(alpha = .75f), maxLines = 1)
+        }
+    }
 }
 
 /** One ring, and a word for each thing it can turn. */
@@ -407,7 +420,13 @@ private fun CoachInfo(state: FinderState) = Column(horizontalAlignment = Alignme
         CoachPhase.Guiding -> state.direction
         CoachPhase.Almost -> "Almost there"
         CoachPhase.Merged -> "That's it"
-        CoachPhase.Ready -> if (state.tooFar) StepCloser else if (target?.good == true) "Already a good shot" else target?.tip ?: "Take the photo"
+        CoachPhase.Ready -> when {
+            state.tooFar -> StepCloser
+            !state.live -> if (target?.good == true) "Already a good shot" else target?.tip ?: "Take the photo"
+            // Only the score may say so.
+            state.goodShot -> "Good shot"
+            else -> target?.tip.takeIf { target?.good != true } ?: state.missing?.fix ?: "Take the photo"
+        }
         CoachPhase.Lost -> state.direction
         CoachPhase.NothingFound -> "No clear shot here"
         CoachPhase.Offline -> "No connection"

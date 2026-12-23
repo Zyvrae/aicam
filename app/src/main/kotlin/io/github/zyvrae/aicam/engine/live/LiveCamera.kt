@@ -228,6 +228,8 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     private fun selector() = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
 
     /** Photos: the largest size the camera takes at its normal speed, with its best quality. Only bursts put speed first. */
+    override val way get() = if (quick) "Fast mode, for people who move" else "Best quality"
+
     private fun still(): ImageCapture {
         val builder = ImageCapture.Builder().setJpegQuality(97)
             .setCaptureMode(if (quick) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY else ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)

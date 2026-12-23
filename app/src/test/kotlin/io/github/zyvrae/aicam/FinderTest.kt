@@ -377,7 +377,7 @@ class FinderTest {
         override suspend fun best(films: List<Film>): Int { bursts += films.size; return best }
     }
 
-    private fun people(camera: StillCamera, store: StillStore = StillStore(), memory: Memory = Memory.Short(), engine: CoachEngine? = null, chooser: Chooser = Chooser()) {
+    private fun people(camera: StillCamera, store: StillStore = StillStore(), memory: Memory = Memory.Short().apply { autoShutter = true }, engine: CoachEngine? = null, chooser: Chooser = Chooser()) {
         compose.setContent { Finder(engine = engine, camera = camera, now = { compose.mainClock.currentTime }, store = store, memory = memory, faces = chooser) { state = it } }
         compose.waitForIdle()
     }
@@ -397,6 +397,35 @@ class FinderTest {
         assertEquals("once is enough for one view", 1, store.photos.size)
         see(camera, 5_000) { listOf(face(.5f, .36f, .17f), face(.2f, .4f, .16f, id = 2)) }
         assertEquals("someone joined: a new photo", 2, store.photos.size)
+    }
+
+    @Test fun `the auto button is off at first, says what it does, and remembers`() {
+        val memory = Memory.Short(); val camera = StillCamera()
+        people(camera, memory = memory)
+        see(camera, 6_000) { listOf(face(.5f, .36f, .17f)) }
+        assertEquals("off until asked", 0, camera.shots)
+        tap("Auto shutter, off")
+        says("Takes the photo when it looks good")
+        assertTrue(memory.autoShutter)
+        see(camera, 4_000) { listOf(face(.5f, .36f, .17f)) }
+        assertTrue(camera.shots >= 3)
+        tap("Auto shutter, on")
+        assertFalse(memory.autoShutter)
+    }
+
+    @Test fun `it says the one thing that is missing, and good shot only when it is`() {
+        val camera = StillCamera(); val store = StillStore()
+        people(camera, store)
+        see(camera, 5_000) { listOf(face(.5f, .36f, .17f, light = 30f)) }
+        assertEquals(io.github.zyvrae.aicam.coach.Part.Light, state.missing)
+        compose.onNodeWithText("Good shot, hold still", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals(0, camera.shots)
+        see(camera, 900) { listOf(face(.5f, .36f, .17f, light = 140f)) }
+        says("Good shot, hold still")
+        see(camera, 1_500) { listOf(face(.5f, .36f, .17f, light = 140f)) }
+        val note = store.kept.values.single().note
+        assertTrue("$note", note.byItself && note.score!! >= 80 && note.parts.any { it.first == "Light on the face" } && note.outOf >= 3)
+        assertNull("no service was asked", note.service)
     }
 
     @Test fun `movement, a tap and the switch all stop it`() {
@@ -681,7 +710,7 @@ class FinderTest {
         open({ CoachResult.Found(listOf(CoachTarget(.5f, .5f, 1f, "Sea", "Hold still", good = true))) }, StillCamera())
         tap("Find the shot")
         until(CoachPhase.Ready, 3000)
-        says("Already a good shot"); says("Hold still")
+        says("Good shot"); says("Hold still")
         assertEquals(1f, state.zoom.value, .001f)
     }
 

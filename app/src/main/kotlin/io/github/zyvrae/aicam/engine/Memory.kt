@@ -21,7 +21,7 @@ interface Memory {
 
     /** Forgets everything when the app closes. */
     class Short(override var told: Boolean = true, override var autoZoom: Boolean = true) : Memory {
-        override var autoShutter = true
+        override var autoShutter = false
         override var privateOnly = true
         override var album = true
         override var left = 0
@@ -33,7 +33,7 @@ class PhoneMemory(context: Context) : Memory {
     private val kept = context.getSharedPreferences("aicam", Context.MODE_PRIVATE)
     override var told by flag("coach_told", false)
     override var autoZoom by flag("auto_zoom", true)
-    override var autoShutter by flag("auto_shutter", true)
+    override var autoShutter by flag("auto_shutter", false)
     override var privateOnly by flag("private_only", true)
     override var album by flag("album_told", false)
     override var left by number("scans_left")

@@ -9,6 +9,8 @@ import kotlin.math.abs
 data class CoachTarget(val x: Float, val y: Float, val zoom: Float, val subject: String?, val tip: String?, val good: Boolean = false,
     /** A Look the scan suggests for the finished photo, and how strong, 0 to 1. */
     val look: String? = null, val lookStrength: Float = 0f,
+    /** Why this is a good photo, in the service's own short words. */
+    val reason: String? = null,
 )
 
 /** What the coach can answer. */

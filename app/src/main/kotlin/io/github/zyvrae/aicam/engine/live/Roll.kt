@@ -136,7 +136,7 @@ class Roll(private val folder: File, private val looks: () -> Looks, private val
         fun write(f: Frame): JSONObject {
             val n = f.note
             val note = JSONObject().put("byItself", n.byItself).putOpt("service", n.service).put("phone", n.phone).putOpt("idea", n.idea).putOpt("reason", n.reason)
-                .putOpt("score", n.score).put("parts", pairs(n.parts)).putOpt("wish", n.wish).put("zoom", n.zoom.toDouble()).putOpt("lens", n.lens).putOpt("way", n.way).put("merged", n.merged)
+                .putOpt("score", n.score).put("parts", pairs(n.parts)).putOpt("wish", n.wish).put("zoom", n.zoom.toDouble()).putOpt("lens", n.lens).putOpt("way", n.way).put("outOf", n.outOf).put("merged", n.merged)
             return JSONObject().put("edit", write(f.edit)).put("note", note).putOpt("saved", f.saved?.toString()).putOpt("savedEdit", f.savedEdit?.let(::write))
                 .put("width", f.width).put("height", f.height).put("steps", pairs(f.steps))
         }
@@ -147,7 +147,7 @@ class Roll(private val folder: File, private val looks: () -> Looks, private val
                 id, edit(o.getJSONObject("edit")),
                 Note(
                     n.getBoolean("byItself"), n.text("service"), n.getBoolean("phone"), n.text("idea"), n.text("reason"), if (n.isNull("score")) null else n.getInt("score"),
-                    n.pairs("parts").map { it.getString(0) to it.getInt(1) }, n.text("wish"), n.getDouble("zoom").toFloat(), n.text("lens"), n.text("way"), n.getInt("merged"),
+                    n.pairs("parts").map { it.getString(0) to it.getInt(1) }, n.text("wish"), n.getDouble("zoom").toFloat(), n.text("lens"), n.text("way"), n.getInt("outOf"), n.getInt("merged"),
                 ),
                 o.text("saved")?.let(Uri::parse), o.optJSONObject("savedEdit")?.let(::edit), o.optInt("width"), o.optInt("height"),
                 o.pairs("steps").map { it.getString(0) to it.getString(1) },

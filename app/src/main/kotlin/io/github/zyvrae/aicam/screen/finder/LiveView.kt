@@ -86,7 +86,7 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
         while (true) withFrameNanos { clock = (it - start) / 1e9f }
     }
     if (state.watching) PhoneMotion(state)
-    if (live && state.anyone) PhoneLean(state)
+    if (live && (state.anyone || state.coach.phase == CoachPhase.Ready)) PhoneLean(state)
     if (state.autoArmed) LaunchedEffect(state) { try { while (true) { state.tickAuto(); delay(33) } } finally { state.tickAuto() } }
     if (phase.tracking) LaunchedEffect(state) { while (true) { state.follow(); delay(33) } }
 
@@ -146,7 +146,7 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
             state.mode == Mode.Night -> if (state.capabilities.nightBoost) "Brightened for the dark" else "Night photos come later"
             else -> null
             // One hint at a time. With a frame on screen the words are in the card below.
-        } ?: if (live && shown && !state.coach.active) state.hint ?: "Hold still".takeIf { state.filling && !state.closer } else null
+        } ?: if (live && shown && !state.coach.active) state.hint ?: if (!state.autoArmed) null else if (state.filling && state.goodShot) "Good shot, hold still" else state.missing?.fix else null
         Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp, start = 12.dp, end = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
             val links = LocalUriHandler.current
             state.qr?.let { QrChip(it, { links.openUri(it) }, { state.qr = null }) }

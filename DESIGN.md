@@ -104,6 +104,9 @@ Landscape: card on the thumb side, live view fills the height. Left-handed layou
 | Indigo | Pro and Video |
 | Ember | recording |
 
+**Auto button:** beside the shutter, "Auto" over "on" or "off". White when on. It is the only switch for the auto shutter. In large text it stands on the other side of the shutter. The button to switch cameras is in the line of options.
+**After a photo** the finished picture covers the live view only, with Save and Delete at its foot. The shutter below stays free. A small number on the last photo counts what is not saved yet.
+
 The live view has rounded corners; the saved photo does not. The corners hidden by the squircle are still in the saved picture.
 
 ## Motion, haptics, sound

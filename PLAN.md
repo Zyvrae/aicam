@@ -98,12 +98,15 @@ What was wrong, checked in the code: automatic zoom went to about 2x, which enla
 - **Ten Looks** are real tables, made by `scripts/looks.py`. A scan may suggest one. Live Looks in the viewfinder come later.
 - **Originals** stay untouched in the app's own storage, with a small file of what happened. The newest 100 of saved photos are kept, and every photo that is not saved yet.
 - **The photo view:** hold to see the original, an Auto dial, a Look with its strength, and Off. Saving again writes over the app's own copy in the gallery.
+- **Auto shutter** has its own button beside the shutter, off at first. It waits for a score of 80 of 100 that has stopped rising. The score is made of: everybody inside, framing, level, light on the face, eyes open, face sharp, phone steady. One bad part cannot be made up for by the others. A dark face counts as badly lit only with the light behind it, never for dark skin. With people it takes 3 to 5 photos and keeps the best.
+- **One photo per scene.** No second one until the people or the view have clearly changed for 1.2 s, or the user taps.
+- **While it waits** it names the one part that is missing most. "Good shot" is said only from 80.
 
 ### Decided at stage 1
 - **Face finder:** YuNet, a tiny open model (212 KB, BSD-3), run by our own code. Google's ML Kit was dropped because it brings a part that uploads usage data. The phone's own face finder gives no eyes and no direction and can't be tried on stored pictures, so it only shows its count in the debug display, to compare.
 - **Without a scan:** in Photo, a ghost frame appears after half a second if a clearly better framing exists. The cross on the picture sends it away until the people or the view change. "Find the shot" stays one tap away.
 - **Faces far away** mean the view matters: "Family and view" first, "Closer" as the other idea. If they already stand well no frame appears, only a "Closer" button.
-- **Auto shutter:** calm for 0.3 s, then one second of the ring. Once per framing. With people 3 to 5 photos, and the best is kept. A press of the shutter is always one immediate photo. Off while the timer is on.
+- **Auto shutter:** see build 5.
 - **Open eyes** are judged against the same face a moment ago. After 4 s it stops waiting: dark glasses must not block the photo.
 - **Light:** only faces in shadow with bright surroundings are lifted, by at most 1.7 EV. Nobody is brightened for having dark skin.
 - **Hints in this order:** someone cut off, tilted, horizon through heads, faces too dark.

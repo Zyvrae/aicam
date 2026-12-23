@@ -58,6 +58,8 @@ interface CameraEngine {
     val dim: Boolean
     /** Photos one after the other, without waiting to measure again. For bursts of people, who move. */
     var quick: Boolean
+    /** How photos are taken now, in words. Null if nothing is known. */
+    val way: String? get() = null
 
     /** Draws the live picture. */
     @Composable fun Viewfinder(modifier: Modifier)

@@ -28,6 +28,8 @@ data class Note(
     val zoom: Float = 1f, val lens: String? = null,
     /** How the phone took it: "Best quality", "HDR by the phone". */
     val way: String? = null,
+    /** The best of this many, taken in a row. */
+    val outOf: Int = 1,
     /** Photos laid over each other. 1 is a single one. */
     val merged: Int = 1,
 )

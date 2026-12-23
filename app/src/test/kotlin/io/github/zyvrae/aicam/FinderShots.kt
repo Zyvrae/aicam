@@ -102,7 +102,8 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         val camera = StillCamera(scene)
         val store = StillStore()
         lateinit var state: FinderState
-        compose.setContent { Finder(scene, camera = camera, now = { compose.mainClock.currentTime }, store = store) { state = it } }
+        val memory = io.github.zyvrae.aicam.engine.Memory.Short().apply { autoShutter = true }
+        compose.setContent { Finder(scene, camera = camera, now = { compose.mainClock.currentTime }, store = store, memory = memory) { state = it } }
         fun save(name: String) = compose.onRoot().captureRoboImage("build/shots/people-$phone-$name.png")
         fun see(ms: Int, vararg f: io.github.zyvrae.aicam.coach.Face) = repeat(ms / 80) {
             compose.runOnIdle { state.shaken(.01f); camera.faceWatcher?.invoke(io.github.zyvrae.aicam.engine.FaceFrame(f.toList(), android.os.SystemClock.elapsedRealtimeNanos() + it, .75f, LumaGrid(48, 64), 33, 384, f.size)) }
