@@ -41,7 +41,14 @@ class Film(
     val jpeg: ByteArray, val turn: Int, val mirror: Boolean,
     /** More photos of the same moment, to take the grain out of this one. */
     val others: List<ByteArray> = emptyList(),
-)
+    /** The live frame of that moment, upright and unmirrored, to compare shapes with. */
+    val seen: LumaGrid? = null,
+    val from: Source? = null,
+) {
+    /** How much too wide the camera made the photo, held upright. It is corrected by this. */
+    @Volatile var stretch = 1f
+    fun with(others: List<ByteArray>) = Film(jpeg, turn, mirror, others, seen, from)
+}
 
 /** What a lock really holds on this phone. */
 data class Held(val focus: Boolean = false, val brightness: Boolean = false)
@@ -59,8 +66,6 @@ interface CameraEngine {
 
     /** So little light that enlarging the picture would mostly enlarge its grain. */
     val dim: Boolean
-    /** Photos one after the other, without waiting to measure again. For bursts of people, who move. */
-    var quick: Boolean
     /** How photos are taken now, in words. Null if nothing is known. */
     val way: String? get() = null
     /** The phone's own processing that is on now, in words, or null. One photo then holds what a burst would. */
@@ -69,6 +74,18 @@ interface CameraEngine {
     val session: Int get() = 0
     /** Which of the phone's own processing to use, if it has any that leaves the rest working. */
     fun enhance(kind: Enhance) = Unit
+    /** What is known about stretched pictures on this phone. The camera chooses its sizes by it. */
+    var shapes: Shapes?
+        get() = null
+        set(_) {}
+    /** The camera, sizes and lens in use now. */
+    val source: Source? get() = null
+    /** Starts again with other sizes if those in use turned out to be stretched. */
+    fun refit() = Unit
+    /** Called off the main thread with a small upright copy of the live picture about ten times a second, while set. Not reused soon. */
+    var outlines: ((LumaGrid) -> Unit)?
+        get() = null
+        set(_) {}
     /** What the phone says about each of its cameras, one line each. For the phone report. */
     fun facts(): List<String> = emptyList()
     /** The last thing that went wrong, as a short code. */

@@ -70,18 +70,21 @@ import io.github.zyvrae.aicam.engine.NoKeep
 import io.github.zyvrae.aicam.engine.Note
 import io.github.zyvrae.aicam.engine.finish.Edit
 import io.github.zyvrae.aicam.engine.Glimpse
+import io.github.zyvrae.aicam.engine.LiveShape
 import io.github.zyvrae.aicam.engine.LongLens
 import io.github.zyvrae.aicam.engine.Manual
 import io.github.zyvrae.aicam.engine.Memory
 import io.github.zyvrae.aicam.engine.NotSaved
 import io.github.zyvrae.aicam.engine.PhotoStore
 import io.github.zyvrae.aicam.engine.Saved
+import io.github.zyvrae.aicam.engine.Shapes
 import io.github.zyvrae.aicam.engine.fake.SampleScene
 import io.github.zyvrae.aicam.engine.fake.SceneHeight
 import io.github.zyvrae.aicam.engine.fake.SceneWidth
 import io.github.zyvrae.aicam.engine.fake.ScriptedCoach
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -89,7 +92,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import io.github.zyvrae.aicam.engine.live.outline
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -308,6 +313,8 @@ class FinderState(
 
     private val auto = AutoShutter()
     private var taking by mutableIntStateOf(0)
+    /** A photo is being taken or put away. */
+    val busy get() = taking > 0 || saving.isNotEmpty()
     /** The ring around the shutter, 0 to 1. Read while drawing. */
     var autoFill by mutableFloatStateOf(0f); private set
     val filling by derivedStateOf { autoFill > 0f }
@@ -373,7 +380,38 @@ class FinderState(
             (coach.phase == CoachPhase.Ready || coach.phase == CoachPhase.Idle && framedWell)
     }
 
-    init { camera?.quick = memory.autoShutter }
+    /** Whether this phone's pictures come out in the right shape. */
+    private val shapes = Shapes({ memory.shapes }) { memory.shapes = it }
+    init { camera?.shapes = shapes }
+    private val liveShape = LiveShape()
+    /** The live picture has not been checked against the phone's turning yet. */
+    var checksShape by mutableStateOf(false); private set
+
+    /** Looks at the live picture itself until its shape is known, once for each camera and its sizes. */
+    fun watchShape() {
+        val c = camera ?: return
+        val s = c.source
+        checksShape = live && s != null && capabilities.gyroscope && shapes.live(s.camera, s.setup) == null
+        liveShape.reset()
+        c.outlines = if (!checksShape) null else { g -> liveShape.frame(g) }
+    }
+
+    /** As [turned], but only for [watchShape]. */
+    fun checkShape(yaw: Float, pitch: Float, at: Long) {
+        if (!checksShape) return
+        liveShape.turned(yaw, pitch, at)
+        if (now() - shapeAsked < 500) return
+        shapeAsked = now()
+        val s = camera?.source ?: return
+        val v = liveShape.wide() ?: return
+        shapes.liveIs(s.camera, s.setup, if (viewSize.width <= viewSize.height) v else 1 / v)
+        watchShape()
+        if (v != 1f) refit()
+    }
+    private var shapeAsked = 0L
+
+    /** Other sizes, if those in use are stretched. Never while a photo is being taken. */
+    private fun refit() { if (taking == 0 && countdown == 0 && !recording && !coach.active) camera?.refit() }
 
     private fun zoomRing() = RingState(RingSpec.zoom(capabilities.zoomMarks, capabilities.maxZoom))
 
@@ -804,7 +842,7 @@ class FinderState(
             // Only now: letting go earlier would zoom out before the picture is taken.
             if (coached && !coach.active) relax()
             if (real) keep(got, shape, taken, edit, note.copy(outOf = rows))
-        } finally { taking-- } }
+        } finally { taking--; refit() } }
     }
 
     /** Little light means grain. Several photos laid over each other have much less of it. */
@@ -816,7 +854,7 @@ class FinderState(
         val others = ArrayList<ByteArray>()
         val start = SystemClock.elapsedRealtime()
         while (others.size < 3 && SystemClock.elapsedRealtime() - start < 1_500) others += camera.shoot()?.jpeg ?: break
-        return Film(first.jpeg, first.turn, first.mirror, others)
+        return first.with(others)
     }
 
     /** A few photos quickly, and the best of them: open eyes, sharp faces. */
@@ -824,18 +862,21 @@ class FinderState(
         val films = ArrayList<Film>()
         val start = SystemClock.elapsedRealtime()
         // On a slow camera fewer, so nobody has to stand still for long.
-        while (films.size < 5 && (films.size < 3 || SystemClock.elapsedRealtime() - start < 1_200)) films += camera?.shoot() ?: break
+        while (films.size < 5 && (films.size < 2 || SystemClock.elapsedRealtime() - start < 1_200)) films += camera?.shoot() ?: break
         count(films.size)
         if (films.size < 2) return films.firstOrNull()
         val best = try { faceEngine?.best(films) ?: 0 } catch (e: Exception) { currentCoroutineContext().ensureActive(); 0 }
         val chosen = films.getOrNull(best) ?: films[0]
-        return if (grainy) Film(chosen.jpeg, chosen.turn, chosen.mirror, films.filter { it !== chosen }.take(3).map { it.jpeg }) else chosen
+        return if (grainy) chosen.with(films.filter { it !== chosen }.take(3).map { it.jpeg }) else chosen
     }
 
     /** The original first, so nothing is lost, then the finished photo. */
     private suspend fun keep(film: Film?, shape: Float, shot: Shot?, edit: Edit, note: Note) {
         val from = store
-        val result = if (film == null) NoKeep(NotSaved.NoPicture) else from?.keep(film, shape, edit, note) ?: NoKeep(NotSaved.Other)
+        // Before anything else, as everything after it needs the true shape.
+        val measured = film?.from?.let { s -> withContext(Dispatchers.Default) { shapes.judge(outline(film), film.seen, s) } }
+        if (measured != null) film.stretch = measured.stretch
+        val result = if (film == null) NoKeep(NotSaved.NoPicture) else from?.keep(film, shape, edit, note.copy(shape = measured)) ?: NoKeep(NotSaved.Other)
         if (result is NoKeep) {
             shot?.kept = Kept.Failed
             trouble = Trouble(result.reason, film?.let { { shot?.kept = Kept.Finishing; scope.launch { keep(it, shape, shot, edit, note) } } })
@@ -962,7 +1003,7 @@ class FinderState(
             "${app.versionName} (${androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(app)})", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}", "Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.VERSION.SDK_INT})",
             camera?.capabilities, camera?.facts().orEmpty(), camera?.photo?.let { "${it.width} x ${it.height}" }, camera?.way, camera?.stats, lastFaces,
             "${c.screenWidthDp} x ${c.screenHeightDp} dp, text ${(c.fontScale * 100).roundToInt()}%", ears.let { if (it?.able != true) "none" else if (it.private) "on the phone" else "the phone's service" },
-            coachEngine?.last, camera?.lastError,
+            coachEngine?.last, camera?.lastError, camera?.source?.sizes, shapes.lines(),
         )
     }
 
@@ -999,7 +1040,7 @@ class FinderState(
     private fun today() = Math.floorDiv(System.currentTimeMillis(), 86_400_000L).toInt()
 
     fun chooseAutoShutter(on: Boolean) {
-        autoShutter = on; memory.autoShutter = on; camera?.quick = on
+        autoShutter = on; memory.autoShutter = on
         taken = null
         auto.rest(now(), 1_000); autoFill = 0f
         say(if (on) "Takes the photo when it looks good" else "Auto is off. You press the shutter", 3_500)

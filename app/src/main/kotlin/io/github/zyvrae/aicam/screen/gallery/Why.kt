@@ -43,6 +43,17 @@ fun why(f: Frame): List<Pair<String, String>> = buildList {
     n.way?.let { add("Taken with" to it) }
     if (n.outOf > 1) add("Chosen from" to "${n.outOf} photos in a row")
     if (n.merged > 1) add("Photos merged" to "${n.merged}")
+    n.shape?.let { s ->
+        val off = s.measured?.let { m -> "%.2f times too ".format(Locale.ROOT, if (m > 1) m else 1 / m) + if (m > 1) "wide" else "tall" }
+        add("Shape" to when {
+            s.stretch != 1f && s.measured != null -> "The camera made it $off. Corrected"
+            s.stretch != 1f -> "Corrected as measured on an earlier photo with this lens"
+            s.measured != null -> "Right, measured (%.2f)".format(Locale.ROOT, s.measured)
+            s.remembered -> "Right on an earlier photo with this lens"
+            else -> "Not measured, left as it came"
+        })
+        s.sizes?.let { add("Camera sizes" to it) }
+    }
     if (f.width > 0) add("Size" to "${f.width} x ${f.height} pixels")
     if (f.saved != null) if (f.steps.isEmpty()) add("Edits" to "None") else f.steps.forEach { (a, b) -> add(a to b) }
     else add("Edits" to "Listed here once it is saved")

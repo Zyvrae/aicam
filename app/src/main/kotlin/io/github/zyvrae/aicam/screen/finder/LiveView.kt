@@ -85,7 +85,7 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
         val start = withFrameNanos { it }
         while (true) withFrameNanos { clock = (it - start) / 1e9f }
     }
-    if (state.watching) PhoneMotion(state)
+    if (state.watching || state.checksShape) PhoneMotion(state)
     if (live && (state.anyone || state.coach.phase == CoachPhase.Ready)) PhoneLean(state)
     if (state.autoArmed) LaunchedEffect(state) { try { while (true) { state.tickAuto(); delay(33) } } finally { state.tickAuto() } }
     if (phase.tracking) LaunchedEffect(state) { while (true) { state.follow(); delay(33) } }

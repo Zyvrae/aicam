@@ -462,6 +462,7 @@ class FinderTest {
         tap("Auto shutter, off")
         says("Takes the photo when it looks good")
         assertTrue(memory.autoShutter)
+        assertEquals("a press of the shutter is one photo at its best, also with Auto on", "Best quality", camera.way)
         see(camera, 4_000) { listOf(face(.5f, .36f, .17f)) }
         assertTrue(camera.shots >= 3)
         tap("Auto shutter, on")

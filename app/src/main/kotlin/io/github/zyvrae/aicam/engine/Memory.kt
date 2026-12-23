@@ -13,9 +13,10 @@ interface Memory {
     var autoShutter: Boolean
     /** Every photo goes to the phone's gallery without a question. */
     var saveAll: Boolean
-    /** Only AI services that do not train on pictures. */
     /** The user knows that their voice may go to the provider of the phone's speech service, and agreed. */
     var voiceTold: Boolean
+    /** Which cameras and sizes give stretched pictures, as [Shapes] wrote it. */
+    var shapes: String
     /** The user has read where photos go. */
     var album: Boolean
     /** Scans left on [leftDay], as the Worker last said. Days count from 1970, as the limit starts anew at 00:00 UTC. */
@@ -27,6 +28,7 @@ interface Memory {
         override var autoShutter = false
         override var voiceTold = false
         override var album = true
+        override var shapes = ""
         override var left = 0
         override var leftDay = 0
     }
@@ -40,6 +42,9 @@ class PhoneMemory(context: Context) : Memory {
     override var saveAll by flag("save_all", false)
     override var voiceTold by flag("voice_told", false)
     override var album by flag("album_told", false)
+    override var shapes: String
+        get() = kept.getString("shapes", null).orEmpty()
+        set(v) = kept.edit { putString("shapes", v) }
     override var left by number("scans_left")
     override var leftDay by number("scans_left_day")
 

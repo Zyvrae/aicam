@@ -220,6 +220,8 @@ private fun CameraSettings(state: FinderState) {
     }
     LaunchedEffect(camera) { snapshotFlow { when (state.mode) { Mode.Photo -> Enhance.Photo; Mode.Night -> Enhance.Night; else -> Enhance.None } }.collect(camera::enhance) }
     if (camera.status != CameraStatus.Running) return
+    val turnedTo = androidx.compose.ui.platform.LocalConfiguration.current.orientation
+    LaunchedEffect(camera, camera.front, camera.session, turnedTo) { state.watchShape() }
     LaunchedEffect(camera, camera.front, camera.session) {
         launch { snapshotFlow { state.zoom.value * state.coachZoom.value }.collect(camera::zoom) }
         launch { snapshotFlow { state.manual }.collect(camera::manual) }

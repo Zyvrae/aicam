@@ -138,6 +138,20 @@ class GalleryTest {
         assertEquals(emptyList<Frame>(), again.frames()); assertEquals(0, File(RuntimeEnvironment.getApplication().filesDir, "photos").list()!!.size)
     }
 
+    @Test fun `a corrected shape is kept with the photo, and the original is not touched`() = runBlocking {
+        val gallery = Gallery(RuntimeEnvironment.getApplication())
+        val film = film(90).apply { stretch = 4 / 3f }
+        val shape = io.github.zyvrae.aicam.engine.Shape(4 / 3f, 1.32f, false, "photo 400 x 300")
+        val frame = (gallery.keep(film, 3f / 4, Edit(), Note(shape = shape)) as Keep).frame
+        val again = Gallery(RuntimeEnvironment.getApplication())
+        assertEquals(shape, again.frames().first { it.id == frame.id }.note.shape)
+        val photo = again.original(frame, 200)!!
+        assertEquals("the edges the camera left out are missing, nothing else", 9 / 16f, photo.width.toFloat() / photo.height, .01f)
+        val (saved, _) = again.save(frame)
+        assertEquals(225 to 400, saved.width to saved.height)
+        assertTrue("byte for byte", File(RuntimeEnvironment.getApplication().filesDir, "photos/${frame.id}/original.jpg").readBytes().contentEquals(film.jpeg))
+    }
+
     @Test fun `photos of one moment are merged once, and that is written down`() = runBlocking {
         val f = film(90)
         val frame = (gallery.keep(Film(f.jpeg, f.turn, f.mirror, listOf(f.jpeg, f.jpeg)), 3f / 4, Edit(), Note()) as Keep).frame

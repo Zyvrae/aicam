@@ -6,6 +6,7 @@ import io.github.zyvrae.aicam.engine.Film
 import io.github.zyvrae.aicam.engine.Frame
 import io.github.zyvrae.aicam.engine.KeptOriginals
 import io.github.zyvrae.aicam.engine.Note
+import io.github.zyvrae.aicam.engine.Shape
 import io.github.zyvrae.aicam.engine.finish.Edit
 import io.github.zyvrae.aicam.engine.finish.Finish
 import io.github.zyvrae.aicam.engine.finish.Looks
@@ -40,7 +41,7 @@ class Roll(private val folder: File, private val looks: () -> Looks, private val
             File(draft, "original.jpg").writeBytes(film.jpeg)
             film.others.forEachIndexed { i, b -> File(draft, "more-$i.jpg").writeBytes(b) }
             val frame = Frame(id, edit, note)
-            File(draft, About).writeText(JSONObject().put("turn", film.turn).put("mirror", film.mirror).put("aspect", aspect.toDouble()).put("frame", write(frame)).toString())
+            File(draft, About).writeText(JSONObject().put("turn", film.turn).put("mirror", film.mirror).put("aspect", aspect.toDouble()).put("stretch", film.stretch.toDouble()).put("frame", write(frame)).toString())
             if (!draft.renameTo(at(id))) throw IOException("not moved")
             return frame
         } catch (e: Exception) { draft.deleteRecursively(); throw e }
@@ -90,7 +91,7 @@ class Roll(private val folder: File, private val looks: () -> Looks, private val
         val o = about(id)
         val clean = File(at(id), "clean.jpg")
         val jpeg = if (untouched || !clean.exists()) original(id) else clean.readBytes()
-        return develop(Film(jpeg, o.getInt("turn"), o.getBoolean("mirror")), o.getDouble("aspect").toFloat(), side)
+        return develop(Film(jpeg, o.getInt("turn"), o.getBoolean("mirror")).apply { stretch = o.optDouble("stretch", 1.0).toFloat() }, o.getDouble("aspect").toFloat(), side)
     }
 
     private suspend fun study(picture: Bitmap): Recipe {
@@ -137,6 +138,7 @@ class Roll(private val folder: File, private val looks: () -> Looks, private val
             val n = f.note
             val note = JSONObject().put("byItself", n.byItself).putOpt("service", n.service).put("phone", n.phone).putOpt("idea", n.idea).putOpt("reason", n.reason)
                 .putOpt("score", n.score).put("parts", pairs(n.parts)).putOpt("wish", n.wish).put("zoom", n.zoom.toDouble()).putOpt("lens", n.lens).putOpt("way", n.way).put("outOf", n.outOf).put("merged", n.merged)
+                .putOpt("shape", n.shape?.let { s -> JSONObject().put("stretch", s.stretch.toDouble()).putOpt("measured", s.measured?.toDouble()).put("remembered", s.remembered).putOpt("sizes", s.sizes) })
             return JSONObject().put("edit", write(f.edit)).put("note", note).putOpt("saved", f.saved?.toString()).putOpt("savedEdit", f.savedEdit?.let(::write))
                 .put("width", f.width).put("height", f.height).put("steps", pairs(f.steps))
         }
@@ -148,6 +150,7 @@ class Roll(private val folder: File, private val looks: () -> Looks, private val
                 Note(
                     n.getBoolean("byItself"), n.text("service"), n.getBoolean("phone"), n.text("idea"), n.text("reason"), if (n.isNull("score")) null else n.getInt("score"),
                     n.pairs("parts").map { it.getString(0) to it.getInt(1) }, n.text("wish"), n.getDouble("zoom").toFloat(), n.text("lens"), n.text("way"), n.getInt("outOf"), n.getInt("merged"),
+                    n.optJSONObject("shape")?.let { s -> Shape(s.getDouble("stretch").toFloat(), if (s.isNull("measured")) null else s.getDouble("measured").toFloat(), s.getBoolean("remembered"), s.text("sizes")) },
                 ),
                 o.text("saved")?.let(Uri::parse), o.optJSONObject("savedEdit")?.let(::edit), o.optInt("width"), o.optInt("height"),
                 o.pairs("steps").map { it.getString(0) to it.getString(1) },

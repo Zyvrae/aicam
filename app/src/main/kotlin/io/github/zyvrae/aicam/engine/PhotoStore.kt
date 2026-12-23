@@ -32,6 +32,8 @@ data class Note(
     val outOf: Int = 1,
     /** Photos laid over each other. 1 is a single one. */
     val merged: Int = 1,
+    /** What was measured about its shape, and the camera's sizes. Null if nothing was looked at. */
+    val shape: Shape? = null,
 )
 
 /** A photo we took, with its untouched original in the app's own storage. */

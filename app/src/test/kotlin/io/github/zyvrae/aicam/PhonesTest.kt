@@ -105,9 +105,9 @@ class PhoneReportTest {
     @get:Rule val compose = createComposeRule()
 
     @Test fun `the report is about the phone and nothing else`() {
-        val memory = Memory.Short(saveAll = true)
+        val memory = Memory.Short(saveAll = true).apply { shapes = "back|large|1.0x|u=1.3333334" }
         lateinit var state: FinderState
-        compose.setContent { Finder(camera = StillCamera(capabilities = DeviceCapabilities.Galaxy), memory = memory, ears = StillEars(private = true)) { state = it } }
+        compose.setContent { Finder(camera = StillCamera(capabilities = DeviceCapabilities.Galaxy).apply { squeezes = StillCamera.Sends.Same }, memory = memory, ears = StillEars(private = true)) { state = it } }
         compose.runOnIdle { state.type(); state.edit("my secret wish"); state.useWish(); state.settings = true }
         compose.waitForIdle()
         compose.onNodeWithText("Copy phone report", useUnmergedTree = true).performScrollTo()
@@ -115,7 +115,7 @@ class PhoneReportTest {
         compose.waitForIdle()
         compose.onNodeWithText("Copied", useUnmergedTree = true).assertExists()
         val text = RuntimeEnvironment.getApplication().getSystemService(ClipboardManager::class.java).primaryClip!!.getItemAt(0).text.toString()
-        for (part in listOf("Android ", "Zoom: 0.6x, 1.0x, 3.0x, 5.0x", "face focus", "gyroscope", "Live view: 1440 x 1080, 30 a second", "Speech: on the phone", "Last error: none")) assertTrue("$part in\n$text", part in text)
+        for (part in listOf("Android ", "Zoom: 0.6x, 1.0x, 3.0x, 5.0x", "face focus", "gyroscope", "Live view: 1440 x 1080, 30 a second", "Speech: on the phone", "Shape, back, large, lens 1.0x: 1.33 times too wide", "Sizes: photo large", "Last error: none")) assertTrue("$part in\n$text", part in text)
         assertFalse("my secret wish" in text)
         println("report\n$text")
     }
