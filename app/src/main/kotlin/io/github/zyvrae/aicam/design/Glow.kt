@@ -27,11 +27,15 @@ import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /** Rim, hue-shifted turn and near-black core of a glowing card. */
-enum class Glow(internal val rim: Int, internal val turn: Int, internal val core: Int) {
+enum class Glow(
+    internal val rim: Int, internal val turn: Int, internal val core: Int,
+    /** How far the light reaches in, and how bright the rim is. The loud colours get less of both: they sit beside a photo. */
+    internal val reach: Float = .33f, internal val strength: Float = 1f,
+) {
     Graphite(0x4E4E54, 0x242428, 0x09090A),
-    Orchid(0xD85A9E, 0x682270, 0x140511),
-    Indigo(0x8F8CE0, 0x3A3FB8, 0x070818),
-    Ember(0xF0532D, 0x802214, 0x160604),
+    Orchid(0xD85A9E, 0x682270, 0x140511, .28f, .82f),
+    Indigo(0x8F8CE0, 0x3A3FB8, 0x070818, .3f, .85f),
+    Ember(0xF0532D, 0x802214, 0x160604, .27f, .8f),
     Sand(0xE9C48A, 0x7A4E28, 0x120C07),
 }
 
@@ -51,14 +55,14 @@ internal fun glowBitmap(glow: Glow, w: Int, h: Int): ImageBitmap = cache.getOrPu
     for (j in 0 until ph) {
         val y = (j + .5f) / Scale
         val v = y / h
-        val depth = (1.05f - .6f * v * v * (3 - 2 * v)) * min(h, 190) * .46f
+        val depth = (1.05f - .6f * v * v * (3 - 2 * v)) * min(h, 190) * glow.reach
         val qy = abs(y - h / 2f) - h / 2f + radius
         for (i in 0 until pw) {
             val qx = abs((i + .5f) / Scale - w / 2f) - w / 2f + radius
             val corner = (max(qx, 0f).pow(SquircleN) + max(qy, 0f).pow(SquircleN)).pow(1 / SquircleN)
             val inward = radius - corner - min(max(qx, qy), 0f)
             val e = 1 - (1 - (inward / depth).coerceIn(0f, 1f)).pow(1.7f)
-            val toRim = (1 - e).pow(1.5f)
+            val toRim = (1 - e).pow(1.5f) * glow.strength
             val toTurn = (1 - e) * e * 1.5f
             val n = noise.nextFloat() - .5f
             fun channel(shift: Int): Int {

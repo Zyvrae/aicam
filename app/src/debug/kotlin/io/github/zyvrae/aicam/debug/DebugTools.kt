@@ -1,6 +1,9 @@
 package io.github.zyvrae.aicam.debug
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +20,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,8 +29,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.github.zyvrae.aicam.control.Chip
 import io.github.zyvrae.aicam.control.Press
 import io.github.zyvrae.aicam.control.Ring
 import io.github.zyvrae.aicam.control.RingSpec
@@ -47,6 +52,7 @@ import io.github.zyvrae.aicam.design.LocalHaptics
 import io.github.zyvrae.aicam.design.Type
 import io.github.zyvrae.aicam.design.Words
 import io.github.zyvrae.aicam.engine.DeviceCapabilities
+import io.github.zyvrae.aicam.engine.fake.CoachScript
 import io.github.zyvrae.aicam.engine.fake.SampleScene
 import io.github.zyvrae.aicam.screen.finder.FinderState
 import io.github.zyvrae.aicam.screen.finder.Preset
@@ -55,18 +61,20 @@ import kotlinx.coroutines.launch
 const val HasDebugTools = true
 
 private const val NotWired =
-    "Live camera, real photos, saving and sound. The coach is scripted: it always finds the same subject in each sample scene. " +
-        "The sound level while recording is made up. Flash does nothing yet. Looks are rough colour changes, not the final grades. " +
-        "Tapping the last photo does nothing until the photo view exists."
+    "Real photos, video, saving and sound. A photo is a copy of the live picture, kept until you close the app. Nothing is recorded. " +
+        "The coach is scripted: over the live camera it picks a made-up spot and never names anything. " +
+        "The sound level while recording is made up. Flash for photos, blur in Portrait and long exposure in Night come with real capture. " +
+        "Looks are rough colour changes and work on sample scenes only. QR codes are not read. The gallery comes at checkpoint 3."
 
 /** Debug builds only: jump to a state, switch the phone profile, and look at every component. */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun DebugTools(finder: FinderState, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHaptics.current
     var count by remember { mutableIntStateOf(3) }
     Column(
-        Modifier.fillMaxSize().background(Ink.Black).windowInsetsPadding(WindowInsets.safeDrawing)
+        Modifier.fillMaxSize().background(Ink.Black).pointerInput(Unit) { detectTapGestures { } }.windowInsetsPadding(WindowInsets.safeDrawing)
             .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         Arrangement.spacedBy(12.dp),
     ) {
@@ -75,9 +83,25 @@ fun DebugTools(finder: FinderState, onClose: () -> Unit) {
             Words("Preview build", Type.Headline, Modifier.weight(1f).padding(end = 48.dp))
         }
         Section("Not wired yet") { Words(NotWired, Type.Body, color = Ink.Muted, align = TextAlign.Start) }
-        Section("Show a state") { Choices(Preset.entries, { it.name }, { false }) { scope.launch { finder.show(it); onClose() } } }
+        Section("Speed") {
+            val context = LocalContext.current
+            Chip("Show frame rate and dropped frames", finder.overlay, { finder.overlay = !finder.overlay })
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip("Count from zero", false, { ScreenFrames.reset(finder); onClose() })
+                Chip("Copy report", false, {
+                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("AI Cam report", fullReport(finder, context)))
+                })
+            }
+        }
+        finder.scripted?.let { coach -> Section("Coach answers") { Choices(CoachScript.entries, { it.title }, { it == coach.script }) { coach.script = it } } }
+        val t = finder.tuning
+        Section("Merge distance, dp") { Choices(listOf(10f, 16f, 24f, 32f), { "${it.toInt()}" }, { it == t.mergeAt }) { finder.tuning = t.copy(mergeAt = it, apartAt = maxOf(t.apartAt, it + 16)) } }
+        Section("Hold together, milliseconds") { Choices(listOf(0L, 200L, 350L, 500L, 800L), { "$it" }, { it == t.holdMs }) { finder.tuning = t.copy(holdMs = it) } }
+        Section("Drift before they part, dp") { Choices(listOf(28f, 40f, 56f, 72f).filter { it >= t.mergeAt + 12 }, { "${it.toInt()}" }, { it == t.apartAt }) { finder.tuning = t.copy(apartAt = it) } }
+        Section("QR chip") { Chip("Show a sample link", finder.qr != null, { finder.qr = if (finder.qr == null) "https://example.com/menu" else null }) }
+        Section("Show a state") { Choices(Preset.entries, { it.name.replace(Regex("(?<=.)[A-Z]")) { c -> " " + c.value.lowercase() } }, { false }) { scope.launch { finder.show(it); onClose() } } }
         Section("Sample scene") { Choices(SampleScene.entries, { it.title }, { it == finder.scene }) { finder.use(it) } }
-        Section("Phone") { Choices(DeviceCapabilities.Profiles, { it.name }, { it == finder.capabilities }) { finder.use(it) } }
+        Section("Phone") { Choices(listOf(null) + DeviceCapabilities.Profiles, { it?.name ?: "This phone" }, { it == finder.profile }) { finder.use(it) } }
         Section("Feel") { Choices(Feel.entries, { it.name }, { false }) { haptics.play(it) } }
         Section("Ring") {
             val zoom = remember { RingState(RingSpec.zoom(listOf(.6f, 1f, 2f, 5f), 10f)) }
@@ -101,7 +125,6 @@ fun DebugTools(finder: FinderState, onClose: () -> Unit) {
             Glow.entries.forEach { GlowCard(it, Modifier.fillMaxWidth().height(132.dp)) { Words(it.name, Type.Headline, Modifier.align(Alignment.Center)) } }
         }
         Section("Icons") {
-            @OptIn(ExperimentalLayoutApi::class)
             FlowRow { Icon.entries.forEach { Box(Modifier.size(56.dp), Alignment.Center) { Glyph(it) } } }
         }
         Box(Modifier.height(24.dp))
@@ -120,12 +143,6 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
 private fun <T> Choices(items: List<T>, name: (T) -> String, on: (T) -> Boolean, pick: (T) -> Unit) =
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items.forEach { item ->
-            Press(name(item), { pick(item) }) {
-                Words(
-                    name(item), Type.Button,
-                    Modifier.background(if (on(item)) Ink.White else Ink.Surface, CircleShape).padding(horizontal = 16.dp, vertical = 15.dp),
-                    if (on(item)) Ink.Black else Ink.White,
-                )
-            }
+            Chip(name(item), on(item), { pick(item) })
         }
     }

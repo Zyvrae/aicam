@@ -1,11 +1,17 @@
 package io.github.zyvrae.aicam.engine.fake
 
 import androidx.annotation.DrawableRes
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ColorMatrix
 import io.github.zyvrae.aicam.R
+import io.github.zyvrae.aicam.coach.CoachResult
 import io.github.zyvrae.aicam.coach.CoachTarget
 import io.github.zyvrae.aicam.engine.CoachEngine
+import io.github.zyvrae.aicam.engine.CoachFrame
 import io.github.zyvrae.aicam.engine.LookEngine
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 
 /** Our own drawings (design/scenes). A scene is 660 x 880 units; at 1x the finder shows the middle 396 x 528. */
@@ -19,8 +25,29 @@ enum class SampleScene(@DrawableRes val image: Int, val title: String, val targe
 const val SceneWidth = 660f
 const val SceneHeight = 880f
 
+/** Every answer the coach can give, for the debug tools and tests. */
+enum class CoachScript(val title: String, internal val answer: CoachResult?) {
+    Found("Finds a shot", null), NothingFound("Nothing found", CoachResult.NothingFound), Offline("Offline", CoachResult.Offline),
+    LimitReached("Limit reached", CoachResult.LimitReached("tomorrow at 9:00")), Failed("Fails", CoachResult.Failed),
+    NoAnswer("Never answers", null),
+}
+
+/** Pretends to think, then follows [script]. Over the live camera it knows nothing about the scene, so it names nothing. */
 class ScriptedCoach(private val scene: () -> SampleScene) : CoachEngine {
-    override suspend fun find(): CoachTarget { delay(2200); return scene().target }
+    var script by mutableStateOf(CoachScript.Found)
+    private var turn = 0
+
+    override suspend fun find(frame: CoachFrame): CoachResult {
+        if (script == CoachScript.NoAnswer) awaitCancellation()
+        delay(2200)
+        return script.answer ?: CoachResult.Found(if (frame.live) places[turn++ % places.size] else scene().target)
+    }
+
+    private companion object {
+        val places = listOf(72f to -58f, -84f to 40f, 60f to 70f, -66f to -64f).map { (x, y) ->
+            CoachTarget(SceneWidth / 2 + x, SceneHeight / 2 + y, 212f, subject = null, tip = null)
+        }
+    }
 }
 
 /** Rough colour matrices, so a Look visibly does something. Not the final grades. */
