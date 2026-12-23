@@ -14,6 +14,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.zIndex
+import io.github.zyvrae.aicam.engine.Frame
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +34,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -117,6 +124,7 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
     Clocks(state)
     CameraSettings(state)
     BackHandler(state.coach.active) { if (state.coach.local) state.hideFrame() else state.cancelCoach() }
+    BackHandler(state.review != null) { state.leaveReview() }
     BackHandler(state.tray) { state.tray = false }
     BackHandler(state.asking) { state.agree(false) }
     Box(modifier.fillMaxSize().background(Ink.Black).onGloballyPositioned { rootAt = it.boundsInRoot().topLeft; rootSize = it.size }) {
@@ -164,6 +172,7 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
                 }
             }
         }
+        state.frames.firstOrNull { it.id == state.review }?.let { frame -> Review(state, frame) { viewAt.translate(-rootAt.x, -rootAt.y) } }
         if (state.tray) OverFoot({ viewAt.translate(-rootAt.x, -rootAt.y) }) { Tray(state, onDebug) }
         if (state.asking) {
             // Large text needs the full width of a phone held upright.
@@ -496,9 +505,38 @@ private fun Thumbnail(state: FinderState, onPlaced: (Rect) -> Unit) {
     val filter = rememberLook(shot?.look)
     val place = Modifier.onGloballyPositioned { onPlaced(it.boundsInRoot()) }
     if (shot == null) Box(place.size(48.dp).background(Ink.Surface, shape).semantics { contentDescription = "No photo yet" })
-    else Press("Open the last photo", { state.viewing = true }, place) {
+    else Press("Open the last photo", { state.start = null; state.viewing = true }, place.semantics { if (state.waiting.isNotEmpty()) stateDescription = "${state.waiting.size} not saved yet" }) {
+        val count = state.waiting.size
+        if (count > 0) Words("$count", Type.Button, Modifier.align(Alignment.TopEnd).offset(5.dp, (-5).dp).zIndex(1f).defaultMinSize(20.dp, 20.dp).background(Ink.White, CircleShape).padding(horizontal = 6.dp, vertical = 1.dp), Ink.Black, maxLines = 1)
         Canvas(Modifier.size(48.dp).clip(shape).background(Ink.Surface)) {
             if (state.flight.value >= 1f) drawShot(shot, Rect(Offset.Zero, size), filter)
+        }
+    }
+}
+
+/** The finished photo over the live view, right after it was taken. The shutter stays free, and leaving loses nothing. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Review(state: FinderState, frame: Frame, view: () -> Rect) {
+    val at = view()
+    if (at.isEmpty) return
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    var sure by remember(frame.id) { mutableStateOf(false) }
+    val picture = state.shot?.takeIf { it.frame?.id == frame.id }?.picture ?: return
+    Box(
+        Modifier.offset { IntOffset(at.left.roundToInt(), at.top.roundToInt()) }.size(with(density) { at.width.toDp() }, with(density) { at.height.toDp() })
+            .background(Ink.Black).semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Column(Modifier.fillMaxSize().padding(8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+            Press("Your photo. Open it to change it", { state.start = frame.id; state.leaveReview(); state.viewing = true }, Modifier.weight(1f).fillMaxWidth(), give = .98f) {
+                Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            }
+            if (sure) Words("Delete it for good?", Type.Label)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (sure) { Chip("Keep", false, { sure = false }); Chip("Delete", true, { scope.launch { state.delete(Item(frame, null)) } }) }
+                else { Chip("Save", true, { state.save(frame) }); Chip("Delete", false, { sure = true }); Chip("Later", false, state::leaveReview) }
+            }
         }
     }
 }

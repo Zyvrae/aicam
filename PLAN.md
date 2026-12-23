@@ -101,6 +101,8 @@ What was wrong, checked in the code: automatic zoom went to about 2x, which enla
 - **Auto shutter** has its own button beside the shutter, off at first. It waits for a score of 80 of 100 that has stopped rising. The score is made of: everybody inside, framing, level, light on the face, eyes open, face sharp, phone steady. One bad part cannot be made up for by the others. A dark face counts as badly lit only with the light behind it, never for dark skin. With people it takes 3 to 5 photos and keeps the best.
 - **One photo per scene.** No second one until the people or the view have clearly changed for 1.2 s, or the user taps.
 - **While it waits** it names the one part that is missing most. "Good shot" is said only from 80.
+- **The user decides what is saved.** After a photo the finished picture covers the live view with Save and Delete. Back, "Later" or the shutter leaves it in the row "Not saved yet": private, in the app, and still there after a restart. Photos that took themselves go there without a card. Setting "Save photos": Ask me (default) or Automatically.
+- **Why this photo** (three dots in the photo view) shows only what was written down when it happened: who took and framed it, the idea and its reason, the score and its parts, the wish, zoom and lens, size, and every edit with its amount. Unknown things are left out. It stays on the phone and goes with the photo.
 
 ### Decided at stage 1
 - **Face finder:** YuNet, a tiny open model (212 KB, BSD-3), run by our own code. Google's ML Kit was dropped because it brings a part that uploads usage data. The phone's own face finder gives no eyes and no direction and can't be tried on stored pictures, so it only shows its count in the debug display, to compare.

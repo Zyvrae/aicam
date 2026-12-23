@@ -11,6 +11,8 @@ interface Memory {
     var autoZoom: Boolean
     /** The photo is taken by itself once everything is right. */
     var autoShutter: Boolean
+    /** Every photo goes to the phone's gallery without a question. */
+    var saveAll: Boolean
     /** Only AI services that do not train on pictures. */
     var privateOnly: Boolean
     /** The user has read where photos go. */
@@ -20,7 +22,7 @@ interface Memory {
     var leftDay: Int
 
     /** Forgets everything when the app closes. */
-    class Short(override var told: Boolean = true, override var autoZoom: Boolean = true) : Memory {
+    class Short(override var told: Boolean = true, override var autoZoom: Boolean = true, override var saveAll: Boolean = false) : Memory {
         override var autoShutter = false
         override var privateOnly = true
         override var album = true
@@ -34,6 +36,7 @@ class PhoneMemory(context: Context) : Memory {
     override var told by flag("coach_told", false)
     override var autoZoom by flag("auto_zoom", true)
     override var autoShutter by flag("auto_shutter", false)
+    override var saveAll by flag("save_all", false)
     override var privateOnly by flag("private_only", true)
     override var album by flag("album_told", false)
     override var left by number("scans_left")

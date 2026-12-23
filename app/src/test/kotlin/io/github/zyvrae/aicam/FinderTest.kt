@@ -63,7 +63,7 @@ class FinderTest {
     @get:Rule val compose = createComposeRule()
     private lateinit var state: FinderState
 
-    private fun open(engine: CoachEngine? = null, camera: StillCamera? = null, store: StillStore? = StillStore(), memory: Memory = Memory.Short(), onTurnOn: (() -> Unit)? = null) {
+    private fun open(engine: CoachEngine? = null, camera: StillCamera? = null, store: StillStore? = StillStore(), memory: Memory = Memory.Short(saveAll = true), onTurnOn: (() -> Unit)? = null) {
         compose.setContent { Finder(engine = engine, camera = camera, now = { compose.mainClock.currentTime }, onTurnOn = onTurnOn, store = store, memory = memory) { state = it } }
         compose.waitForIdle()
     }
@@ -321,6 +321,61 @@ class FinderTest {
         assertFalse(state.viewing)
     }
 
+    @Test fun `the user decides what is saved, and nothing is lost on the way`() {
+        val store = StillStore(); val camera = StillCamera()
+        open(camera = camera, store = store, memory = Memory.Short())
+        tap("Take photo"); pass(700)
+        assertNotNull("shown finished", state.review)
+        assertTrue("nothing saved without a yes", store.photos.isEmpty())
+        tap("Save"); pass(300)
+        assertEquals(1, store.photos.size); assertNull(state.review)
+        // Pressing the shutter keeps the one before.
+        tap("Take photo"); pass(700)
+        tap("Take photo"); pass(700)
+        assertEquals(2, state.waiting.size); assertEquals(3, camera.shots)
+        tap("Later")
+        assertNull(state.review); assertEquals(2, state.waiting.size)
+        tap("Open the last photo")
+        says("Not saved yet")
+        tap("Save"); pass(300)
+        assertEquals(1, state.waiting.size); assertEquals(2, store.photos.size)
+        tap("Back to the camera")
+        tap("Take photo"); pass(700)
+        tap("Delete"); says("Delete it for good?"); tap("Delete"); pass(300)
+        assertNull(state.review); assertEquals(1, state.waiting.size); assertEquals(1, state.waiting.size)
+        assertEquals("the copies in the gallery stay", 2, store.photos.size)
+    }
+
+    @Test fun `photos that take themselves wait, without a card`() {
+        val camera = StillCamera(); val store = StillStore()
+        people(camera, store, memory = Memory.Short().apply { autoShutter = true })
+        see(camera, 2_600) { listOf(face(.5f, .36f, .17f)) }
+        assertEquals(1, state.waiting.size)
+        assertNull(state.review); assertTrue(store.photos.isEmpty())
+        // Another start of the app finds it again.
+        compose.runOnIdle { runBlocking { state.recall() } }
+        assertEquals(1, state.waiting.size)
+    }
+
+    @Test fun `why this photo tells only what really happened`() {
+        val store = StillStore()
+        open(camera = StillCamera(), store = store)
+        tap("Take photo"); pass(700)
+        tap("Open the last photo"); tap("More about this photo"); tap("Why this photo")
+        says("Taken by"); says("Best quality"); says("Contrast"); says("12%")
+        compose.onNodeWithText("Reason", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Score", useUnmergedTree = true).assertDoesNotExist()
+        tap("Close"); tap("Delete"); tap("Delete"); pass(200)
+        assertTrue("its notes go with it", store.kept.isEmpty())
+        val all = io.github.zyvrae.aicam.screen.gallery.why(
+            io.github.zyvrae.aicam.engine.Frame("1", io.github.zyvrae.aicam.engine.finish.Edit(), io.github.zyvrae.aicam.engine.Note(
+                service = "groq", idea = "Red cabin", reason = "The path leads to it", score = 86, parts = listOf("Level" to 90), wish = "warm", zoom = 1.4f, lens = "main lens", outOf = 4)),
+        ).toMap()
+        assertEquals("Groq", all["Framed by"]); assertEquals("The path leads to it", all["Reason"]); assertEquals("86 of 100", all["Score"])
+        assertEquals("warm", all["You asked for"]); assertEquals("1.4x, main lens", all["Zoom"]); assertEquals("4 photos in a row", all["Chosen from"])
+        assertFalse("no size before it is known", "Size" in all)
+    }
+
     @Test fun `a sample is never saved, and says so`() {
         val store = StillStore()
         open(store = store)
@@ -377,7 +432,7 @@ class FinderTest {
         override suspend fun best(films: List<Film>): Int { bursts += films.size; return best }
     }
 
-    private fun people(camera: StillCamera, store: StillStore = StillStore(), memory: Memory = Memory.Short().apply { autoShutter = true }, engine: CoachEngine? = null, chooser: Chooser = Chooser()) {
+    private fun people(camera: StillCamera, store: StillStore = StillStore(), memory: Memory = Memory.Short(saveAll = true).apply { autoShutter = true }, engine: CoachEngine? = null, chooser: Chooser = Chooser()) {
         compose.setContent { Finder(engine = engine, camera = camera, now = { compose.mainClock.currentTime }, store = store, memory = memory, faces = chooser) { state = it } }
         compose.waitForIdle()
     }
@@ -400,7 +455,7 @@ class FinderTest {
     }
 
     @Test fun `the auto button is off at first, says what it does, and remembers`() {
-        val memory = Memory.Short(); val camera = StillCamera()
+        val memory = Memory.Short(saveAll = true); val camera = StillCamera()
         people(camera, memory = memory)
         see(camera, 6_000) { listOf(face(.5f, .36f, .17f)) }
         assertEquals("off until asked", 0, camera.shots)
@@ -544,7 +599,7 @@ class FinderTest {
     // ---- Settings, saving, rings ----
 
     @Test fun `private is on, and turning it off names who else may see pictures`() {
-        val memory = Memory.Short().apply { left = 7; leftDay = Math.floorDiv(System.currentTimeMillis(), 86_400_000L).toInt() }
+        val memory = Memory.Short(saveAll = true).apply { left = 7; leftDay = Math.floorDiv(System.currentTimeMillis(), 86_400_000L).toInt() }
         open(camera = StillCamera(), memory = memory)
         tap("Options"); tap("Settings")
         says("Only uses AI services that don't train on your pictures. Turn off for more scans.")
@@ -575,7 +630,7 @@ class FinderTest {
     }
 
     @Test fun `the first photo says where it went, later ones only that it is saved`() {
-        val memory = Memory.Short().apply { album = false }
+        val memory = Memory.Short(saveAll = true).apply { album = false }
         open(camera = StillCamera(), memory = memory)
         tap("Take photo")
         says("Saved in your gallery, in the AI Cam album")

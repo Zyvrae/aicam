@@ -102,7 +102,7 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         val camera = StillCamera(scene)
         val store = StillStore()
         lateinit var state: FinderState
-        val memory = io.github.zyvrae.aicam.engine.Memory.Short().apply { autoShutter = true }
+        val memory = io.github.zyvrae.aicam.engine.Memory.Short(saveAll = true).apply { autoShutter = true }
         compose.setContent { Finder(scene, camera = camera, now = { compose.mainClock.currentTime }, store = store, memory = memory) { state = it } }
         fun save(name: String) = compose.onRoot().captureRoboImage("build/shots/people-$phone-$name.png")
         fun see(ms: Int, vararg f: io.github.zyvrae.aicam.coach.Face) = repeat(ms / 80) {
@@ -136,6 +136,10 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         compose.onNodeWithContentDescription("Look").performClick(); set("photo-look") { state.change(state.frames.first(), io.github.zyvrae.aicam.engine.finish.Edit(look = "Pepper")) }
         compose.onNodeWithContentDescription("More about this photo").performClick(); set("photo-menu") { }
         compose.onNodeWithContentDescription("Why this photo").performClick(); set("photo-why") { }
+        compose.runOnIdle { state.viewing = false; state.chooseSaveAll(false); state.take() }; compose.waitForIdle(); compose.mainClock.advanceTimeBy(400); set("review") { }
+        compose.runOnIdle { state.take() }; compose.waitForIdle(); compose.mainClock.advanceTimeBy(400)
+        set("waiting") { state.leaveReview() }
+        set("waiting-row") { state.start = null; state.viewing = true }
         set("white") { state.viewing = false; state.choose(Mode.Pro); state.dial = io.github.zyvrae.aicam.screen.finder.Dial.White }
         io.github.zyvrae.aicam.screen.finder.Dial.entries.forEach { d -> set("ring-$d".lowercase()) { state.dial = d } }
     }

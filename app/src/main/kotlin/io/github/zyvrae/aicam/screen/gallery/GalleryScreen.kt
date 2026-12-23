@@ -114,7 +114,7 @@ fun GalleryScreen(state: FinderState) {
                 Words(if (now != null && now.saved == null) "Not saved yet" else if (count > 1) "${page + 1} of $count" else "Last photo", Type.Label, Modifier.weight(1f))
                 if (now?.frame != null) RoundButton(Icon.More, "More about this photo", { menu = !menu }) else Spacer(Modifier.size(48.dp))
             }
-            if (state.waiting.size > 1) WaitingRow(state, now?.frame?.id) { id -> scope.launch { pager.animateScrollToPage(items.indexOfFirst { it.frame?.id == id }.coerceAtLeast(0)) } }
+            if (state.waiting.size > 1 || state.waiting.isNotEmpty() && now?.saved != null) WaitingRow(state, now?.frame?.id) { id -> scope.launch { pager.animateScrollToPage(items.indexOfFirst { it.frame?.id == id }.coerceAtLeast(0)) } }
         }
         val photo: @Composable (Modifier) -> Unit = { m ->
             HorizontalPager(pager, m, pageSpacing = 12.dp, key = { item(it)?.key ?: "new" }) { i ->
@@ -145,15 +145,17 @@ private enum class Panel { Auto, Look }
 @Composable
 private fun WaitingRow(state: FinderState, chosen: String?, onChoose: (String) -> Unit) {
     val shape = remember { Squircle(12.dp) }
-    LazyRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (chosen == null || state.waiting.none { it.id == chosen }) item { Words("Not saved yet", Type.Label, Modifier.padding(horizontal = 6.dp), Ink.Muted) }
         items(state.waiting, { it.id }) { f ->
             val picture by produceState<ImageBitmap?>(null, f.id) { value = state.original(f, 160)?.asImageBitmap() }
             Press("Photo that is not saved yet", { onChoose(f.id) }) {
                 Box(Modifier.size(52.dp).clip(shape).background(Ink.Surface).border(if (f.id == chosen) 2.dp else 0.dp, if (f.id == chosen) Ink.White else Ink.Surface, shape)) {
-                    picture?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                    picture?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = if (f.id == chosen) 1f else .5f) }
                 }
             }
         }
+        if (state.waiting.size > 1) item { Chip("Save all", false, { state.waiting.forEach(state::save) }) }
     }
 }
 

@@ -178,6 +178,9 @@ class FinderState(
     /** The gallery is open. */
     var viewing by mutableStateOf(false)
     var settings by mutableStateOf(false)
+    /** The finished photo that was just taken, waiting for Save or Delete. It is safe in the app all the while. */
+    var review by mutableStateOf<String?>(null); private set
+    var saveAll by mutableStateOf(memory.saveAll); private set
     /** Everything in our album, newest first. */
     var photos by mutableStateOf<List<Saved>>(emptyList()); private set
     /** Every photo whose original is still here, newest first. */
@@ -336,7 +339,7 @@ class FinderState(
     val exposureStep: Int get() = focus?.step ?: if (mode == Mode.Pro) pro.exposureStep else lift
 
     /** Faces matter in these modes, while the camera is what the user looks at. */
-    val seesPeople by derivedStateOf { live && camera?.status == CameraStatus.Running && (mode.coached || mode == Mode.Portrait) && !viewing && !settings }
+    val seesPeople by derivedStateOf { live && camera?.status == CameraStatus.Running && (mode.coached || mode == Mode.Portrait) && !viewing && !settings && review == null }
     /** The phone's movement counts: something in the scene is being followed. */
     val watching by derivedStateOf { coach.active && !coach.phase.message || live && (anyone || spot != null || autoShutter && taken != null) }
     /** The photo may be taken by itself as soon as the phone is held still. */
@@ -753,6 +756,7 @@ class FinderState(
         taking++
         said = null
         asking = false
+        review = null
         if (coached) { job?.cancel(); send(CoachEvent.Shot) }
         val shape = aspect
         val real = live
@@ -812,16 +816,30 @@ class FinderState(
         val frame = (result as Keep).frame
         frames = listOf(frame) + frames
         shot?.frame = frame
-        from!!.show(frame, ThumbSide)?.let { shot?.picture = it.asImageBitmap() }
+        val ready = from!!.show(frame, ThumbSide)
+        if (ready != null) shot?.picture = ready.asImageBitmap()
         if (shot?.kept == Kept.Finishing) shot.kept = Kept.Waiting
-        save(frame)
+        when {
+            saveAll -> save(frame)
+            // Photos that take themselves never interrupt.
+            note.byItself -> say("Good shot. It waits in your photos", 2_600)
+            // The next photo is already being taken.
+            taking > 1 || shot == null || this.shot !== shot || viewing || settings || ready == null -> Unit
+            else -> review = frame.id
+        }
     }
+
+    /** The photo stays in the row "Not saved yet". */
+    fun leaveReview() { review = null }
+
+    fun chooseSaveAll(on: Boolean) { saveAll = on; memory.saveAll = on }
 
     private fun current(id: String) = frames.firstOrNull { it.id == id }
 
     /** Puts the finished photo into the phone's gallery, or its new version over the old one. */
     fun save(frame: Frame) {
         if (frame.id in saving) return
+        if (review == frame.id) review = null
         saving += frame.id
         val shown = shot?.takeIf { it.frame?.id == frame.id }
         shown?.kept = Kept.Saving
@@ -1136,7 +1154,7 @@ class FinderState(
         if (shot !== now) return
         frames = mine
         if (now != null && now.kept in listOf(Kept.Finishing, Kept.Saving, Kept.Sample, Kept.Failed)) return
-        val newest = items.firstOrNull()
+        val newest = mine.firstOrNull()?.takeIf { it.saved == null }?.let { Item(it, null) } ?: photos.firstOrNull()?.let { p -> Item(mine.firstOrNull { it.saved == p.uri }, p) } ?: items.firstOrNull()
         if (newest != null && (now?.frame?.id == newest.frame?.id && newest.frame != null || newest.saved != null && now?.saved == newest.saved)) return
         val picture = newest?.let { i -> i.saved?.let { from.open(it, ThumbSide) } ?: i.frame?.let { from.show(it, ThumbSide) } }
         if (shot !== now) return
@@ -1151,7 +1169,7 @@ class FinderState(
     suspend fun delete(item: Item): Boolean {
         val from = store ?: return false
         if (item.saved != null) { if (!from.delete(item.saved)) return false; photos = photos - item.saved }
-        item.frame?.let { f -> from.forget(f); frames = frames.filter { it.id != f.id } }
+        item.frame?.let { f -> from.forget(f); frames = frames.filter { it.id != f.id }; if (review == f.id) review = null }
         val s = shot
         if (s != null && (s.saved != null && s.saved == item.saved || s.frame != null && s.frame?.id == item.frame?.id)) { shot = null; recall() }
         if (items.isEmpty() && shot == null) viewing = false

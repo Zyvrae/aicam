@@ -60,6 +60,7 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
     override var compareFaces = false
     override var dim by mutableStateOf(false)
     override var quick = false
+    override val way get() = if (quick) "Fast mode, for people who move" else "Best quality"
     var followed: List<androidx.compose.ui.geometry.Rect> = emptyList()
     override fun follow(places: List<androidx.compose.ui.geometry.Rect>) { followed = places }
 
@@ -140,7 +141,7 @@ class StillStore : PhotoStore {
 @Composable
 fun Finder(
     scene: SampleScene = SampleScene.Dusk, engine: CoachEngine? = null, camera: CameraEngine? = null,
-    now: () -> Long = { 0 }, onTurnOn: (() -> Unit)? = null, store: PhotoStore? = StillStore(), memory: Memory = Memory.Short(), faces: FaceEngine? = null, onState: (FinderState) -> Unit,
+    now: () -> Long = { 0 }, onTurnOn: (() -> Unit)? = null, store: PhotoStore? = StillStore(), memory: Memory = Memory.Short(saveAll = true), faces: FaceEngine? = null, onState: (FinderState) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val state = remember { FinderState(scope, Haptics { }, scene, engine, camera, now, store, memory, faces).also(onState) }

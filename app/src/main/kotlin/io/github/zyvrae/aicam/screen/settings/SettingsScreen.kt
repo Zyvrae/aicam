@@ -83,6 +83,14 @@ fun SettingsScreen(state: FinderState) {
                 Small("Only \"Find the shot\" uses scans. Framing people and the auto shutter work without internet.")
             }
             Block {
+                Words("Save photos", Type.Selected, align = TextAlign.Start)
+                Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+                    Chip("Ask me", !state.saveAll, { state.chooseSaveAll(false) })
+                    Chip("Automatically", state.saveAll, { state.chooseSaveAll(true) })
+                }
+                Small(if (state.saveAll) "Every photo goes straight to your phone's gallery." else "Photos wait in the app until you save or delete them. Only you can see them there.")
+            }
+            Block {
                 Words("Photos", Type.Selected, align = TextAlign.Start)
                 Small("Saved in your phone's gallery, in the AI Cam album. The app also keeps the untouched originals of your newest $KeptOriginals saved photos, so you can change them later.")
                 Small("Faces are found on this phone, and only to frame and focus. AI Cam never works out who someone is, and keeps no list of faces.")
