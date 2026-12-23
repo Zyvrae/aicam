@@ -14,6 +14,9 @@ interface Env {
   GROQ_MODEL: string;
   WORKERS_AI_MODEL: string;
   GROQ_TIMEOUT_MS: number;
+  GROQ_THINKING: string;
+  GROQ_FORMAT: string;
+  GROQ_BOXES: string;
   TOTAL_TIMEOUT_MS: number;
 }
 
@@ -32,6 +35,9 @@ export default {
         groqModel: env.GROQ_MODEL,
         workersAiModel: env.WORKERS_AI_MODEL,
         groqTimeoutMs: Number(env.GROQ_TIMEOUT_MS),
+        groqThinking: env.GROQ_THINKING,
+        groqFormat: env.GROQ_FORMAT,
+        groqBoxes: env.GROQ_BOXES,
         totalTimeoutMs: Number(env.TOTAL_TIMEOUT_MS),
         scanning: env.SCANNING === "on",
         installLimit: async (key) => (await env.INSTALL_LIMIT.limit({ key })).success,
@@ -41,14 +47,14 @@ export default {
         log: (line) => console.log(line),
       });
     }
-    if (pathname === "/try" && request.method === "GET") return tryPage();
+    if (pathname === "/try" && request.method === "GET") return tryPage(Boolean(env.GROQ_API_KEY?.trim()));
     return new Response("Not found", { status: 404 });
   },
 } satisfies ExportedHandler<Env>;
 
-function tryPage(): Response {
+function tryPage(groqKey: boolean): Response {
   const nonce = crypto.randomUUID();
-  return new Response(page.replaceAll("NONCE", nonce), {
+  return new Response(page.replaceAll("NONCE", nonce).replace("GROQ_KEY", groqKey ? "found" : "missing"), {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",

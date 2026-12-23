@@ -1,4 +1,5 @@
-import { findCrop } from "./crop.ts";
+import { type Idea, tipFits } from "./answer.ts";
+import { findCrop, overlap, type Reach, type Shot } from "./crop.ts";
 import { jpegSize } from "./jpeg.ts";
 import { ask, type AskOptions, within } from "./providers.ts";
 
@@ -38,9 +39,10 @@ export async function scan(request: Request, s: Services): Promise<Response> {
     if (!/^[A-Za-z0-9-]{16,64}$/.test(install)) return refuse(400, "install_id");
     const q = new URL(request.url).searchParams;
     const finder = number(q.get("shape"), 0.4, 2.5);
-    const zoom = number(q.get("zoom"), 1, 20);
     const front = q.get("front");
-    if (finder === null || zoom === null || (front !== "0" && front !== "1")) return refuse(400, "numbers");
+    const reach = readReach(q);
+    const think = q.get("think");
+    if (finder === null || !reach || (front !== "0" && front !== "1") || (think !== null && think !== "none" && think !== "low")) return refuse(400, "numbers");
 
     const key = await hash(`install:${install}`);
     const address = await hash(`address:${network(request.headers.get("cf-connecting-ip") ?? "unknown")}`);
@@ -57,33 +59,69 @@ export async function scan(request: Request, s: Services): Promise<Response> {
     const mine = await within(deadline - s.now(), () => s.take(key));
     if (mine !== null) { error = "daily"; return reply(429, limit(mine)); }
 
-    const outcome = await ask(picture, front === "1", deadline, s);
+    const outcome = await ask(picture, size.width / size.height, front === "1", deadline, think ? { ...s, groqThinking: think } : s);
     error = outcome.errors.join(",");
     if (!outcome.answer) {
       // Our failure should not cost someone a scan.
       s.giveBack(key);
-      return outcome.again !== null ? reply(429, limit(outcome.again)) : reply(502, { result: "failed" });
+      return outcome.again !== null ? reply(429, { ...limit(outcome.again), test: { errors: outcome.errors } }) : reply(502, { result: "failed", test: { errors: outcome.errors } });
     }
     provider = outcome.provider;
     const answer = outcome.answer;
     const about = { provider, ms: s.now() - start };
-    if (!answer.found) return reply(200, { result: "nothing_found", tip: answer.tip, ...about });
+    // For testing. Never shown in the app's finder.
+    const facts = { scene: answer.scene, errors: outcome.errors, tokens: outcome.tokens, ai_ms: outcome.aiMs };
+    if (!answer.found) return reply(200, { result: "nothing_found", tip: answer.tip, ...about, test: facts });
 
-    const shot = findCrop(answer.subject, size.width / size.height, finder, zoom);
+    const shots = different(answer.ideas.map((idea) => ({ idea, shot: findCrop(idea.subject, size.width / size.height, finder, reach) })));
     return reply(200, {
-      result: shot.alreadyGood ? "already_good" : "found",
-      subject: answer.name,
-      tip: answer.tip,
-      crop: shot.crop,
-      zoom: shot.zoom,
+      result: shots[0]!.shot.alreadyGood ? "already_good" : "found",
+      ideas: shots.map(({ idea, shot }) => {
+        const keep = tipFits(idea, shot);
+        return {
+          subject: idea.name,
+          tip: keep ? idea.tip : "",
+          tip_kind: keep ? idea.tipKind : "none",
+          crop: shot.crop,
+          zoom: shot.zoom,
+          megapixels: shot.megapixels,
+          already_good: shot.alreadyGood,
+        };
+      }),
+      ...answer.look,
       ...about,
-      // For testing. Never shown in the app's finder.
-      test: { ...answer.subject, reason: answer.reason },
+      test: {
+        ...facts,
+        ideas: shots.map(({ idea, shot }) => ({ ...idea.subject, wanted_zoom: shot.wanted, dropped_tip: tipFits(idea, shot) ? "" : idea.tip })),
+      },
     });
   } catch (e) {
     error ||= e instanceof Error && e.message === "timeout" ? "timeout" : "internal";
     return reply(502, { result: "failed" });
   }
+}
+
+/** Ideas that end in nearly the same photo count once. The first is the best. */
+function different(all: { idea: Idea; shot: Shot }[]) {
+  const kept: typeof all = [];
+  for (const one of all) if (kept.every((k) => overlap(k.shot.crop, one.shot.crop) < 0.6)) kept.push(one);
+  return kept;
+}
+
+/** How close the camera can go. Null if a value makes no sense. */
+function readReach(q: URLSearchParams): Reach | null {
+  const limit = q.has("zoom") ? number(q.get("zoom"), 1, 20) : undefined;
+  const photo = q.has("photo") ? pixels(q.get("photo")!) : undefined;
+  const lens = q.has("lens") ? number(q.get("lens"), 1, 20) : undefined;
+  const lensPhoto = q.has("lens_photo") ? pixels(q.get("lens_photo")!) : undefined;
+  if (limit === null || photo === null || lens === null || lensPhoto === null || (lens === undefined) !== (lensPhoto === undefined)) return null;
+  return { limit: limit ?? null, photo: photo ?? null, lens: lens && lensPhoto ? { zoom: lens, pixels: lensPhoto } : null };
+}
+
+/** "3024x4032" as a number of pixels. */
+function pixels(text: string): number | null {
+  const m = /^([1-9]\d{1,4})x([1-9]\d{1,4})$/.exec(text);
+  return m ? Number(m[1]) * Number(m[2]) : null;
 }
 
 const limit = (again: number): Reply => ({ result: "limit_reached", again: new Date(again).toISOString() });

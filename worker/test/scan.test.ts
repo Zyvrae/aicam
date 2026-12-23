@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { maxBytes, scan, type Services } from "../src/scan.ts";
-import { good, jpeg, reply } from "./fixtures.ts";
+import { good, idea, jpeg, reply, withIdea } from "./fixtures.ts";
 
 const noon = Date.UTC(2026, 11, 23, 12);
 const midnight = "2026-12-24T00:00:00.000Z";
@@ -17,7 +17,7 @@ function setup(more: Partial<Services> = {}) {
     fetch: async (_url, init) => { sent.groq = JSON.parse(String(init?.body)); return Response.json(reply(good)); },
     ai: { run: async (model, input) => { sent.model = model; sent.workersAi = input; return reply(good); } },
     groqKey: "test-key", groqModel: "groq-model", workersAiModel: "cf-model",
-    groqTimeoutMs: 60, totalTimeoutMs: 150, scanning: true,
+    groqTimeoutMs: 60, groqThinking: "none", groqFormat: "schema", groqBoxes: "each_side", totalTimeoutMs: 150, scanning: true,
     installLimit: async () => true, addressLimit: async () => true,
     take: async () => null, giveBack: () => { calls.push("giveBack"); },
     log: (line) => logs.push(line),
@@ -47,9 +47,11 @@ test("Groq answers: subject, tip, crop and provider", async () => {
   const t = setup();
   const r = await run(t);
   assert.equal(r.status, 200);
-  assert.deepEqual([r.result, r.subject, r.tip, r.provider], ["found", "Red cabin", "Step left for softer light", "groq"]);
-  assert.equal(r.zoom, 2);
-  assert.equal(r.test.reason, good.reason);
+  assert.deepEqual([r.result, r.ideas[0].subject, r.ideas[0].tip, r.provider], ["found", "Red cabin", "Step left for softer light", "groq"]);
+  assert.equal(r.ideas[0].zoom, 2);
+  assert.deepEqual([r.look, r.strength, r.adjust], [good.look, good.strength, good.adjust]);
+  assert.equal(r.test.scene, good.scene);
+  assert.deepEqual(r.test.errors, []);
   assert.deepEqual(t.calls, ["take", "groq"]);
 });
 
@@ -59,7 +61,7 @@ test("both APIs are asked as their docs say: no thinking, a schema, one picture"
   assert.equal(t.sent.groq.model, "groq-model");
   assert.equal(t.sent.groq.reasoning_effort, "none");
   assert.equal(t.sent.groq.response_format.json_schema.strict, true);
-  assert.ok(t.sent.groq.max_completion_tokens <= 300);
+  assert.ok(t.sent.groq.max_completion_tokens <= 800);
   const [text, image] = t.sent.groq.messages[1].content;
   assert.match(text.text, /Front camera/);
   assert.deepEqual(Buffer.from(image.image_url.url.split(",")[1], "base64"), Buffer.from(jpeg(768, 1024)));
@@ -73,12 +75,12 @@ test("both APIs are asked as their docs say: no thinking, a schema, one picture"
 
 test("Workers AI steps in when Groq is limited, broken, wrong or missing", async () => {
   const cases: [string, Partial<Services>][] = [
-    ["groq:out", { fetch: async () => new Response("", { status: 429, headers: { "retry-after": "7" } }) }],
+    ["groq:http_429", { fetch: async () => new Response("", { status: 429, headers: { "retry-after": "7" } }) }],
     ["groq:http_500", { fetch: async () => new Response("", { status: 500 }) }],
     ["groq:http_400", { fetch: async () => new Response("", { status: 400 }) }],
     ["groq:network", { fetch: async () => { throw new TypeError("no route"); } }],
     ["groq:invalid", { fetch: async () => new Response("<html>") }],
-    ["groq:invalid", { fetch: async () => Response.json(reply({ ...good, box: [9, 9] })) }],
+    ["groq:invalid", { fetch: async () => Response.json(reply(withIdea({ box: [9, 9] }))) }],
     ["groq:timeout", { fetch: hang }],
     ["groq:no_key", { groqKey: undefined }],
     ["groq:no_key", { groqKey: "" }],
@@ -86,7 +88,7 @@ test("Workers AI steps in when Groq is limited, broken, wrong or missing", async
   for (const [error, more] of cases) {
     const t = setup(more);
     const r = await run(t);
-    assert.deepEqual([r.result, r.provider, t.logs[0]?.error], ["found", "workers_ai", error]);
+    assert.deepEqual([r.result, r.provider, t.logs[0]?.error, r.test.errors], ["found", "workers_ai", error, [error]]);
     // One try each. No loops.
     assert.ok(t.calls.filter((c) => c === "groq").length <= 1);
     assert.equal(t.calls.filter((c) => c === "workers_ai").length, 1);
@@ -149,7 +151,7 @@ test("bad requests never reach an AI or use up a scan", async () => {
     ["too_big", 413, request({ body: jpeg(768, 1024, maxBytes + 1) })],
     ["install_id", 400, request({ headers: { "x-install-id": "" } })],
     ["install_id", 400, request({ headers: { "x-install-id": "x".repeat(65) } })],
-    ...["", "shape=0.75&zoom=2", "shape=0&zoom=2&front=0", "shape=NaN&zoom=2&front=0", "shape=0.75&zoom=0.5&front=0", "shape=0.75&zoom=1e9&front=0", "shape=0.75&zoom=2&front=yes", "shape=-1&zoom=2&front=0"]
+    ...["", "shape=0.75&zoom=2", "shape=0.75&front=0&photo=12", "shape=0.75&front=0&photo=0x400", "shape=0.75&front=0&lens=3", "shape=0.75&front=0&lens=0.5&lens_photo=300x400", "shape=0.75&front=0&zoom=", "shape=0.75&front=0&think=high", "shape=0&zoom=2&front=0", "shape=NaN&zoom=2&front=0", "shape=0.75&zoom=0.5&front=0", "shape=0.75&zoom=1e9&front=0", "shape=0.75&zoom=2&front=yes", "shape=-1&zoom=2&front=0"]
       .map((query): [string, number, Request] => ["numbers", 400, request({ query })]),
   ];
   for (const [why, status, r] of cases) {
@@ -203,4 +205,71 @@ test("the log holds provider, time, result and error, and nothing else", async (
     assert.deepEqual(Object.keys(t.logs[0]!), ["provider", "ms", "result", "error"]);
     assert.doesNotMatch(JSON.stringify(t.logs), /leak|cabin|203\.0|0f8fad5b|test-key/);
   }
+});
+
+test("provider errors come back as a status and a short code, never the message", async () => {
+  const secret = "Invalid key gsk_abc123 for picture data:image/jpeg;base64,AAAA";
+  const groq = (status: number, error: object) => ({ fetch: async () => Response.json({ error: { message: secret, ...error } }, { status }) });
+  const cases: [string, Partial<Services>][] = [
+    ["groq:http_400 json_validate_failed", groq(400, { type: "invalid_request_error", code: "json_validate_failed" })],
+    ["groq:http_401 invalid_api_key", groq(401, { code: "invalid_api_key" })],
+    ["groq:http_429 rate_limit_exceeded", groq(429, { type: "tokens", code: "rate_limit_exceeded" })],
+    ["groq:http_400 invalid_request_error", groq(400, { type: "invalid_request_error" })],
+    ["groq:http_400", groq(400, { code: secret, type: { a: 1 } })],
+    ["groq:cut_off", { fetch: async () => Response.json({ choices: [{ finish_reason: "length", message: { content: '{"scene":"a' } }] }) }],
+  ];
+  for (const [error, more] of cases) {
+    const t = setup(more);
+    const r = await run(t);
+    assert.deepEqual(r.test.errors, [error]);
+    assert.doesNotMatch(JSON.stringify([r, t.logs]), /gsk_|base64|Invalid key/);
+  }
+  const t = setup({ ...groq(400, { code: "json_validate_failed" }), ai: { run: async () => { throw new Error(`5007: No such model ${secret}`); } } });
+  const r = await run(t);
+  assert.deepEqual([r.result, r.test], ["failed", { errors: ["groq:http_400 json_validate_failed", "workers_ai:error 5007"] }]);
+  assert.doesNotMatch(JSON.stringify([r, t.logs]), /gsk_|base64/);
+});
+
+test("three ideas from one scan, without near-duplicates", async () => {
+  const three = [idea, { ...idea, subject: "Same cabin", box: [402, 398, 521, 522] }, { ...idea, subject: "Pine tree", box: [800, 100, 900, 300] }];
+  const t = setup({ fetch: async () => Response.json({ ...reply({ ...good, ideas: three }), usage: { total_tokens: 3456 } }) });
+  const r = await run(t);
+  assert.deepEqual(r.ideas.map((i: any) => i.subject), ["Red cabin", "Pine tree"]);
+  assert.equal(r.test.ideas.length, 2);
+  assert.equal(r.test.tokens, 3456);
+  assert.deepEqual(t.calls, ["take", "groq"]);
+  // A close and a wide version of one subject are two photos.
+  const pair = [{ ...idea, space: "tight" }, { ...idea, space: "wide", kind: "place" }];
+  assert.equal((await run(setup({ fetch: async () => Response.json(reply({ ...good, ideas: pair })) }))).ideas.length, 2);
+});
+
+test("the photo's size and a real lens decide the automatic zoom", async () => {
+  const small = { fetch: async () => Response.json(reply(withIdea({ box: [480, 480, 520, 520], tip: "Move closer to the cabin", tip_kind: "distance" }))) };
+  const at = async (query: string) => (await run(setup(small), request({ query: `shape=0.75&front=0${query}` }))).ideas[0];
+  assert.deepEqual([(await at("&photo=3000x4000")).zoom, (await at("&photo=3000x4000")).megapixels], [2, 3]);
+  assert.equal((await at("&photo=6000x8000")).zoom, 4);
+  assert.equal((await at("&photo=3000x4000&lens=3&lens_photo=3000x4000")).zoom, 6);
+  assert.equal((await at("&photo=6000x8000&zoom=1")).zoom, 1);
+  // The zoom falls short, so walking closer is the right tip.
+  assert.equal((await at("&photo=3000x4000")).tip, "Move closer to the cabin");
+});
+
+test("the config picks thinking and form on Groq. The test page may try the other thinking", async () => {
+  const t = setup({ groqThinking: "low", groqFormat: "json" });
+  await run(t);
+  assert.equal(t.sent.groq.reasoning_effort, "low");
+  assert.deepEqual(t.sent.groq.response_format, { type: "json_object" });
+  assert.match(t.sent.groq.messages[0].content, /"tip_kind"/);
+  const page = setup();
+  await run(page, request({ query: "shape=0.75&front=0&think=low" }));
+  assert.equal(page.sent.groq.reasoning_effort, "low");
+});
+
+test("only Groq's boxes are straightened", async () => {
+  const box = [250, 470, 430, 660];
+  const answer = reply(withIdea({ box }));
+  const both = { groqBoxes: "longer_side", fetch: async () => Response.json(answer), ai: { run: async () => answer } };
+  const r = () => request({ body: jpeg(512, 1024), query: "shape=0.5&front=0" });
+  assert.deepEqual((await run(setup(both), r())).test.ideas[0].box, [500, 470, 860, 660]);
+  assert.deepEqual((await run(setup({ ...both, groqKey: undefined }), r())).test.ideas[0].box, box);
 });

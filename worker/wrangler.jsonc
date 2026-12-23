@@ -7,6 +7,8 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "preview_urls": false,
+  // Variables added in the dashboard survive a deploy. The ones below still win over the dashboard.
+  "keep_vars": true,
 
   "vars": {
     // "off" stops scanning for everyone.
@@ -14,6 +16,13 @@
     // Scans per install per day. Resets at 00:00 UTC.
     "DAILY_SCANS": 25,
     "GROQ_MODEL": "qwen/qwen3.8-27b",
+    // "none" or "low": how long the model may think first. Compare both on /try.
+    "GROQ_THINKING": "none",
+    // "schema", or "json" if Groq ever refuses the schema (http_400 on /try).
+    "GROQ_FORMAT": "schema",
+    // Groq measures boxes against the longer side of the picture. "each_side" if that ever changes:
+    // then boxes on /try sit too far right in tall photos and too low in wide ones.
+    "GROQ_BOXES": "longer_side",
     "WORKERS_AI_MODEL": "@cf/qwen/qwen3.8-27b",
     // Milliseconds. The app gives up at 8000, upload included.
     "GROQ_TIMEOUT_MS": 4000,

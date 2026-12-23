@@ -4,8 +4,10 @@
 export const placements = ["centre", "left_third", "right_third", "upper_third", "lower_third"] as const;
 export const spaces = ["tight", "medium", "wide"] as const;
 export const facings = ["left", "right", "none"] as const;
+export const kinds = ["person", "group", "animal", "food", "thing", "place"] as const;
 
 export interface Subject {
+  kind: (typeof kinds)[number];
   /** x1, y1, x2, y2 from the top left, 0 to 1000. */
   box: [number, number, number, number];
   placement: (typeof placements)[number];
@@ -13,10 +15,36 @@ export interface Subject {
   facing: (typeof facings)[number];
 }
 export interface Crop { x: number; y: number; width: number; height: number }
-export interface Shot { crop: Crop; zoom: number; alreadyGood: boolean }
+export interface Shot {
+  crop: Crop;
+  zoom: number;
+  /** Megapixels left in the saved photo. Null if the photo's size is not known. */
+  megapixels: number | null;
+  alreadyGood: boolean;
+  /** The zoom the shot asked for, before any limit. */
+  wanted: number;
+  /** The shot wanted to be clearly closer than the camera can go. */
+  stoppedShort: boolean;
+}
+/** How close the camera can go. Zooms are relative to the sent view. */
+export interface Reach {
+  /** Set by the user. Null for automatic. */
+  limit: number | null;
+  /** Pixels of the photo that would be saved from exactly the sent view. */
+  photo: number | null;
+  /** A real longer lens: the zoom it starts at, and its pixels there. */
+  lens: { zoom: number; pixels: number } | null;
+}
 
 /** How much of the crop the subject fills, on the side that fits worst. */
-const fill = { tight: 0.6, medium: 0.4, wide: 0.25 };
+const fill: Record<Subject["kind"], Record<Subject["space"], number>> = {
+  person: { tight: 0.58, medium: 0.42, wide: 0.25 },
+  group: { tight: 0.68, medium: 0.55, wide: 0.35 },
+  animal: { tight: 0.65, medium: 0.48, wide: 0.28 },
+  food: { tight: 0.85, medium: 0.7, wide: 0.45 },
+  thing: { tight: 0.7, medium: 0.5, wide: 0.3 },
+  place: { tight: 0.75, medium: 0.55, wide: 0.3 },
+};
 /** Clear space around the subject, as a share of the crop. More above, for heads. */
 const sideRoom = 0.03;
 const headRoom = 0.08;
@@ -26,9 +54,14 @@ const lead = 0.07;
 const foot = 0.985;
 /** How far the crop's middle may lie outside the picture. */
 const outside = 0.1;
-/** Nearly what the user already sees. */
-const nearZoom = 1.15;
+/** Less zoom than this is not worth it: the subject already fills enough. */
+const leastZoom = 1.25;
 const nearShift = 0.06;
+/** The saved photo keeps at least this many pixels. */
+export const leastPixels = 3_000_000;
+/** The limit when the app says nothing about the camera, and the most we ever ask for. */
+const unknownReach = 2;
+const mostZoom = 10;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 const round = (v: number) => Math.round(v * 1e4) / 1e4;
@@ -36,18 +69,20 @@ const round = (v: number) => Math.round(v * 1e4) / 1e4;
 /**
  * @param picture width / height of the picture that was sent
  * @param finder width / height of the finder
- * @param maxZoom how much closer the app can still go. At least 1
  */
-export function findCrop(subject: Subject, picture: number, finder: number, maxZoom: number): Shot {
+export function findCrop(subject: Subject, picture: number, finder: number, reach: Reach): Shot {
   const [x1, y1, x2, y2] = subject.box.map((v) => v / 1000) as Subject["box"];
   // The finder's shape at its largest inside the picture. The app sends exactly that.
   const viewW = Math.min(1, finder / picture);
   const viewH = Math.min(1, picture / finder);
 
-  const wanted = Math.max((x2 - x1) / viewW, (y2 - y1) / viewH) / fill[subject.space];
-  const scale = clamp(wanted, 1 / Math.max(1, maxZoom), 1);
-  const width = viewW * scale;
-  const height = viewH * scale;
+  const filled = Math.max((x2 - x1) / viewW, (y2 - y1) / viewH);
+  // A wide view of a place is the view itself.
+  const wanted = subject.kind === "place" && subject.space === "wide" ? 1 : fill[subject.kind][subject.space] / filled;
+  const possible = closest(wanted, reach);
+  const zoom = possible < leastZoom ? 1 : possible;
+  const width = viewW / zoom;
+  const height = viewH / zoom;
 
   const cutAtFoot = y2 >= foot;
   const x = middle((x1 + x2) / 2, (x2 - x1) / 2, width, across(subject), sideRoom, sideRoom, 0.5);
@@ -55,13 +90,38 @@ export function findCrop(subject: Subject, picture: number, finder: number, maxZ
   // Someone seen from the waist up stays so: do not tilt down into the unseen.
   if (cutAtFoot) y = Math.min(y, 1 - height / 2);
 
+  const pixels = pixelsAt(zoom, reach);
   return {
     crop: { x: round(x - width / 2), y: round(y - height / 2), width: round(width), height: round(height) },
-    zoom: round(1 / scale),
-    alreadyGood: 1 / scale <= nearZoom
-      && Math.abs(x - 0.5) <= nearShift * viewW
-      && Math.abs(y - 0.5) <= nearShift * viewH,
+    zoom: round(zoom),
+    megapixels: pixels === null ? null : Math.round(pixels / 1e5) / 10,
+    alreadyGood: zoom === 1 && Math.abs(x - 0.5) <= nearShift * viewW && Math.abs(y - 0.5) <= nearShift * viewH,
+    wanted: round(Math.max(1, wanted)),
+    stoppedShort: wanted > possible * 1.25,
   };
+}
+
+/** Pixels in the saved photo at this zoom, from the longest lens that can take it. */
+function pixelsAt(zoom: number, { photo, lens }: Reach): number | null {
+  if (lens && zoom >= lens.zoom) return lens.pixels / (zoom / lens.zoom) ** 2;
+  return photo === null ? null : photo / zoom ** 2;
+}
+
+/** As near [wanted] as the camera goes with a photo of a good size. Between two lenses it stays wider. */
+function closest(wanted: number, reach: Reach): number {
+  const { limit, photo, lens } = reach;
+  const top = Math.min(wanted, mostZoom, limit ?? Infinity);
+  if (limit !== null) return Math.max(1, top);
+  if (lens && top >= lens.zoom && lens.pixels >= leastPixels) return Math.min(top, lens.zoom * Math.sqrt(lens.pixels / leastPixels));
+  return Math.max(1, Math.min(top, photo === null ? unknownReach : Math.sqrt(photo / leastPixels)));
+}
+
+/** How much two crops show the same picture, 0 to 1. */
+export function overlap(a: Crop, b: Crop): number {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  if (w <= 0 || h <= 0) return 0;
+  return (w * h) / (a.width * a.height + b.width * b.height - w * h);
 }
 
 /** Where the subject's middle goes across the crop. The room is always on the side it faces. */

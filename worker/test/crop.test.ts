@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Crop, facings, findCrop, placements, spaces, type Subject } from "../src/crop.ts";
+import { type Crop, facings, findCrop, kinds, overlap, placements, type Reach, spaces, type Subject } from "../src/crop.ts";
 
 const subject = (box: Subject["box"], more: Partial<Subject> = {}): Subject =>
-  ({ box, placement: "centre", space: "medium", facing: "none", ...more });
+  ({ kind: "thing", box, placement: "centre", space: "medium", facing: "none", ...more });
+/** A zoom set by the user. */
+const set = (limit: number): Reach => ({ limit, photo: null, lens: null });
+const auto = (photo: number | null, lens: Reach["lens"] = null): Reach => ({ limit: null, photo, lens });
 const near = (a: number, b: number, by = 0.002) => assert.ok(Math.abs(a - b) <= by, `${a} is not ${b}`);
 /** Where the subject's middle sits in the crop, 0 to 1. */
 const seat = (s: Subject, c: Crop) => ({
@@ -12,10 +15,10 @@ const seat = (s: Subject, c: Crop) => ({
 });
 
 test("each amount of space fills the crop by its share, on the side that fits worst", () => {
-  for (const [space, share] of [["tight", 0.6], ["medium", 0.4], ["wide", 0.25]] as const) {
-    const tall = findCrop(subject([450, 400, 500, 550], { space }), 0.75, 0.75, 20);
+  for (const [space, share] of [["tight", 0.7], ["medium", 0.5], ["wide", 0.3]] as const) {
+    const tall = findCrop(subject([450, 400, 500, 550], { space }), 0.75, 0.75, set(20));
     near(0.15 / tall.crop.height, share);
-    const flat = findCrop(subject([400, 500, 550, 550], { space }), 0.75, 0.75, 20);
+    const flat = findCrop(subject([400, 500, 550, 550], { space }), 0.75, 0.75, set(20));
     near(0.15 / flat.crop.width, share);
   }
 });
@@ -24,7 +27,7 @@ test("every placement puts the subject on its third", () => {
   const seats = { centre: [0.5, 0.5], left_third: [1 / 3, 0.5], right_third: [2 / 3, 0.5], upper_third: [0.5, 1 / 3], lower_third: [0.5, 2 / 3] };
   for (const placement of placements) {
     const s = subject([450, 450, 550, 550], { placement });
-    const at = seat(s, findCrop(s, 0.75, 0.75, 10).crop);
+    const at = seat(s, findCrop(s, 0.75, 0.75, set(10)).crop);
     near(at.x, seats[placement][0]!);
     near(at.y, seats[placement][1]!);
   }
@@ -33,42 +36,42 @@ test("every placement puts the subject on its third", () => {
 test("there is more room on the side it faces, whatever third was asked for", () => {
   for (const placement of placements) {
     const left = subject([450, 450, 550, 550], { placement, facing: "left" });
-    assert.ok(seat(left, findCrop(left, 0.75, 0.75, 10).crop).x > 0.55, placement);
+    assert.ok(seat(left, findCrop(left, 0.75, 0.75, set(10)).crop).x > 0.55, placement);
     const right = subject([450, 450, 550, 550], { placement, facing: "right" });
-    assert.ok(seat(right, findCrop(right, 0.75, 0.75, 10).crop).x < 0.45, placement);
+    assert.ok(seat(right, findCrop(right, 0.75, 0.75, set(10)).crop).x < 0.45, placement);
   }
 });
 
 test("a tall subject on the upper third keeps room above its head", () => {
   const s = subject([400, 300, 600, 700], { space: "tight", placement: "upper_third" });
-  const { crop } = findCrop(s, 0.75, 0.75, 10);
+  const { crop } = findCrop(s, 0.75, 0.75, set(10));
   assert.ok((0.3 - crop.y) / crop.height >= 0.079);
 });
 
 test("zoom stops at the limit, and the crop stays wider", () => {
   const tiny = subject([500, 500, 510, 512], { space: "tight" });
-  assert.equal(findCrop(tiny, 0.75, 0.75, 2).zoom, 2);
-  near(findCrop(tiny, 0.75, 0.75, 2).crop.width, 0.5);
-  assert.equal(findCrop(tiny, 0.75, 0.75, 1).zoom, 1);
+  assert.equal(findCrop(tiny, 0.75, 0.75, set(2)).zoom, 2);
+  near(findCrop(tiny, 0.75, 0.75, set(2)).crop.width, 0.5);
+  assert.equal(findCrop(tiny, 0.75, 0.75, set(1)).zoom, 1);
 });
 
 test("someone cut off by the foot of the view is not followed downwards", () => {
-  const { crop } = findCrop(subject([350, 550, 650, 1000]), 0.75, 0.75, 2);
+  const { crop } = findCrop(subject([350, 550, 650, 1000]), 0.75, 0.75, set(2));
   assert.ok(crop.y + crop.height <= 1.0001);
 });
 
 test("already good: nearly the current view, and only then", () => {
-  assert.equal(findCrop(subject([200, 250, 800, 800], { space: "tight" }), 0.75, 0.75, 2).alreadyGood, true);
-  assert.equal(findCrop(subject([200, 250, 800, 800], { space: "tight", placement: "left_third" }), 0.75, 0.75, 2).alreadyGood, false);
-  assert.equal(findCrop(subject([50, 220, 630, 800], { space: "tight", placement: "left_third" }), 0.75, 0.75, 2).alreadyGood, true);
-  assert.equal(findCrop(subject([100, 100, 200, 250]), 0.75, 0.75, 2).alreadyGood, false);
-  assert.equal(findCrop(subject([450, 420, 550, 550]), 0.75, 0.75, 4).alreadyGood, false);
+  assert.equal(findCrop(subject([200, 250, 800, 800], { space: "tight" }), 0.75, 0.75, set(2)).alreadyGood, true);
+  assert.equal(findCrop(subject([200, 250, 800, 800], { space: "tight", placement: "left_third" }), 0.75, 0.75, set(2)).alreadyGood, false);
+  assert.equal(findCrop(subject([50, 220, 630, 800], { space: "tight", placement: "left_third" }), 0.75, 0.75, set(2)).alreadyGood, true);
+  assert.equal(findCrop(subject([100, 100, 200, 250]), 0.75, 0.75, set(2)).alreadyGood, false);
+  assert.equal(findCrop(subject([450, 420, 550, 550]), 0.75, 0.75, set(4)).alreadyGood, false);
   // Nothing to zoom into, but the subject belongs elsewhere.
-  assert.equal(findCrop(subject([700, 400, 900, 600]), 0.75, 0.75, 1).alreadyGood, false);
+  assert.equal(findCrop(subject([700, 400, 900, 600]), 0.75, 0.75, set(1)).alreadyGood, false);
 });
 
 test("a picture that is not the finder's shape still gives a crop of that shape", () => {
-  const { crop } = findCrop(subject([400, 400, 600, 600]), 1.5, 0.75, 2);
+  const { crop } = findCrop(subject([400, 400, 600, 600]), 1.5, 0.75, set(2));
   near((crop.width * 1.5) / crop.height, 0.75);
 });
 
@@ -80,8 +83,8 @@ test("the rules hold for every box, setting, shape and zoom", () => {
       for (const x1 of edges) for (const x2 of edges) for (const y1 of edges) for (const y2 of edges) {
         if (x2 <= x1 || y2 <= y1) continue;
         n++;
-        const s: Subject = { box: [x1, y1, x2, y2], placement, space, facing };
-        const { crop: c, zoom: z } = findCrop(s, shape, shape, zoom);
+        const s: Subject = { kind: kinds[n % kinds.length]!, box: [x1, y1, x2, y2], placement, space, facing };
+        const { crop: c, zoom: z } = findCrop(s, shape, shape, set(zoom));
         const say = () => JSON.stringify({ s, shape, zoom, c });
         const e = 0.0003;
         // The finder's shape: in picture units that means equal sides.
@@ -97,4 +100,59 @@ test("the rules hold for every box, setting, shape and zoom", () => {
         assert.ok(hx <= x1 / 1000 + e && hy <= y1 / 1000 + e && hx + hs >= x2 / 1000 - e && hy + hs >= y2 / 1000 - e, say());
       }
   assert.ok(n > 50_000);
+});
+
+test("auto zoom goes as close as the shot needs while about 3 megapixels stay", () => {
+  const small = subject([480, 480, 520, 520], { space: "tight" });
+  for (const [mp, most] of [[2, 1], [3, 1], [12, 2], [27, 3], [48, 4], [200, 8.165]] as const) {
+    const shot = findCrop(small, 0.75, 0.75, auto(mp * 1e6));
+    near(shot.zoom, most);
+    if (mp >= 3) assert.ok(shot.megapixels! >= 2.9, `${mp}`);
+    assert.equal(shot.stoppedShort, true);
+  }
+  // Never closer than the shot needs, however big the photo.
+  const larger = findCrop(subject([350, 350, 650, 650], { space: "tight" }), 0.75, 0.75, auto(200e6));
+  near(larger.zoom, 0.7 / 0.3);
+  assert.equal(larger.stoppedShort, false);
+  // Nothing known about the camera: 2x at most, and no made-up megapixels.
+  const unknown = findCrop(small, 0.75, 0.75, auto(null));
+  assert.deepEqual([unknown.zoom, unknown.megapixels], [2, null]);
+});
+
+test("the zoom the user set is the limit, whatever is left of the photo", () => {
+  const shot = findCrop(subject([490, 490, 510, 510]), 0.75, 0.75, { limit: 4, photo: 12e6, lens: null });
+  assert.deepEqual([shot.zoom, shot.megapixels], [4, 0.8]);
+});
+
+test("a real longer lens gives more, and is used only when the shot wants it", () => {
+  const lens = { zoom: 3, pixels: 12e6 };
+  const at = (size: number) => findCrop(subject([500 - size, 500 - size, 500 + size, 500 + size], { space: "tight" }), 0.75, 0.75, auto(12e6, lens));
+  const tiny = at(20);
+  near(tiny.zoom, 6);
+  assert.equal(tiny.megapixels, 3);
+  const exact = at(0.7 / 3 * 500);
+  near(exact.zoom, 3, 0.01);
+  assert.ok(exact.megapixels! > 11);
+  // Wants 2.5x: between the lenses it stays wider.
+  near(at(0.7 / 2.5 * 500).zoom, 2);
+  // A longer lens too small for a good photo is no help.
+  near(findCrop(subject([480, 480, 520, 520]), 0.75, 0.75, auto(12e6, { zoom: 3, pixels: 2e6 })).zoom, 2);
+});
+
+test("what is framed decides how close: food fills it, people have air, views stay wide", () => {
+  const box: Subject["box"] = [350, 350, 650, 650];
+  const zoom = (kind: Subject["kind"], space: Subject["space"] = "medium", b = box) => findCrop(subject(b, { kind, space }), 0.75, 0.75, auto(48e6)).zoom;
+  assert.ok(zoom("food") > zoom("thing") && zoom("thing") > zoom("person"));
+  assert.ok(0.3 * zoom("person", "tight") < 0.6);
+  assert.equal(zoom("place", "wide"), 1);
+  // Already large enough: the view is kept, not nudged closer.
+  assert.equal(zoom("person", "medium", [300, 200, 700, 600]), 1);
+  assert.ok(zoom("thing", "medium", [470, 470, 530, 530]) >= 4);
+});
+
+test("overlap tells the same photo from another", () => {
+  const c = { x: 0, y: 0, width: 0.5, height: 0.5 };
+  assert.equal(overlap(c, c), 1);
+  assert.equal(overlap(c, { ...c, x: 0.5 }), 0);
+  near(overlap(c, { x: 0, y: 0, width: 1, height: 1 }), 0.25);
 });
