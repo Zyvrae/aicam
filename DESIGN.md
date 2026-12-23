@@ -69,7 +69,8 @@ Sentence case everywhere.
 
 ## Frames
 - **Fixed frame:** white corners, 2.2 stroke, radius 16, soft dark edge. Idle: 1.6 and 60%.
-- **Ghost frame:** orchid dotted corners, 3.6 dots over a dark 5.5 line.
+- **Ghost frame:** three layers, so it reads on warm clouds, snow and night. An orchid line; a thin dark outline around it; a fine light line on its inner edge. The orchid layer is dotted while far away and closes to solid as the frames approach.
+- Test it on bright, dark, busy and pink/orange scenes. The outline carries it on snow, the light edge at night, both on orange.
 - Both take the size of the final crop when guiding starts, so they can truly coincide.
 - As they approach, the dots close up and the corners lean towards each other. Pull starts within 48 and is strongest within 16.
 - Merge: dots lock into one closed white line, one firm haptic, then the view zooms to the crop in about 420 ms.

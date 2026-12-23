@@ -18,7 +18,7 @@ Camera app for a small group of friends who are bad at photography. It finds the
 | CameraX (core, camera2, lifecycle, compose) | Live preview | app |
 | JUnit, Robolectric, Roborazzi | Unit and JVM screenshot tests | test only |
 
-Newest stable versions on Google Maven, Maven Central and gradle.org, read 2026-12-23: Compose BOM 2026.12.00, activity-compose 1.13.1, lifecycle 2.11.1, CameraX 1.7.0, Android Gradle Plugin 9.5.3, Kotlin 2.5.0, Gradle 9.9.4, Robolectric 4.18.1, Roborazzi 1.82.0. Compatibility between them is not proven until the first build.
+Newest stable versions on Google Maven, Maven Central and gradle.org, read 2026-12-23: Compose BOM 2026.12.00, activity-compose 1.13.1, lifecycle 2.11.1, CameraX 1.7.0, Android Gradle Plugin 9.5.3, Kotlin 2.5.0, Gradle 9.9.4, Robolectric 4.18.1, Roborazzi 1.82.0. JUnit 4.13.2. **Proven together** by an empty app that built an APK on 2026-12-23. compileSdk 37.2, targetSdk 37.
 
 Material components are not used: every control is ours.
 
@@ -56,6 +56,11 @@ design/study/   drawn reference for the viewfinder. Not app code
 - Screenshot every screen at 360x640, 412x915 and landscape, over bright, dark and busy scenes, and at 200% text.
 - **Open the images.** List what is weak, fix it, at least two rounds per screen. Then remove one thing.
 - Copy: sentence case, plain words, coach tips 3 to 7 words with one instruction.
+
+## Building an APK
+`scripts/build-apk.sh` raises the version code, builds, and checks the signing key, so each debug APK installs over the last. The key stays out of git (public repo): see `signing/README.md`. Debug builds use the id `io.github.zyvrae.aicam.debug`.
+
+If Maven Central answers 429, Gradle reports a plugin as "not found". Retry, or use Google's Maven Central mirror from an init script on that machine.
 
 ## Git
 One feature branch and one PR per checkpoint. Stop at each checkpoint for approval.

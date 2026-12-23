@@ -17,20 +17,23 @@
 - **Finder:** live view, fixed and ghost frames, scan field, level, grid, focus point with sun handle, histogram, countdown, edge arrow
 - **Editor:** curve, colour mixer, crop frame
 
-## What I would change
-1. **The coach would lie on a live camera.** A scripted coach would say "Lighthouse" while you point at a sofa. Proposal: over the live view it says "Demo coach" where the subject name goes, and gives no light tips. Named subjects and tips play only on the sample scene.
+## Agreed changes
+1. **The coach would lie on a live camera.** A scripted coach would say "Lighthouse" while you point at a sofa. Proposal: over the live view it says "Demo coach" where the subject name goes, and gives no light tips. **Agreed: no subject is ever named over the live camera until the real AI is connected.** Named subjects and tips play only on the sample scene.
 2. **The ghost can still be real.** Anchoring it with the phone's motion sensors makes aligning genuinely physical, though it will drift if you walk. Phones without a gyroscope use a simpler version.
-3. **3:4 does not fit a 360x640 phone.** The picture would leave about 90 dp for every control. There the top line becomes a side column.
+3. **3:4 does not fit a 360x640 phone.** The picture would leave about 90 dp for every control. There the top line becomes a side column. Shutter, coach button and zoom stay at the bottom in thumb reach, and every touch target stays 48 dp or more.
 4. **"More" appears twice,** in the top line and the mode strip. The top one becomes an unlabelled options icon.
 5. **Scanning dots contradict "no dots on the photo".** I treat them as the one exception.
 6. **Dots gathering towards the subject** can only happen once the subject is known. During the wait the field drifts evenly; it gathers when the answer arrives.
-7. **Panorama, Slow motion, Time lapse, Document** have nothing behind them yet. They show only in the "everything" test profile.
+7. **Panorama, Slow motion, Time lapse, Document** have nothing behind them yet. Hidden for now, and listed under "To build later" below.
 8. **QR reading needs a library.** This phase builds the chip only, with sample data in the debug screen.
 9. **Privacy text must match the build.** This phase says "nothing leaves your phone", because nothing does. Your wording arrives with the real coach.
 10. **Fake capture:** the shutter keeps the preview frame in memory so the thumbnail is what you saw. It is not saved, and the app says so.
 
 ## Most likely to look generic
 Settings, the Adjust list and the gallery grid. Settings gets the uneven glow grid. Adjust is one ring plus a dotted row, not a stack of sliders. Gallery relies on spacing and dot-matrix day counts.
+
+## To build later
+Hidden in this phase, not dropped: **Panorama, Slow motion, Time lapse, Document.** Also real QR reading, real capture and saving, the real coach, and real Looks.
 
 ## Checkpoints
 1. **Foundation and first look:** tokens, type, icons, ring, shutter, frames, haptics, component gallery, and the viewfinder in five states (idle, scanning, guiding, ready, recording) on sample scenes
