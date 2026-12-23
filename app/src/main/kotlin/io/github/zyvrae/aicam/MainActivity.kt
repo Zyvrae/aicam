@@ -54,7 +54,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val haptics = remember { PhoneHaptics(this) }
             val scope = rememberCoroutineScope()
-            val finder = remember { FinderState(scope, haptics, coachEngine = coach, camera = camera, store = Gallery(applicationContext), memory = memory, faceEngine = PhotoFaces(applicationContext)) }
+            val eyes = remember { PhotoFaces(applicationContext) }
+            val finder = remember { FinderState(scope, haptics, coachEngine = coach, camera = camera, store = Gallery(applicationContext, eyes), memory = memory, faceEngine = eyes) }
             var tools by remember { mutableStateOf(false) }
             var allowed by remember { mutableStateOf(allowed()) }
             var asked by rememberSaveable { mutableStateOf(false) }

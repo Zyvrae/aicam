@@ -29,6 +29,12 @@ import io.github.zyvrae.aicam.engine.FaceFrame
 import io.github.zyvrae.aicam.engine.NotSaved
 import io.github.zyvrae.aicam.engine.SaveResult
 import io.github.zyvrae.aicam.engine.Film
+import io.github.zyvrae.aicam.engine.Frame
+import io.github.zyvrae.aicam.engine.Keep
+import io.github.zyvrae.aicam.engine.KeepResult
+import io.github.zyvrae.aicam.engine.NoKeep
+import io.github.zyvrae.aicam.engine.Note
+import io.github.zyvrae.aicam.engine.finish.Edit
 import io.github.zyvrae.aicam.engine.Glimpse
 import io.github.zyvrae.aicam.engine.Held
 import io.github.zyvrae.aicam.engine.Manual
@@ -101,9 +107,31 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
 /** A gallery in memory, which develops photos the real way. */
 class StillStore : PhotoStore {
     val photos = linkedMapOf<Saved, Bitmap>()
+    val films = linkedMapOf<String, Pair<Film, Float>>()
+    val kept = linkedMapOf<String, Frame>()
     var full = false
-    override suspend fun save(film: Film, aspect: Float): SaveResult =
-        if (full) NotSaved.NoRoom else Saved(Uri.parse("content://test/${photos.size}")).also { photos[it] = develop(film, aspect)!! }
+    /** The app's own storage is full too. */
+    var stuffed = false
+    var changes = 0
+    override suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult {
+        if (stuffed) return NoKeep(NotSaved.NoRoom)
+        val f = Frame("${films.size + 1}", edit, note)
+        films[f.id] = film to aspect; kept[f.id] = f
+        return Keep(f)
+    }
+    override suspend fun frames() = kept.values.reversed()
+    override suspend fun show(frame: Frame, side: Int) = films[frame.id]?.let { (f, a) -> develop(f, a) }
+    override suspend fun original(frame: Frame, side: Int) = show(frame, side)
+    override suspend fun change(frame: Frame) { kept[frame.id] = frame; changes++ }
+    override suspend fun save(frame: Frame): Pair<Frame, SaveResult> {
+        if (full) return frame to NotSaved.NoRoom
+        val uri = frame.saved ?: Uri.parse("content://test/${photos.size}")
+        photos[Saved(uri)] = show(frame, 0)!!
+        val done = frame.copy(saved = uri, savedEdit = frame.edit, width = photos[Saved(uri)]!!.width, height = photos[Saved(uri)]!!.height, steps = listOf("Contrast" to "12%"))
+        kept[frame.id] = done
+        return done to Saved(uri)
+    }
+    override suspend fun forget(frame: Frame) { kept -= frame.id; films -= frame.id }
     override suspend fun all() = photos.keys.reversed()
     override suspend fun open(photo: Saved, side: Int) = photos[photo]
     override suspend fun delete(photo: Saved) = photos.remove(photo) != null

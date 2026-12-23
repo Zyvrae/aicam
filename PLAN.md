@@ -94,6 +94,10 @@ What was wrong, checked in the code: automatic zoom went to about 2x, which enla
 - **Best quality** for photos, with the phone's best noise reduction where it lists one. Speed comes first only for bursts of people.
 - **Merging:** in little light up to 4 photos are laid over each other. On pretend bursts this takes out about 4 dB of grain, without ghosts where someone walked. Not used in Pro.
 - **The photo view** shows only the real photo, never the preview in its place. Pinch, or tap twice, to look closely.
+- **Finishing** runs on the phone, on every photo: noise, exposure, highlights and shadows, white balance, contrast, colour, Look, sharpening last. The amounts come from the picture. With people their faces decide the brightness, within limits. Noisy photos are sharpened less.
+- **Ten Looks** are real tables, made by `scripts/looks.py`. A scan may suggest one. Live Looks in the viewfinder come later.
+- **Originals** stay untouched in the app's own storage, with a small file of what happened. The newest 100 of saved photos are kept, and every photo that is not saved yet.
+- **The photo view:** hold to see the original, an Auto dial, a Look with its strength, and Off. Saving again writes over the app's own copy in the gallery.
 
 ### Decided at stage 1
 - **Face finder:** YuNet, a tiny open model (212 KB, BSD-3), run by our own code. Google's ML Kit was dropped because it brings a part that uploads usage data. The phone's own face finder gives no eyes and no direction and can't be tried on stored pictures, so it only shows its count in the debug display, to compare.

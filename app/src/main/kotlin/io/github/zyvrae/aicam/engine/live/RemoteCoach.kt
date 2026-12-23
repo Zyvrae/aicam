@@ -14,6 +14,7 @@ import io.github.zyvrae.aicam.engine.CoachEngine
 import io.github.zyvrae.aicam.engine.CoachFrame
 import io.github.zyvrae.aicam.engine.CoachTimeoutMs
 import io.github.zyvrae.aicam.engine.ScanReport
+import io.github.zyvrae.aicam.engine.finish.Looks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -154,7 +155,8 @@ internal fun query(frame: CoachFrame, shape: Float): String {
 internal fun readReply(reply: JSONObject, now: ZonedDateTime): CoachResult = when (reply.optString("result")) {
     "found", "already_good" -> {
         val ideas = reply.getJSONArray("ideas")
-        (0 until ideas.length()).mapNotNull { readIdea(ideas.getJSONObject(it)) }.takeIf { it.isNotEmpty() }?.let { CoachResult.Found(it) } ?: CoachResult.Failed
+        val look = reply.optString("look").takeIf { it in Looks.Names && reply.optInt("strength") > 0 }
+        (0 until ideas.length()).mapNotNull { readIdea(ideas.getJSONObject(it))?.copy(look = look, lookStrength = (reply.optInt("strength") / 100f).coerceIn(0f, 1f)) }.takeIf { it.isNotEmpty() }?.let { CoachResult.Found(it) } ?: CoachResult.Failed
     }
     "nothing_found" -> CoachResult.NothingFound(reply.text("tip"))
     "slow_down" -> CoachResult.SlowDown

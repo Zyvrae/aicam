@@ -42,6 +42,7 @@ import io.github.zyvrae.aicam.design.Ink
 import io.github.zyvrae.aicam.design.Squircle
 import io.github.zyvrae.aicam.design.Type
 import io.github.zyvrae.aicam.design.Words
+import io.github.zyvrae.aicam.engine.KeptOriginals
 import io.github.zyvrae.aicam.engine.OtherServices
 import io.github.zyvrae.aicam.engine.ScansADay
 import io.github.zyvrae.aicam.screen.finder.FinderState
@@ -83,7 +84,8 @@ fun SettingsScreen(state: FinderState) {
             }
             Block {
                 Words("Photos", Type.Selected, align = TextAlign.Start)
-                Small("Saved in your phone's gallery, in the AI Cam album. Faces are found on this phone, and only to frame and focus. AI Cam never works out who someone is, and keeps no list of faces.")
+                Small("Saved in your phone's gallery, in the AI Cam album. The app also keeps the untouched originals of your newest $KeptOriginals saved photos, so you can change them later.")
+                Small("Faces are found on this phone, and only to frame and focus. AI Cam never works out who someone is, and keeps no list of faces.")
             }
         }
     }

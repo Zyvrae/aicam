@@ -3,6 +3,7 @@ package io.github.zyvrae.aicam
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -130,6 +131,10 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         set("asking") { }
         set("gallery") { state.settings = false; store.full = false; state.take() }
         set("gallery") { state.viewing = true }
+        compose.onNodeWithContentDescription("Auto 100%").performClick(); set("photo-auto") { }
+        compose.onNodeWithContentDescription("Look").performClick(); set("photo-look") { state.change(state.frames.first(), io.github.zyvrae.aicam.engine.finish.Edit(look = "Pepper")) }
+        compose.onNodeWithContentDescription("More about this photo").performClick(); set("photo-menu") { }
+        compose.onNodeWithContentDescription("Why this photo").performClick(); set("photo-why") { }
         set("white") { state.viewing = false; state.choose(Mode.Pro); state.dial = io.github.zyvrae.aicam.screen.finder.Dial.White }
         io.github.zyvrae.aicam.screen.finder.Dial.entries.forEach { d -> set("ring-$d".lowercase()) { state.dial = d } }
     }

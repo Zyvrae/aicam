@@ -6,7 +6,10 @@ import kotlin.math.abs
  * One photo to take. [x] and [y] are the middle of the crop as shares of the picture the coach saw, and [zoom] is how
  * much closer than that picture it is. [good] means the view as it was is already that photo.
  */
-data class CoachTarget(val x: Float, val y: Float, val zoom: Float, val subject: String?, val tip: String?, val good: Boolean = false)
+data class CoachTarget(val x: Float, val y: Float, val zoom: Float, val subject: String?, val tip: String?, val good: Boolean = false,
+    /** A Look the scan suggests for the finished photo, and how strong, 0 to 1. */
+    val look: String? = null, val lookStrength: Float = 0f,
+)
 
 /** What the coach can answer. */
 sealed interface CoachResult {

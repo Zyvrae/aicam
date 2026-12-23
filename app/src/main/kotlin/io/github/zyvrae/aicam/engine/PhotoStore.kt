@@ -2,8 +2,8 @@ package io.github.zyvrae.aicam.engine
 
 import android.graphics.Bitmap
 import android.net.Uri
+import io.github.zyvrae.aicam.engine.finish.Edit
 
-/** How saving went. */
 sealed interface SaveResult
 
 /** A photo in the phone's gallery. */
@@ -13,14 +13,62 @@ enum class NotSaved(val why: String) : SaveResult {
     NoRoom("The phone is full"), NotAllowed("Saving is not allowed"), NoPicture("The camera gave no picture"), Other("The phone would not save it"),
 }
 
+/** What really happened when a photo was taken. Written down at that moment and never changed. Stays on the phone. */
+data class Note(
+    /** Taken by itself, by the auto shutter. */
+    val byItself: Boolean = false,
+    /** The AI service that chose the framing, or null if this phone did, or the user alone. */
+    val service: String? = null,
+    /** This phone framed the people. */
+    val phone: Boolean = false,
+    val idea: String? = null, val reason: String? = null,
+    /** 0 to 100 for the whole, then for each part that could be measured. */
+    val score: Int? = null, val parts: List<Pair<String, Int>> = emptyList(),
+    val wish: String? = null,
+    val zoom: Float = 1f, val lens: String? = null,
+    /** How the phone took it: "Best quality", "HDR by the phone". */
+    val way: String? = null,
+    /** Photos laid over each other. 1 is a single one. */
+    val merged: Int = 1,
+)
+
+/** A photo we took, with its untouched original in the app's own storage. */
+data class Frame(
+    val id: String, val edit: Edit, val note: Note = Note(),
+    /** Where the finished copy is in the phone's gallery. Null while it is not saved. */
+    val saved: Uri? = null,
+    /** How it was finished when it was last saved. */
+    val savedEdit: Edit? = null,
+    /** Size of the photo in pixels, and what was done to it, once it has been finished in full. */
+    val width: Int = 0, val height: Int = 0, val steps: List<Pair<String, String>> = emptyList(),
+)
+
+sealed interface KeepResult
+data class Keep(val frame: Frame) : KeepResult
+data class NoKeep(val reason: NotSaved) : KeepResult
+
 interface PhotoStore {
-    /** Cuts the photo to [aspect] (width / height), turns it upright and saves it. Finishes even if the caller goes away. */
-    suspend fun save(film: Film, aspect: Float): SaveResult
-    /** The newest photo we saved, or null. */
-    suspend fun latest(): Saved? = all().firstOrNull()
-    /** Every photo in our album, newest first. */
-    suspend fun all(): List<Saved>
+    /** Puts the original into the app's own storage at once, cut later to [aspect] (width / height). Finishes even if the caller goes away. */
+    suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult
+    /** Every photo whose original is here, newest first. */
+    suspend fun frames(): List<Frame>
+    /** The photo finished with [Frame.edit], its short side near [side] pixels. Null if it cannot be read. */
+    suspend fun show(frame: Frame, side: Int): Bitmap?
+    /** As the camera gave it, only cut and turned. */
+    suspend fun original(frame: Frame, side: Int): Bitmap?
+    /** Remembers [Frame.edit]. */
+    suspend fun change(frame: Frame)
+    /** Finishes the photo in full size and puts it into the phone's gallery, over an earlier copy if there is one. */
+    suspend fun save(frame: Frame): Pair<Frame, SaveResult>
+    /** Deletes the original and everything written down about it. The copy in the gallery is not touched. */
+    suspend fun forget(frame: Frame)
+
+    /** Every photo in our album, newest first. Null if the phone's gallery does not answer. */
+    suspend fun all(): List<Saved>?
     /** The photo with its short side near [side] pixels or above. Null if it is gone. */
     suspend fun open(photo: Saved, side: Int): Bitmap?
     suspend fun delete(photo: Saved): Boolean
 }
+
+/** Originals of saved photos the app keeps. Photos that are not saved yet are always kept. */
+const val KeptOriginals = 100

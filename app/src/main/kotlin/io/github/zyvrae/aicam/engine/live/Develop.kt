@@ -21,13 +21,19 @@ fun middle(w: Int, h: Int, aspect: Float): Rect {
     return Rect(x, y, x + cw, y + ch)
 }
 
-/** The photo as the finder showed it: its middle in the finder's shape, upright, and mirrored for selfies. Null if it cannot be read. */
-fun develop(film: Film, aspect: Float): Bitmap? {
+/** The photo as the finder showed it: its middle in the finder's shape, upright, and mirrored for selfies. With [side] a smaller copy whose short side is near that. Null if it cannot be read. */
+fun develop(film: Film, aspect: Float, side: Int? = null): Bitmap? {
     val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(film.jpeg, 0, film.jpeg.size, size)
     if (size.outWidth <= 0 || size.outHeight <= 0) return null
     // Before turning, a sideways photo has its sides swapped, and so has the shape we want.
     val cut = middle(size.outWidth, size.outHeight, if (film.turn % 180 == 0) aspect else 1 / aspect)
+    if (side != null) {
+        val short = minOf(cut.width(), cut.height())
+        val raw = develop(film, cut, Integer.highestOneBit((short / side).coerceAtLeast(1))) ?: return null
+        val k = side.toFloat() / minOf(raw.width, raw.height)
+        return if (k > .9f) raw else Bitmap.createScaledBitmap(raw, (raw.width * k).roundToInt(), (raw.height * k).roundToInt(), true).also { if (it !== raw) raw.recycle() }
+    }
     return try { develop(film, cut, 1) } catch (e: OutOfMemoryError) { develop(film, cut, 2) }
 }
 

@@ -39,6 +39,7 @@ app/src/main/kotlin/io/github/zyvrae/aicam/
   engine/live/ the real camera (CameraX, and Camera2 for manual controls)
   engine/fake/ scripted and sample versions
   engine/face/ finds faces on the phone, no library
+  engine/finish/ merging, automatic finishing and the Looks (`looks.bin`, made by `scripts/looks.py`). No Android imports
   coach/      state machine, people rules, auto shutter (pure Kotlin, no Android imports)
   screen/     finder, editor, gallery, settings, firstrun
 worker/         the coach's server: a Cloudflare Worker in TypeScript (see worker/README.md)
@@ -70,7 +71,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 
 ## Interim
 - Sample scenes appear only without camera access. There the flip button steps through them, and tapping the Look name steps through rough colour changes. The real Looks and their carousel come with PR 3.
-- Photos from the camera are saved to `Pictures/AI Cam`. Photos of a sample scene stay in memory and say so. The gallery shows that album: swipe, share, delete, open in the phone's gallery.
+- Photos from the camera are saved to `Pictures/AI Cam`. Their untouched originals and notes stay in the app's own storage (`Roll`). Photos of a sample scene stay in memory and say so. The gallery shows that album: swipe, share, delete, open in the phone's gallery.
 - Portrait and Night show the live picture and say what is missing. Night brightens the preview where the phone has low light boost.
 - Coach distances and hold time are tuned in the debug tools; defaults live in `CoachTuning`.
 

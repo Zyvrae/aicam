@@ -116,7 +116,7 @@ The live view has rounded corners; the saved photo does not. The corners hidden 
 - "Remove animations" on: cross-fades of 0 ms, dots do not travel, merge is a cut plus the haptic.
 
 ## Editor and gallery
-Everything touching the photo is black or graphite. Sand glow only on the Looks card. Gallery is black.
+Everything touching the photo is black or graphite. Sand glow only on the Looks card. Gallery is black. The photo comes first; its controls sit below it, or beside it in landscape: Auto, Look, Off, then Save and Delete. One dial or strip is open at a time. "Why this photo" is a graphite card of plain facts, name left, value right.
 
 ## Avoid
 Glass panels, glowing buttons, all-caps labels, tiny grey text, emoji, fake camera-body textures, rows of identical cards.

@@ -53,6 +53,11 @@ import io.github.zyvrae.aicam.engine.DeviceCapabilities
 import io.github.zyvrae.aicam.engine.FaceEngine
 import io.github.zyvrae.aicam.engine.FaceFrame
 import io.github.zyvrae.aicam.engine.Film
+import io.github.zyvrae.aicam.engine.Frame
+import io.github.zyvrae.aicam.engine.Keep
+import io.github.zyvrae.aicam.engine.NoKeep
+import io.github.zyvrae.aicam.engine.Note
+import io.github.zyvrae.aicam.engine.finish.Edit
 import io.github.zyvrae.aicam.engine.Glimpse
 import io.github.zyvrae.aicam.engine.LongLens
 import io.github.zyvrae.aicam.engine.Manual
@@ -94,18 +99,27 @@ enum class Ratio(val title: String, val portrait: Float) { Classic("3:4", 3f / 4
 enum class Kept {
     /** Of a sample scene: only in memory. */
     Sample,
+    /** The camera is done, the finished photo not yet. */
+    Finishing,
+    /** Finished and safe in the app, but not in the phone's gallery. */
+    Waiting,
     Saving, Saved, Failed,
 }
 
-/** A photo. [picture] is a small copy to show at once; the full one follows as [saved]. */
+/** The newest photo. [picture] is a preview frame for the small button, until the finished photo takes its place. */
 @Stable
-class Shot(val number: Int, val picture: ImageBitmap, val look: String?, kept: Kept) {
+class Shot(val number: Int, picture: ImageBitmap, val look: String?, kept: Kept) {
+    var picture by mutableStateOf(picture)
     var kept by mutableStateOf(kept)
+    var frame by mutableStateOf<Frame?>(null)
     var saved by mutableStateOf<Saved?>(null)
 }
 
-/** A photo that is not saved yet, and why. [film] is kept so that trying again saves this very photo. */
-class Trouble(val reason: NotSaved, val film: Film?, val aspect: Float, val shot: Shot?)
+/** One page of the gallery. A photo from before build 5 has no [frame], and one that waits has no [saved]. */
+data class Item(val frame: Frame?, val saved: Saved?) { val key get() = frame?.id ?: saved.toString() }
+
+/** A photo that is not safe yet, and why. [again] tries with this very photo. Null if the camera gave none. */
+class Trouble(val reason: NotSaved, val again: (() -> Unit)?)
 
 /** Where the user tapped, in pixels of the view, and how many exposure steps they have added there. */
 data class FocusPoint(val at: Offset, val locked: Boolean, val step: Int = 0)
@@ -125,6 +139,7 @@ private const val AppearMs = 500L
 private const val WorseMs = 900L
 private const val GoneMs = 1_200L
 private const val SpotMs = 10_000L
+private const val ThumbSide = 720
 
 @Stable
 class FinderState(
@@ -155,11 +170,19 @@ class FinderState(
     var seconds by mutableIntStateOf(0); private set
     var countdown by mutableIntStateOf(0); private set
     var shot by mutableStateOf<Shot?>(null); private set
+    /** The photo the gallery opens on. Null for the newest. */
+    var start: String? = null
     /** The gallery is open. */
     var viewing by mutableStateOf(false)
     var settings by mutableStateOf(false)
     /** Everything in our album, newest first. */
     var photos by mutableStateOf<List<Saved>>(emptyList()); private set
+    /** Every photo whose original is still here, newest first. */
+    var frames by mutableStateOf<List<Frame>>(emptyList()); private set
+    /** Photos nobody has decided about. */
+    val waiting by derivedStateOf { frames.filter { it.saved == null } }
+    /** What the gallery shows: first what waits, then the album. */
+    val items by derivedStateOf { val by = frames.associateBy { it.saved }; waiting.map { Item(it, null) } + photos.map { Item(by[it.uri], it) } }
     var focus by mutableStateOf<FocusPoint?>(null); private set
     /** A photo could not be saved. Stays until the user tries again or lets it go. */
     var trouble by mutableStateOf<Trouble?>(null); private set
@@ -700,6 +723,7 @@ class FinderState(
 
     fun take(byItself: Boolean = false) {
         val coached = coach.active
+        val suggested = if (coached && !coach.local && !coach.phase.message) coach.target?.look?.let { it to coach.target!!.lookStrength } else null
         val people = if (byItself) PeopleFraming.main(faces, subject) else emptyList()
         hush()
         auto.rest(now()); autoFill = 0f
@@ -709,12 +733,14 @@ class FinderState(
         if (coached) { job?.cancel(); send(CoachEvent.Shot) }
         val shape = aspect
         val real = live
+        val edit = Edit(look = look ?: suggested?.first, strength = if (look != null) .8f else suggested?.second ?: .6f)
+        val note = Note(byItself = byItself)
         scope.launch { try {
             // First of all: this is the moment the user chose.
             val film = if (real) async(start = CoroutineStart.UNDISPATCHED) { if (people.isNotEmpty()) burst() else if (grainy) several() else camera?.shoot() } else null
             launch { blink.animateTo(1f, tween(55, easing = LinearEasing)); blink.animateTo(0f, tween(65, easing = LinearEasing)) }
             val seen = visible()
-            val taken = seen?.let { Shot((shot?.number ?: 0) + 1, it.picture.asImageBitmap(), look.takeIf { !real }, if (real) Kept.Saving else Kept.Sample) }
+            val taken = seen?.let { Shot((shot?.number ?: 0) + 1, it.picture.asImageBitmap(), look.takeIf { !real }, if (real) Kept.Finishing else Kept.Sample) }
             if (taken != null) {
                 shot = taken
                 launch { flight.snapTo(0f); flight.animateTo(1f, tween(320, easing = FastOutSlowInEasing)) }
@@ -722,7 +748,7 @@ class FinderState(
             val got = film?.await()
             // Only now: letting go earlier would zoom out before the picture is taken.
             if (coached && !coach.active) relax()
-            if (real) keep(got, shape, taken)
+            if (real) keep(got, shape, taken, edit, note)
         } finally { taking-- } }
     }
 
@@ -750,25 +776,70 @@ class FinderState(
         return if (grainy) Film(chosen.jpeg, chosen.turn, chosen.mirror, films.filter { it !== chosen }.take(3).map { it.jpeg }) else chosen
     }
 
-    private suspend fun keep(film: Film?, shape: Float, shot: Shot?) {
-        when (val result = if (film == null) NotSaved.NoPicture else store?.save(film, shape) ?: NotSaved.Other) {
-            is Saved -> {
-                shot?.saved = result
-                shot?.kept = Kept.Saved
-                photos = listOf(result) + photos
-                if (memory.album) say("Saved", 1_600) else { memory.album = true; say("Saved in your gallery, in the AI Cam album", 6_000) }
+    /** The original first, so nothing is lost, then the finished photo. */
+    private suspend fun keep(film: Film?, shape: Float, shot: Shot?, edit: Edit, note: Note) {
+        val from = store
+        val result = if (film == null) NoKeep(NotSaved.NoPicture) else from?.keep(film, shape, edit, note) ?: NoKeep(NotSaved.Other)
+        if (result is NoKeep) {
+            shot?.kept = Kept.Failed
+            trouble = Trouble(result.reason, film?.let { { shot?.kept = Kept.Finishing; scope.launch { keep(it, shape, shot, edit, note) } } })
+            return
+        }
+        val frame = (result as Keep).frame
+        frames = listOf(frame) + frames
+        shot?.frame = frame
+        from!!.show(frame, ThumbSide)?.let { shot?.picture = it.asImageBitmap() }
+        if (shot?.kept == Kept.Finishing) shot.kept = Kept.Waiting
+        save(frame)
+    }
+
+    private fun current(id: String) = frames.firstOrNull { it.id == id }
+
+    /** Puts the finished photo into the phone's gallery, or its new version over the old one. */
+    fun save(frame: Frame) {
+        if (frame.id in saving) return
+        saving += frame.id
+        val shown = shot?.takeIf { it.frame?.id == frame.id }
+        shown?.kept = Kept.Saving
+        scope.launch {
+            val wanted = current(frame.id) ?: frame
+            val (done, result) = try { store?.save(wanted) ?: (wanted to NotSaved.Other) } finally { saving -= frame.id }
+            // What was changed while it was being written stays.
+            val next = done.copy(edit = current(frame.id)?.edit ?: done.edit)
+            frames = frames.map { if (it.id == next.id) next else it }
+            if (shown?.frame != null) shown.frame = next
+            when (result) {
+                is Saved -> {
+                    shown?.saved = result; shown?.kept = Kept.Saved
+                    if (result !in photos) photos = listOf(result) + photos
+                    if (memory.album) say("Saved", 1_600) else { memory.album = true; say("Saved in your gallery, in the AI Cam album", 6_000) }
+                }
+                is NotSaved -> { shown?.kept = Kept.Failed; trouble = Trouble(result) { save(next) } }
             }
-            is NotSaved -> { shot?.kept = Kept.Failed; trouble = Trouble(result, film, shape, shot) }
         }
     }
+
+    /** Photos being written right now. */
+    var saving by mutableStateOf<Set<String>>(emptySet()); private set
+
+    /** Another finish for a photo. The gallery's copy changes only when it is saved again. */
+    fun change(frame: Frame, edit: Edit) {
+        frames = frames.map { if (it.id == frame.id) it.copy(edit = edit) else it }
+        val next = current(frame.id) ?: return
+        shot?.takeIf { it.frame?.id == frame.id }?.frame = next
+        editJob?.cancel()
+        editJob = scope.launch { delay(400); store?.change(next) }
+    }
+    private var editJob: Job? = null
+
+    suspend fun show(frame: Frame, side: Int = 1080): Bitmap? = store?.show(frame, side)
+    suspend fun original(frame: Frame, side: Int = 1080): Bitmap? = store?.original(frame, side)
 
     /** Saves the photo that failed, or takes a new one if the camera gave none. */
     fun tryAgain() {
         val t = trouble ?: return
         trouble = null
-        if (t.film == null) { take(); return }
-        t.shot?.kept = Kept.Saving
-        scope.launch { keep(t.film, t.aspect, t.shot) }
+        t.again?.invoke() ?: take()
     }
 
     fun letGo() { trouble = null }
@@ -976,30 +1047,42 @@ class FinderState(
         if (coach.local) cancelCoach()
     }
 
-    /** Shows the newest photo in the gallery on the small button, also one from before the app was opened. */
+    /** Shows the newest photo on the small button, also one from before the app was opened. */
     suspend fun recall() {
         val from = store ?: return
         val now = shot
-        photos = from.all()
-        if (now?.kept == Kept.Saving || now?.kept == Kept.Sample) return
-        val newest = photos.firstOrNull()
-        if (newest == now?.saved) return
-        val picture = newest?.let { from.open(it, 480) }
+        val album = from.all()
+        var mine = from.frames()
+        if (album != null) {
+            photos = album
+            // Deleted in another app: then its original and its notes go too.
+            val gone = mine.filter { f -> f.saved != null && album.none { it.uri == f.saved } && from.open(Saved(f.saved), 16) == null }
+            gone.forEach { from.forget(it) }
+            mine = mine - gone.toSet()
+        }
         // A photo taken in the meantime is newer.
         if (shot !== now) return
-        shot = if (newest == null || picture == null) null else Shot((now?.number ?: 0) + 1, picture.asImageBitmap(), null, Kept.Saved).apply { saved = newest }
+        frames = mine
+        if (now != null && now.kept in listOf(Kept.Finishing, Kept.Saving, Kept.Sample, Kept.Failed)) return
+        val newest = items.firstOrNull()
+        if (newest != null && (now?.frame?.id == newest.frame?.id && newest.frame != null || newest.saved != null && now?.saved == newest.saved)) return
+        val picture = newest?.let { i -> i.saved?.let { from.open(it, ThumbSide) } ?: i.frame?.let { from.show(it, ThumbSide) } }
+        if (shot !== now) return
+        shot = if (newest == null || picture == null) null else Shot((now?.number ?: 0) + 1, picture.asImageBitmap(), null, if (newest.saved != null) Kept.Saved else Kept.Waiting).apply { saved = newest.saved; frame = newest.frame }
         if (shot == null) viewing = false
     }
 
     /** Large enough to fill the screen. */
     suspend fun open(photo: Saved, side: Int = 1080): Bitmap? = store?.open(photo, side)
 
-    /** False if the phone would not let go of it. */
-    suspend fun delete(old: Saved): Boolean {
-        if (store?.delete(old) != true) return false
-        photos = photos - old
-        if (shot?.saved == old) { shot = null; recall() }
-        if (photos.isEmpty() && shot == null) viewing = false
+    /** The photo, its original and its notes. False if the phone would not let go of it. */
+    suspend fun delete(item: Item): Boolean {
+        val from = store ?: return false
+        if (item.saved != null) { if (!from.delete(item.saved)) return false; photos = photos - item.saved }
+        item.frame?.let { f -> from.forget(f); frames = frames.filter { it.id != f.id } }
+        val s = shot
+        if (s != null && (s.saved != null && s.saved == item.saved || s.frame != null && s.frame?.id == item.frame?.id)) { shot = null; recall() }
+        if (items.isEmpty() && shot == null) viewing = false
         return true
     }
 

@@ -22,6 +22,28 @@ class ArrayPixels(override val width: Int, override val height: Int, val all: In
 internal fun luma(c: Int) = ((c shr 16 and 255) * 77 + (c shr 8 and 255) * 150 + (c and 255) * 29) shr 8
 internal inline fun parallel(n: Int, crossinline work: (Int) -> Unit) = IntStream.range(0, n).parallel().forEach { work(it) }
 
+/**
+ * Works on a photo in strips, in place and on all cores. [work] gets its rows with up to [margin] more above and below, as they
+ * were before anything was written: (top row, rows, first row it was given, the rows given) and returns the new rows.
+ */
+internal fun inStrips(p: Pixels, strip: Int, margin: Int, work: (Int, Int, Int, IntArray) -> IntArray) {
+    val w = p.width; val h = p.height
+    val n = (h + strip - 1) / strip
+    fun bounds(s: Int): IntArray { val top = s * strip; val end = min(h, top + strip); return intArrayOf(top, end, max(0, top - margin), min(h, end + margin)) }
+    // The neighbours' rows are put aside first. Then every strip may write as soon as it is done.
+    val above = Array(n) { s -> bounds(s).let { (top, _, from, _) -> IntArray((top - from) * w).also { if (top > from) p.read(from, top - from, it) } } }
+    val below = Array(n) { s -> bounds(s).let { (_, end, _, to) -> IntArray((to - end) * w).also { if (to > end) p.read(end, to - end, it) } } }
+    parallel(n) { s ->
+        val (top, end, from, to) = bounds(s)
+        val own = IntArray((end - top) * w).also { p.read(top, end - top, it) }
+        val all = IntArray((to - from) * w)
+        System.arraycopy(above[s], 0, all, 0, above[s].size)
+        System.arraycopy(own, 0, all, above[s].size, own.size)
+        System.arraycopy(below[s], 0, all, above[s].size + own.size, below[s].size)
+        p.write(top, end - top, work(top, end - top, from, all))
+    }
+}
+
 /** A small grey copy: every cell is the average of [by] x [by] pixels. */
 internal class Grey(val w: Int, val h: Int, val v: FloatArray) {
     fun half(): Grey {
@@ -67,12 +89,8 @@ object Merge {
         val grain = fields.map { it.grain }.average().toFloat().coerceIn(.6f, 14f)
         val strip = 64
         val used = FloatArray((h + strip - 1) / strip)
-        val before = Array(used.size) { IntArray(0) }
-        // Everything is read before anything is written, as strips need their neighbours' rows.
-        parallel(used.size) { s ->
-            val top = s * strip; val rows = min(strip, h - top)
-            val from = max(0, top - 2); val to = min(h, top + rows + 2)
-            val own = IntArray((to - from) * w).also { base.read(from, to - from, it) }
+        inStrips(base, strip, 2) { top, rows, from, own ->
+            val to = from + own.size / w
             val sumR = FloatArray(rows * w); val sumG = FloatArray(rows * w); val sumB = FloatArray(rows * w); val sum = FloatArray(rows * w)
             for (i in 0 until rows * w) { val c = own[(top - from) * w + i]; sumR[i] = (c shr 16 and 255).toFloat(); sumG[i] = (c shr 8 and 255).toFloat(); sumB[i] = (c and 255).toFloat(); sum[i] = 1f }
             var share = 0.0
@@ -98,10 +116,9 @@ object Merge {
                     share += weight
                 }
             }
-            used[s] = (share / (others.size * rows * w)).toFloat()
-            before[s] = IntArray(rows * w) { i -> val q = 1 / sum[i]; -0x1000000 or ((sumR[i] * q + .5f).toInt() shl 16) or ((sumG[i] * q + .5f).toInt() shl 8) or (sumB[i] * q + .5f).toInt() }
+            used[top / strip] = (share / (others.size * rows * w)).toFloat()
+            IntArray(rows * w) { i -> val q = 1 / sum[i]; -0x1000000 or ((sumR[i] * q + .5f).toInt() shl 16) or ((sumG[i] * q + .5f).toInt() shl 8) or (sumB[i] * q + .5f).toInt() }
         }
-        before.forEachIndexed { s, rows -> base.write(s * strip, rows.size / w, rows) }
         return used.average().toFloat()
     }
 

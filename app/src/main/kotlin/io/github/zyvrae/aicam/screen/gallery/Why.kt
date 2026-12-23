@@ -1,0 +1,68 @@
+package io.github.zyvrae.aicam.screen.gallery
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import io.github.zyvrae.aicam.control.RoundButton
+import io.github.zyvrae.aicam.design.Icon
+import io.github.zyvrae.aicam.design.Ink
+import io.github.zyvrae.aicam.design.Squircle
+import io.github.zyvrae.aicam.design.Type
+import io.github.zyvrae.aicam.design.Words
+import io.github.zyvrae.aicam.engine.Frame
+import java.util.Locale
+
+private val Services = mapOf("groq" to "Groq", "workers_ai" to "Cloudflare Workers AI", "sambanova" to "SambaNova", "zai" to "Z.ai")
+
+/** Why there is this photo, and what was done to it. Only what was written down when it happened; what is not known is left out. */
+fun why(f: Frame): List<Pair<String, String>> = buildList {
+    val n = f.note
+    val framed = n.service?.let { Services[it] ?: it } ?: if (n.phone) "this phone" else null
+    add("Taken by" to if (n.byItself) "The auto shutter" else "You")
+    add("Framed by" to (framed?.replaceFirstChar(Char::uppercase) ?: "You"))
+    n.idea?.let { add("Idea" to it) }
+    n.reason?.let { add("Reason" to it) }
+    n.wish?.let { add("You asked for" to it) }
+    n.score?.let { add("Score" to "$it of 100") }
+    n.parts.forEach { (name, v) -> add("  $name" to "$v") }
+    add("Zoom" to "%.1fx".format(Locale.ROOT, n.zoom) + (n.lens?.let { ", $it" } ?: ""))
+    n.way?.let { add("Taken with" to it) }
+    if (n.merged > 1) add("Photos merged" to "${n.merged}")
+    if (f.width > 0) add("Size" to "${f.width} x ${f.height} pixels")
+    if (f.saved != null) if (f.steps.isEmpty()) add("Edits" to "None") else f.steps.forEach { (a, b) -> add(a to b) }
+    else add("Edits" to "Listed here once it is saved")
+}
+
+@Composable
+internal fun WhyCard(frame: Frame, modifier: Modifier, onClose: () -> Unit) {
+    BackHandler(onBack = onClose)
+    Column(modifier.widthIn(max = 560.dp).fillMaxWidth().background(Ink.Surface, Squircle(28.dp)).padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Words("Why this photo", Type.Selected, Modifier.weight(1f), align = TextAlign.Start)
+            RoundButton(Icon.Close, "Close", onClose)
+        }
+        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(end = 10.dp), Arrangement.spacedBy(9.dp)) {
+            why(frame).forEach { (name, text) ->
+                Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { }, Arrangement.spacedBy(14.dp)) {
+                    Words(name.trim(), Type.Body, Modifier.weight(1f).padding(start = if (name.startsWith(" ")) 14.dp else 0.dp), Ink.Muted, TextAlign.Start)
+                    Words(text, Type.Body, Modifier.weight(1.3f), align = TextAlign.Start)
+                }
+            }
+            Words("Kept on this phone only. Not in the shared photo.", Type.Label, Modifier.padding(top = 4.dp), Ink.Muted, TextAlign.Start)
+        }
+    }
+}

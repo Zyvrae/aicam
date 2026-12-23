@@ -1,0 +1,157 @@
+package io.github.zyvrae.aicam.engine.live
+
+import android.graphics.Bitmap
+import android.net.Uri
+import io.github.zyvrae.aicam.engine.Film
+import io.github.zyvrae.aicam.engine.Frame
+import io.github.zyvrae.aicam.engine.KeptOriginals
+import io.github.zyvrae.aicam.engine.Note
+import io.github.zyvrae.aicam.engine.finish.Edit
+import io.github.zyvrae.aicam.engine.finish.Finish
+import io.github.zyvrae.aicam.engine.finish.Looks
+import io.github.zyvrae.aicam.engine.finish.Recipe
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+
+/**
+ * Originals in the app's own storage, one folder each: `original.jpg` as the camera gave it, `clean.jpg` if several were laid
+ * over each other, and `about.json`. No other app can read them, and they are not part of any backup.
+ */
+class Roll(private val folder: File, private val looks: () -> Looks, private val faces: (suspend (Bitmap) -> List<Float>)? = null) {
+    private class Desk(val key: String, val source: Bitmap, val recipe: Recipe)
+    /** The photo being looked at, so that a turn of a dial does not read it again. */
+    private var desk: Desk? = null
+
+    private fun at(id: String) = File(folder, id)
+
+    @Synchronized private fun name(): String {
+        var n = System.currentTimeMillis()
+        while (at("$n").exists()) n++
+        return "$n"
+    }
+
+    fun put(film: Film, aspect: Float, edit: Edit, note: Note): Frame {
+        val id = name()
+        // Under another name until everything is there, so a crash leaves no half photo.
+        val draft = at("new-$id").apply { if (!mkdirs()) throw IOException("no folder") }
+        try {
+            File(draft, "original.jpg").writeBytes(film.jpeg)
+            film.others.forEachIndexed { i, b -> File(draft, "more-$i.jpg").writeBytes(b) }
+            val frame = Frame(id, edit, note)
+            File(draft, About).writeText(JSONObject().put("turn", film.turn).put("mirror", film.mirror).put("aspect", aspect.toDouble()).put("frame", write(frame)).toString())
+            if (!draft.renameTo(at(id))) throw IOException("not moved")
+            return frame
+        } catch (e: Exception) { draft.deleteRecursively(); throw e }
+    }
+
+    private fun about(id: String) = JSONObject(File(at(id), About).readText())
+
+    fun all(): List<Frame> {
+        val names = folder.list().orEmpty()
+        names.filter { it.startsWith("new-") }.forEach { at(it).deleteRecursively() }
+        return names.filter { n -> n.all(Char::isDigit) }.sortedByDescending { it.toLong() }.mapNotNull { id -> runCatching { read(id, about(id).getJSONObject("frame")) }.getOrNull() }
+    }
+
+    fun change(frame: Frame) {
+        val o = about(frame.id)
+        o.put("frame", write(frame.known(o)))
+        val next = File(at(frame.id), "$About.new").apply { writeText(o.toString()) }
+        if (!next.renameTo(File(at(frame.id), About))) throw IOException("not written")
+    }
+
+    /** How many photos went in is known here first. */
+    private fun Frame.known(o: JSONObject): Frame = o.getJSONObject("frame").getJSONObject("note").getInt("merged").let { if (it > note.merged) copy(note = note.copy(merged = it)) else this }
+
+    fun forget(id: String) { if (desk?.key?.startsWith("$id/") == true) desk = null; at(id).deleteRecursively() }
+
+    /** Only the newest originals of saved photos stay. */
+    fun tidy() = all().filter { it.saved != null }.drop(KeptOriginals).forEach { forget(it.id) }
+
+    fun original(id: String): ByteArray = File(at(id), "original.jpg").readBytes()
+
+    /** Lays the photos of one moment over each other, once. Returns how many went in. */
+    fun merge(frame: Frame): Frame {
+        val more = at(frame.id).listFiles { f -> f.name.startsWith("more-") }.orEmpty().sortedBy { it.name }
+        val o = about(frame.id)
+        if (more.isEmpty()) return frame.known(o)
+        val clean = runCatching { merged(Film(original(frame.id), o.getInt("turn"), o.getBoolean("mirror"), more.map { it.readBytes() })) }.getOrNull()
+        val next = if (clean == null) frame else {
+            File(at(frame.id), "clean.part").apply { writeBytes(clean) }.renameTo(File(at(frame.id), "clean.jpg"))
+            frame.copy(note = frame.note.copy(merged = more.size + 1)).also(::change)
+        }
+        more.forEach { it.delete() }
+        return next
+    }
+
+    /** Cut and turned. [side] is about how long the short side gets; null is every pixel. */
+    fun picture(id: String, side: Int?, untouched: Boolean = false): Bitmap? {
+        val o = about(id)
+        val clean = File(at(id), "clean.jpg")
+        val jpeg = if (untouched || !clean.exists()) original(id) else clean.readBytes()
+        return develop(Film(jpeg, o.getInt("turn"), o.getBoolean("mirror")), o.getDouble("aspect").toFloat(), side)
+    }
+
+    private suspend fun study(picture: Bitmap): Recipe {
+        val k = 400f / maxOf(picture.width, picture.height)
+        val small = Bitmap.createScaledBitmap(picture, (picture.width * k).toInt().coerceAtLeast(8), (picture.height * k).toInt().coerceAtLeast(8), true)
+        val people = faces?.let { find ->
+            val q = 800f / maxOf(picture.width, picture.height)
+            find(if (q >= 1) picture else Bitmap.createScaledBitmap(picture, (picture.width * q).toInt().coerceAtLeast(8), (picture.height * q).toInt().coerceAtLeast(8), true))
+        }.orEmpty()
+        val (grain, crisp) = Finish.texture(BitmapPixels(picture))
+        return Finish.study(BitmapPixels(small), grain, crisp, people)
+    }
+
+    suspend fun show(frame: Frame, side: Int): Bitmap? {
+        val key = "${frame.id}/$side"
+        val on = desk?.takeIf { it.key == key } ?: picture(frame.id, side)?.let { Desk(key, it, study(it)) }?.also { desk = it } ?: return null
+        // The one on the desk stays clean for the next change.
+        val copy = on.source.copy(Bitmap.Config.ARGB_8888, true) ?: return null
+        Finish.apply(BitmapPixels(copy), on.recipe, frame.edit, looks().table(frame.edit.look))
+        return copy
+    }
+
+    /** Every pixel, finished, and what was done. */
+    suspend fun full(frame: Frame): Pair<Bitmap, List<Pair<String, String>>>? {
+        desk = null
+        val raw = picture(frame.id, null) ?: return null
+        if (!frame.edit.on) return raw to emptyList()
+        val recipe = study(raw)
+        val own = if (raw.isMutable && raw.config == Bitmap.Config.ARGB_8888) raw else raw.copy(Bitmap.Config.ARGB_8888, true).also { raw.recycle() }
+        Finish.apply(BitmapPixels(own), recipe, frame.edit, looks().table(frame.edit.look))
+        return own to recipe.told(frame.edit)
+    }
+
+    private companion object {
+        const val About = "about.json"
+
+        fun write(e: Edit) = JSONObject().put("on", e.on).put("auto", e.auto.toDouble()).put("strength", e.strength.toDouble()).putOpt("look", e.look)
+        fun edit(o: JSONObject) = Edit(o.getBoolean("on"), o.getDouble("auto").toFloat(), o.text("look"), o.getDouble("strength").toFloat())
+        fun JSONObject.text(name: String) = if (isNull(name)) null else getString(name)
+        fun pairs(l: List<Pair<String, Any>>) = JSONArray().apply { l.forEach { (a, b) -> put(JSONArray().put(a).put(b)) } }
+        fun JSONObject.pairs(name: String) = optJSONArray(name)?.let { a -> (0 until a.length()).map { a.getJSONArray(it) } }.orEmpty()
+
+        fun write(f: Frame): JSONObject {
+            val n = f.note
+            val note = JSONObject().put("byItself", n.byItself).putOpt("service", n.service).put("phone", n.phone).putOpt("idea", n.idea).putOpt("reason", n.reason)
+                .putOpt("score", n.score).put("parts", pairs(n.parts)).putOpt("wish", n.wish).put("zoom", n.zoom.toDouble()).putOpt("lens", n.lens).putOpt("way", n.way).put("merged", n.merged)
+            return JSONObject().put("edit", write(f.edit)).put("note", note).putOpt("saved", f.saved?.toString()).putOpt("savedEdit", f.savedEdit?.let(::write))
+                .put("width", f.width).put("height", f.height).put("steps", pairs(f.steps))
+        }
+
+        fun read(id: String, o: JSONObject): Frame {
+            val n = o.getJSONObject("note")
+            return Frame(
+                id, edit(o.getJSONObject("edit")),
+                Note(
+                    n.getBoolean("byItself"), n.text("service"), n.getBoolean("phone"), n.text("idea"), n.text("reason"), if (n.isNull("score")) null else n.getInt("score"),
+                    n.pairs("parts").map { it.getString(0) to it.getInt(1) }, n.text("wish"), n.getDouble("zoom").toFloat(), n.text("lens"), n.text("way"), n.getInt("merged"),
+                ),
+                o.text("saved")?.let(Uri::parse), o.optJSONObject("savedEdit")?.let(::edit), o.optInt("width"), o.optInt("height"),
+                o.pairs("steps").map { it.getString(0) to it.getString(1) },
+            )
+        }
+    }
+}
