@@ -6,6 +6,8 @@ import kotlin.math.abs
 /** A small upright copy of the camera picture's brightness. Everything that looks at the live picture works on this. */
 class LumaGrid(val width: Int, val height: Int) {
     val cells = ByteArray(width * height)
+    /** When the picture was taken, as in [Glimpse]. */
+    var at = 0L
     operator fun get(x: Int, y: Int): Int = cells[y * width + x].toInt() and 255
 
     /** Samples a camera Y plane. [rotation] is how far to turn it clockwise to stand upright; [mirror] is for selfies. */

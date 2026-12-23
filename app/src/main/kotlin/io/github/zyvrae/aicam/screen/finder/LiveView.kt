@@ -85,7 +85,7 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
 
     Box(
         modifier.then(if (live) Modifier else Modifier.clip(Squircle(Corner)))
-            .onSizeChanged { state.density = density; state.viewSize = it.toSize() }
+            .onSizeChanged { state.density = density; state.resized(it.toSize()) }
             .pointerInput(state) {
                 detectTransformGestures { _, pan, zoom, _ -> if (zoom != 1f) state.pinch(zoom) else state.drag(pan) }
             }
@@ -123,11 +123,17 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
             CameraMessage(status, small, { state.camera.retry() }, Modifier.align(Alignment.Center))
         }
         if (live && shown && state.histogram) Histogram(state, Modifier.align(Alignment.TopStart).padding(16.dp))
-        state.focus?.let { if (it.locked) Note("Locked", Modifier.align(Alignment.TopCenter).padding(top = 18.dp)) }
+        // Only what the camera confirmed.
+        val held = state.camera?.held
+        if (state.focus?.locked == true && held != null && (held.focus || held.brightness)) Note(
+            if (held.focus && held.brightness) "Focus and brightness locked" else if (held.focus) "Focus locked" else "Brightness locked",
+            Modifier.align(Alignment.TopCenter).padding(top = 18.dp),
+        )
         val note = when {
             !live -> if (small) "Sample" else "Sample, not saved"
             !shown -> null
-            state.recording || state.justShot -> if (small) "Not saved" else "Not saved in this build"
+            state.lost -> if (small) "Photo not saved" else "Photo not saved. Is the phone full?"
+            state.recording -> if (small) "Not saved" else "Video is not saved yet"
             state.mode == Mode.Portrait -> "Blur comes later"
             state.mode == Mode.Night -> if (state.capabilities.nightBoost) "Brightened for the dark" else "Night photos come later"
             else -> null
@@ -137,6 +143,7 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
             state.qr?.let { QrChip(it, { links.openUri(it) }, { state.qr = null }) }
             if (!live && onTurnOn != null && !state.coach.active && !state.recording) LightPill("Turn on the camera", onTurnOn)
             if (note != null) Note(note)
+            if (state.coach.ideas.size > 1 && state.coach.phase.tracking) IdeaPill(state)
         }
         if (state.countdown > 0) DotNumber(
             state.countdown.toString(), "${state.countdown} seconds", Modifier.align(Alignment.Center), pitch = 22.dp, edge = true,
@@ -160,21 +167,23 @@ private fun DrawScope.drawFrames(state: FinderState, painter: FramePainter, cloc
     // Frames promise a coach. Modes without one stay clear.
     if (state.recording || !state.mode.coached) return@with
     val s = state.scale(size)
-    val crop = state.crop(size)
+    // At most the whole view, drawn a little inside its edge.
+    val most = Size(size.width - 16.dp.toPx(), size.height - 16.dp.toPx())
+    val crop = if (state.coach.phase == CoachPhase.Ready) most else state.crop().let { Size((it.width * s).coerceAtMost(most.width), (it.height * s).coerceAtMost(most.height)) }
     val framed = state.framed.value
     val rest = Size(size.width - 72.dp.toPx(), size.height - (if (size.height > size.width) 104 else 72).dp.toPx())
-    val fixed = Size(rest.width + (crop.width * s - rest.width) * framed, rest.height + (crop.height * s - rest.height) * framed)
+    val fixed = Size(rest.width + (crop.width - rest.width) * framed, rest.height + (crop.height - rest.height) * framed)
     val breath = if (state.coach.phase == CoachPhase.Scanning) .72f + .28f * sin(clock * 2 * PI.toFloat()) else 1f
     val alpha = when { (!state.coach.active || state.coach.phase.message) && framed < .01f -> .75f; else -> breath }
     fixed(center, fixed, alpha, state.closed.value, faint = !state.coach.phase.tracking)
 
     if (state.ghost.value > 0f) {
         val gap = state.gap(size)
-        val away = gap.getDistance() / density
+        val away = state.distanceDp()
         val tuning = state.tuning
         // The ghost leans in as it gets close; at the merge distance the pull is strongest.
         val near = ((tuning.almostAt - away) / (tuning.almostAt - tuning.mergeAt)).coerceIn(0f, 1f)
-        ghost(center + gap * (1 - .35f * near), Size(crop.width * s, crop.height * s), state.ghost.value, near)
+        ghost(center + gap * (1 - .35f * near), crop, state.ghost.value, near)
     }
 }
 

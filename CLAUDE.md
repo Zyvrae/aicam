@@ -46,23 +46,25 @@ design/study/   drawn reference for the viewfinder. Not app code
 ```
 
 ## Rules
-- **Internet is for the coach only.** `INTERNET`, HTTPS only, and only our Worker's address, set in one build value. It arrives with the app side of checkpoint 3 (PR B). Until then the app has no internet permission and the test that enforces this stays. No other network use, no analytics.
+- **Internet is for the coach only.** `INTERNET`, HTTPS only, and only our Worker's address, set once as `aicam.coachAddress` in `gradle.properties`. `res/xml/network.xml` trusts no other host, and a test keeps the two the same. No other network use, no analytics.
 - **No keys anywhere in this repo,** which is public: not in the app, code, logs, tests or commits. The Groq key lives only in Cloudflare, as the secret `GROQ_API_KEY`. Never ask for it.
 - The picture goes to the coach only after a tap on "Find the shot", 1024 px at most, without location or other metadata. The Worker never stores or logs the picture, install ID, IP address or answer.
-- Permissions now: `CAMERA`, `VIBRATE`. Microphone and location are requested only when their feature is used.
-- The live CameraX preview is the only real camera work. Everything else goes through the four engine interfaces.
+- Permissions now: `CAMERA`, `VIBRATE`, `INTERNET`, and on Android 8 and 9 only `WRITE_EXTERNAL_STORAGE`, without which those cannot save to the gallery. Microphone and location are requested only when their feature is used.
+- Camera, coach, Looks and photo storage each sit behind an engine interface.
 - If camera access is refused, show the sample scene, labelled as a sample, and a way to turn the camera on.
 - Every feature reads `DeviceCapabilities`. Unsupported modes and lenses are not shown, not greyed out.
 - **Never show a result that could be mistaken for a real one.** Unwired features are listed in the debug screen, not left as dead buttons.
 - The user can shoot in every coach state. Nothing blocks the shutter.
 - Sample photos are drawn by us. No copyrighted pictures in the repo, including design references.
 
-- The coach gets the frame the user sees, answers with a `CoachResult`, and has 8 seconds. Over the live camera nothing is named.
+- The coach gets the frame the user sees, answers with a `CoachResult`, and has 8 seconds. Movement counts from the moment that frame was taken.
+- `contract/scan.json` is a real reply of the Worker. Worker tests produce it and app tests read it, so both agree on the crop.
+- The scripted coach is for tests and the debug screen only.
 - Keep the camera view on screen under other full-screen views. A CameraX surface request can be used only once.
 
 ## Interim
 - Sample scenes appear only without camera access. There the flip button steps through them, and tapping the Look name steps through rough colour changes. The real Looks and their carousel come with PR 3.
-- A photo is a copy of a preview frame, kept in memory. The last-photo view shows it until the gallery exists.
+- Photos from the camera are saved to `Pictures/AI Cam`. Photos of a sample scene stay in memory and say so. The last-photo view shares and deletes until the gallery exists.
 - Portrait and Night show the live picture and say what is missing. Night brightens the preview where the phone has low light boost.
 - Coach distances and hold time are tuned in the debug tools; defaults live in `CoachTuning`.
 

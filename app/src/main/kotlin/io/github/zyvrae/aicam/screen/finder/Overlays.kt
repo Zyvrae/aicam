@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -203,6 +204,34 @@ internal fun CameraMessage(status: CameraStatus, brief: Boolean, onRetry: () -> 
         // Large text in a small view: the button must not end up below the fold.
         if (!brief) Words(help, Type.Body, Modifier.widthIn(max = 280.dp), Ink.Muted)
         LightPill("Try again", onRetry, Modifier.padding(top = 8.dp))
+    }
+}
+
+/** On to the next photo from the same scan. */
+@Composable
+internal fun IdeaPill(state: FinderState, modifier: Modifier = Modifier) {
+    val place = "${state.coach.index + 1} of ${state.coach.ideas.size}"
+    Press("Another idea, showing $place", state::another, modifier) {
+        Row(Modifier.background(Color(0xCC000000), CircleShape).padding(horizontal = 18.dp, vertical = 14.dp), Arrangement.spacedBy(10.dp)) {
+            Words("Another idea", Type.Button, maxLines = 1)
+            if (LocalDensity.current.fontScale <= 1.3f) Words(place, Type.Button, color = Color(0xFFB9B9C6), maxLines = 1)
+        }
+    }
+}
+
+/** Said before the first scan, once, over the foot of the picture. */
+@Composable
+internal fun FirstUse(onAnswer: (Boolean) -> Unit, modifier: Modifier = Modifier) = Column(
+    modifier.background(Color(0xF0000000), io.github.zyvrae.aicam.design.Squircle(28.dp)).padding(16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally,
+) {
+    // Only the text scrolls. Both answers are always in sight.
+    Words(
+        "A small copy of this view is sent to an AI to find the shot. AI Cam does not store it.", Type.Body,
+        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).semantics { liveRegion = LiveRegionMode.Polite },
+    )
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Press("Not now", { onAnswer(false) }) { Words("Not now", Type.Button, Modifier.background(Ink.Surface, CircleShape).padding(horizontal = 16.dp, vertical = 15.dp)) }
+        LightPill("Continue", { onAnswer(true) })
     }
 }
 

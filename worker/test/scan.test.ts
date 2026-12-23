@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { maxBytes, scan, type Services } from "../src/scan.ts";
 import { good, idea, jpeg, reply, withIdea } from "./fixtures.ts";
@@ -273,4 +274,19 @@ test("only Groq's boxes are straightened", async () => {
   const r = () => request({ body: jpeg(512, 1024), query: "shape=0.5&front=0" });
   assert.deepEqual((await run(setup(both), r())).test.ideas[0].box, [500, 470, 860, 660]);
   assert.deepEqual((await run(setup({ ...both, groqKey: undefined }), r())).test.ideas[0].box, box);
+});
+
+test("the reply the app's tests read is what the Worker really says", async () => {
+  const ideas = [
+    { ...idea, box: [620, 250, 760, 400], tip: "Step left for softer light" },
+    { ...idea, subject: "Snowy hills", kind: "place", space: "wide", box: [0, 300, 950, 700], tip: "Straighten the horizon", tip_kind: "level" },
+    { ...idea, subject: "Pine tree", box: [100, 560, 210, 800], tip: "" },
+  ];
+  const t = setup({ groqKey: undefined, ai: { run: async () => reply({ ...good, ideas }) }, now: () => noon });
+  const res = await scan(request({ query: "shape=0.75&front=0&photo=3000x4000&most=8" }), t.s);
+  const got = await res.json();
+  const file = new URL("../../contract/scan.json", import.meta.url).pathname;
+  // After a wanted change: UPDATE=1 npm test
+  if (process.env.UPDATE) writeFileSync(file, JSON.stringify(got, null, 2) + "\n");
+  assert.deepEqual(got, JSON.parse(readFileSync(file, "utf8")));
 });

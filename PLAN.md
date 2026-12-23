@@ -61,6 +61,14 @@ Hidden in this phase, not dropped: **Panorama, Slow motion, Time lapse, Document
 - **Our ten Looks:** Chalk, Monsoon, Kulfi, Brass, Night bus, Pepper, Tarmac, Verandah, Neon, Slate. Real 3D LUTs made by our own script. No downloads, no copies of film stocks.
 - **One picture engine:** live view, thumbnail and saved photo go through the same GPU code.
 - **The untouched original is kept** in the app's own storage, newest 100, so Look, strength and crop can change later.
+- **Crops stay inside the picture.** Nobody has seen what is beyond it. A subject in the wrong place gets a small zoom of up to 1.35x, so the frame has room to move.
+- **Pictures are not padded to a square.** Measured and dropped, see `worker/README.md`.
+- **The Worker's crop is the photo.** In Ready the view is exactly that crop, and the camera itself zooms to it, so the saved photo is the same.
+- **After the coach's zoom the ring shows the real zoom.** Turning it or pinching takes over, and the coach leaves the zoom alone from then on.
+- **Close shots need steadier aim:** the merge distance shrinks with the square root of the zoom.
+- **The view turns with the phone** even when rotation is locked, so sideways photos are saved upright.
+- **Selfies are saved as shown,** which is mirrored.
+- **Turning the phone or changing the picture shape ends the coach:** its crop was for the old shape.
 - **We do not train a model.** Better answers come from what we ask, from checking the answer, and from trying real photos on `/try`.
 
 ## Checkpoints

@@ -25,12 +25,11 @@ data class DeviceCapabilities(
     val nightBoost: Boolean = false,
     val manual: ManualControls = ManualControls(exposureSteps = 6),
     val frameRates: List<Int> = listOf(30), val steadyVideo: Boolean = false, val gyroscope: Boolean = true,
+    /** The first real lens longer than the main one. */
+    val longLens: LongLens? = null,
 ) {
     /** Printed on the ring. A phone with one lens still gets a 2x mark. */
     val zoomMarks: List<Float> get() = if (lenses.size == 1 && maxZoom >= 2f) lenses + 2f else lenses
-
-    /** The furthest the coach may zoom. Past this a crop gets visibly soft. */
-    val coachZoom: Float get() = if (lenses.size == 1) minOf(2f, maxZoom) else minOf(lenses.max() * 2f, maxZoom)
 
     companion object {
         private val full = ManualControls(9, 1 / 3f, 50..6400, 125_000L..250_000_000L, 10f, true)

@@ -61,10 +61,9 @@ import kotlinx.coroutines.launch
 const val HasDebugTools = true
 
 private const val NotWired =
-    "Real photos, video, saving and sound. A photo is a copy of the live picture, kept until you close the app. Nothing is recorded. " +
-        "The coach is scripted: over the live camera it picks a made-up spot and never names anything. " +
-        "The sound level while recording is made up. Flash for photos, blur in Portrait and long exposure in Night come with real capture. " +
-        "Looks are rough colour changes and work on sample scenes only. QR codes are not read. The gallery comes at checkpoint 3."
+    "Video and sound: nothing is recorded, and the sound level is made up. Flash for photos, blur in Portrait and long exposure in Night. " +
+        "The AI also suggests a Look and light changes. They are not used yet: real Looks come next, and those on sample scenes are rough. " +
+        "QR codes are not read. The gallery and editor come at checkpoint 4."
 
 /** Debug builds only: jump to a state, switch the phone profile, and look at every component. */
 @Composable
@@ -93,7 +92,13 @@ fun DebugTools(finder: FinderState, onClose: () -> Unit) {
                 })
             }
         }
-        finder.scripted?.let { coach -> Section("Coach answers") { Choices(CoachScript.entries, { it.title }, { it == coach.script }) { coach.script = it } } }
+        Section("Last scan") { Words(scanReport(finder), Type.Body, color = Ink.Muted, align = TextAlign.Start) }
+        Section("Coach answers") {
+            Choices((if (finder.hasCoach) listOf(null) else emptyList()) + CoachScript.entries, { it?.title ?: "The real AI" }, { if (finder.scripting) it == finder.scripted.script else it == null }) {
+                finder.scripting = it != null
+                if (it != null) finder.scripted.script = it
+            }
+        }
         val t = finder.tuning
         Section("Merge distance, dp") { Choices(listOf(10f, 16f, 24f, 32f), { "${it.toInt()}" }, { it == t.mergeAt }) { finder.tuning = t.copy(mergeAt = it, apartAt = maxOf(t.apartAt, it + 16)) } }
         Section("Hold together, milliseconds") { Choices(listOf(0L, 200L, 350L, 500L, 800L), { "$it" }, { it == t.holdMs }) { finder.tuning = t.copy(holdMs = it) } }
