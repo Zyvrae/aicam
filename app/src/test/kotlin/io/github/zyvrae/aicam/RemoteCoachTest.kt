@@ -85,12 +85,16 @@ class RemoteCoachTest {
         val picture = BitmapFactory.decodeByteArray(ask.body, 0, ask.body.size)
         assertEquals(768 to 1024, picture.width to picture.height)
         assertFalse("no metadata", String(ask.body, Charsets.ISO_8859_1).contains("Exif"))
+        assertNull("nothing was asked for", ask.headers["x-wish"])
+        assertEquals("a true reason, for later", "The red stands out from the snow", found.ideas[0].reason)
         assertTrue(asks.isEmpty())
         assertEquals("workers_ai", coach.last?.provider)
         assertEquals(24, coach.last?.left)
         assertTrue(coach.last!!.picture.startsWith("768 x 1024"))
-        find("200 OK", """{"result":"nothing_found"}""", CoachFrame(frame.picture, true, autoZoom = false, people = false, privateOnly = false))
-        assertTrue(asks.poll(1, TimeUnit.SECONDS)!!.line.contains("shape=0.7500&front=0&zoom=1&private=0&people=0 "))
+        find("200 OK", """{"result":"nothing_found"}""", CoachFrame(frame.picture, true, autoZoom = false, people = false, privateOnly = false, wish = "अम्मा + temple, 100% warm"))
+        val second = asks.poll(1, TimeUnit.SECONDS)!!
+        assertTrue(second.line.contains("shape=0.7500&front=0&zoom=1&private=0&people=0 "))
+        assertEquals("the wish, but never in the address", "अम्मा + temple, 100% warm", java.net.URLDecoder.decode(second.headers["x-wish"]!!.replace("+", "?"), "UTF-8"))
     }
 
     @Test fun `every answer and every refusal has its own meaning`() {

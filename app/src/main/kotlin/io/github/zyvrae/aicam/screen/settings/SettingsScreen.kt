@@ -43,7 +43,6 @@ import io.github.zyvrae.aicam.design.Squircle
 import io.github.zyvrae.aicam.design.Type
 import io.github.zyvrae.aicam.design.Words
 import io.github.zyvrae.aicam.engine.KeptOriginals
-import io.github.zyvrae.aicam.engine.OtherServices
 import io.github.zyvrae.aicam.engine.ScansADay
 import io.github.zyvrae.aicam.screen.finder.FinderState
 
@@ -62,17 +61,8 @@ fun SettingsScreen(state: FinderState) {
         }
         Column(Modifier.widthIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(top = 12.dp, bottom = 16.dp), Arrangement.spacedBy(10.dp)) {
             Block {
-                Switch("Private AI only", state.privateOnly && !asking) { if (it) { asking = false; state.choosePrivateOnly(true) } else asking = true }
-                Small("Only uses AI services that don't train on your pictures. Turn off for more scans.")
-                Small("Pictures with people always go to private services only.")
-                if (asking) Column(Modifier.padding(top = 14.dp).semantics { liveRegion = LiveRegionMode.Polite }, Arrangement.spacedBy(12.dp)) {
-                    val names = OtherServices.joinToString(" and ")
-                    Words("Also use $names? ${if (OtherServices.size == 1) "It" else "They"} may learn from pictures you scan.", Type.Body, align = TextAlign.Start)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Chip("Keep private", true, { asking = false })
-                        Chip("Allow", false, { asking = false; state.choosePrivateOnly(false) })
-                    }
-                }
+                Words("Private AI only", Type.Selected, align = TextAlign.Start)
+                Small("Scans go only to AI services that don't train on your pictures.")
             }
             Block {
                 val left = state.scansLeft

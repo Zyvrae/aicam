@@ -41,6 +41,9 @@ data class ShotScore(val total: Int, val parts: Map<Part, Int>) {
 /** 0 at [bad], 100 at [fine], straight between them. */
 private fun grade(v: Float, bad: Float, fine: Float) = ((v - bad) / (fine - bad) * 100).coerceIn(0f, 100f).roundToInt()
 
+/** Whether every face is whole, with a little air. */
+internal fun insideOf(faces: List<Face>): Int = faces.minOf { f -> grade(minOf(f.left, 1 - f.right, f.top, 1 - f.bottom) / f.height, -.15f, .12f) }
+
 /** Where people stand in the frame, from the rules' own ideas. */
 fun framingOf(plan: PeoplePlan): Int = when {
     plan.ideas.isEmpty() -> if (plan.hint != null) 20 else 100
@@ -64,7 +67,7 @@ class ShotJudge {
         if (best.size > 40) best.clear()
         val parts = LinkedHashMap<Part, Int>()
         fun worst(part: Part, of: (Face) -> Int?) { faces.mapNotNull(of).minOrNull()?.let { parts[part] = it } }
-        worst(Part.Inside) { f -> grade(minOf(f.left, 1 - f.right, f.top, 1 - f.bottom) / f.height, -.15f, .12f) }
+        if (faces.isNotEmpty()) parts[Part.Inside] = insideOf(faces)
         if (framing != null) parts[Part.Framing] = framing
         // Leaning a lot is meant.
         if (lean != null && abs(lean) < 25) parts[Part.Level] = grade(abs(lean), 9f, 1.5f)

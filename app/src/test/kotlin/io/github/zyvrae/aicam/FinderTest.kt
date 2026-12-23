@@ -63,8 +63,8 @@ class FinderTest {
     @get:Rule val compose = createComposeRule()
     private lateinit var state: FinderState
 
-    private fun open(engine: CoachEngine? = null, camera: StillCamera? = null, store: StillStore? = StillStore(), memory: Memory = Memory.Short(saveAll = true), onTurnOn: (() -> Unit)? = null) {
-        compose.setContent { Finder(engine = engine, camera = camera, now = { compose.mainClock.currentTime }, onTurnOn = onTurnOn, store = store, memory = memory) { state = it } }
+    private fun open(engine: CoachEngine? = null, camera: StillCamera? = null, store: StillStore? = StillStore(), memory: Memory = Memory.Short(saveAll = true), onTurnOn: (() -> Unit)? = null, ears: StillEars? = null) {
+        compose.setContent { Finder(engine = engine, camera = camera, now = { compose.mainClock.currentTime }, onTurnOn = onTurnOn, store = store, memory = memory, ears = ears) { state = it } }
         compose.waitForIdle()
     }
     private fun pass(ms: Long) { compose.mainClock.advanceTimeBy(ms); compose.waitForIdle() }
@@ -93,7 +93,7 @@ class FinderTest {
         val context: Context = RuntimeEnvironment.getApplication()
         val asked = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions.orEmpty()
         assertEquals(
-            setOf(Manifest.permission.CAMERA, Manifest.permission.VIBRATE, Manifest.permission.INTERNET),
+            setOf(Manifest.permission.CAMERA, Manifest.permission.VIBRATE, Manifest.permission.INTERNET, Manifest.permission.RECORD_AUDIO),
             asked.filter { it.startsWith("android.permission.") && it != Manifest.permission.WRITE_EXTERNAL_STORAGE }.toSet(),
         )
         val address = java.net.URI(BuildConfig.COACH_ADDRESS)
@@ -596,37 +596,73 @@ class FinderTest {
         assertFalse("nobody in it", asked.single().people)
     }
 
+    // ---- Saying what you want ----
+
+    @Test fun `the mic tells once where the voice goes, asks on first use, and the words can be corrected`() {
+        val ears = StillEars(); val memory = Memory.Short(saveAll = true).apply { told = true }
+        val asked = mutableListOf<CoachFrame>()
+        open(engine = object : CoachEngine { override suspend fun find(frame: CoachFrame): CoachResult { asked += frame; return CoachResult.NothingFound() } }, camera = StillCamera(), memory = memory, ears = ears)
+        assertEquals("not before the first tap", 0, ears.asked)
+        tap("Say what you want")
+        says("Your phone's speech service turns your voice into words. Your voice may go to its provider. AI Cam never gets it.")
+        assertEquals(0, ears.asked); assertFalse(ears.listening)
+        tap("Use my voice")
+        assertTrue(ears.listening)
+        compose.runOnIdle { ears.words("my mom in front") }; compose.waitForIdle(); says("my mom in front")
+        tap("Stop"); assertFalse(ears.listening)
+        compose.runOnIdle { ears.end(io.github.zyvrae.aicam.engine.Heard.Said("my mom in front of the tempo")) }; compose.waitForIdle()
+        compose.runOnIdle { state.edit("my mum in front of the temple"); state.edit("x".repeat(201)) }
+        tap("Use it")
+        assertEquals("a longer text than fits is not taken", "my mum in front of the temple", state.wish)
+        compose.onNodeWithContentDescription("Change: my mum in front of the temple").assertExists()
+        tap("Find the shot"); pass(600)
+        assertEquals("my mum in front of the temple", asked.single().wish)
+        tap("Clear the wish"); assertNull(state.wish)
+        // Told once.
+        tap("Say what you want"); assertTrue(ears.listening)
+        tap("Cancel"); assertFalse("never in the background", ears.listening); assertNull(state.talk)
+    }
+
+    @Test fun `simple words are done on the phone, and a refusal leaves typing`() {
+        val ears = StillEars(private = true); val camera = StillCamera(); val store = StillStore()
+        open(camera = camera, store = store, ears = ears)
+        fun hear(words: String) { tap("Say what you want"); compose.runOnIdle { ears.end(io.github.zyvrae.aicam.engine.Heard.Said(words)) }; compose.waitForIdle(); assertNull(words, state.talk) }
+        hear("set the timer to five seconds"); assertEquals(5, state.timer)
+        hear("Timer off."); assertEquals(0, state.timer)
+        hear("turn the flash on"); assertTrue(state.torch)
+        hear("zoom to 2x"); assertEquals(2f, state.zoom.value * state.coachZoom.value, .05f)
+        hear("black and white"); assertEquals("Pepper", state.look)
+        tap("Back to colour"); assertNull(state.look)
+        hear("auto on"); assertTrue(state.autoShutter)
+        hear("auto off"); assertFalse(state.autoShutter)
+        hear("flip the camera"); assertTrue(camera.front)
+        hear("take a photo"); pass(600); assertEquals(1, store.kept.size)
+        assertNull("none of it is a wish", state.wish)
+        ears.allowed = false
+        tap("Say what you want"); says("The microphone is not allowed. Type it instead")
+        // Leaving the app never leaves it listening.
+        ears.allowed = true
+        tap("Say it"); assertTrue(ears.listening)
+        compose.runOnIdle { state.away() }; assertFalse(ears.listening)
+    }
+
     // ---- Settings, saving, rings ----
 
-    @Test fun `private is on, and turning it off names who else may see pictures`() {
+    @Test fun `settings say who gets the pictures and how many scans are left`() {
         val memory = Memory.Short(saveAll = true).apply { left = 7; leftDay = Math.floorDiv(System.currentTimeMillis(), 86_400_000L).toInt() }
         open(camera = StillCamera(), memory = memory)
         tap("Options"); tap("Settings")
-        says("Only uses AI services that don't train on your pictures. Turn off for more scans.")
+        says("Scans go only to AI services that don't train on your pictures.")
         says("About 7 scans left today")
-        compose.onNodeWithText("Private AI only", useUnmergedTree = true).performClick()
-        compose.waitForIdle()
-        says("Also use Z.ai? It may learn from pictures you scan.")
-        assertTrue("not before the answer", state.privateOnly)
-        tap("Keep private")
-        assertTrue(memory.privateOnly)
-        compose.onNodeWithText("Private AI only", useUnmergedTree = true).performClick()
-        compose.waitForIdle()
-        tap("Allow")
-        assertFalse(memory.privateOnly)
-        compose.onNodeWithText("Private AI only", useUnmergedTree = true).performClick()
-        compose.waitForIdle()
-        assertTrue("back on without a question", memory.privateOnly)
     }
 
-    /** The app names the services that are not private. The Worker's list decides which those are. */
-    @Test fun `the app and the worker agree on who is not private`() {
+    /** Settings say so. The Worker's list has to keep that promise. */
+    @Test fun `no service that is on may train on pictures`() {
         val text = File("../worker/wrangler.jsonc").readText()
         val list = text.substringAfter("\"PROVIDERS\": [").split(Regex("""(?=\{\s*"id")""")).filter { "\"trains\"" in it }
         assertTrue(list.size >= 4)
         val open = list.filter { Regex(""""on":\s*true""").containsMatchIn(it) && !Regex(""""trains":\s*"no"""").containsMatchIn(it) }
-        assertEquals(io.github.zyvrae.aicam.engine.OtherServices.size, open.size)
-        io.github.zyvrae.aicam.engine.OtherServices.forEach { name -> assertTrue(open.any { name.filter(Char::isLetter).lowercase() in it.lowercase().filter { c -> c.isLetter() } }) }
+        assertEquals(emptyList<String>(), open)
     }
 
     @Test fun `the first photo says where it went, later ones only that it is saved`() {

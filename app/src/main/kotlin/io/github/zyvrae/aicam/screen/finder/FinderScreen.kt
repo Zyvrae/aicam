@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.layout.ContentScale
@@ -125,6 +126,7 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
     CameraSettings(state)
     BackHandler(state.coach.active) { if (state.coach.local) state.hideFrame() else state.cancelCoach() }
     BackHandler(state.review != null) { state.leaveReview() }
+    BackHandler(state.talk != null) { state.closeTalk() }
     BackHandler(state.tray) { state.tray = false }
     BackHandler(state.asking) { state.agree(false) }
     Box(modifier.fillMaxSize().background(Ink.Black).onGloballyPositioned { rootAt = it.boundsInRoot().topLeft; rootSize = it.size }) {
@@ -173,6 +175,15 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
             }
         }
         state.frames.firstOrNull { it.id == state.review }?.let { frame -> Review(state, frame) { viewAt.translate(-rootAt.x, -rootAt.y) } }
+        if (state.talk != null) {
+            // Above the keyboard, and never over the shutter.
+            val keys = WindowInsets.ime.getBottom(LocalDensity.current)
+            val broad = LocalDensity.current.fontScale > 1.3f
+            OverFoot({ viewAt.translate(-rootAt.x, -rootAt.y).let { r ->
+                val foot = kotlin.math.min(r.bottom, (rootSize.height - keys).toFloat())
+                if (broad && rootSize.height > rootSize.width) Rect(0f, r.top, rootSize.width.toFloat(), foot) else Rect(r.left, r.top, r.right, foot)
+            } }) { WishPanel(state) }
+        }
         if (state.tray) OverFoot({ viewAt.translate(-rootAt.x, -rootAt.y) }) { Tray(state, onDebug) }
         if (state.asking) {
             // Large text needs the full width of a phone held upright.
@@ -247,6 +258,7 @@ private fun OptionsLine(state: FinderState, vertical: Boolean, modifier: Modifie
             if (!state.live || state.capabilities.hasFront && state.capabilities.hasBack) add {
                 Press(if (state.live) "Switch camera" else "Next sample scene", state::flip) { Glyph(Icon.Flip) }
             }
+            if (state.mode == Mode.Photo && (!state.live || state.camera?.status == CameraStatus.Running)) add { Press("Say what you want", state::openTalk) { Glyph(Icon.Mic) } }
             // Looks cannot be drawn over the live camera yet, so they are offered on the sample scenes only.
             if (!state.live) add {
                 val names = listOf(null) + SampleLooks.names

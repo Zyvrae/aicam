@@ -1,7 +1,10 @@
 package io.github.zyvrae.aicam
 
 import androidx.compose.ui.geometry.Rect
+import io.github.zyvrae.aicam.coach.CoachResult
+import io.github.zyvrae.aicam.coach.CoachTarget
 import io.github.zyvrae.aicam.coach.Part
+import io.github.zyvrae.aicam.coach.checked
 import io.github.zyvrae.aicam.coach.ShotJudge
 import io.github.zyvrae.aicam.coach.ShotScore
 import io.github.zyvrae.aicam.coach.AutoShutter
@@ -230,5 +233,20 @@ class PeopleTest {
         same(r, placeOnSensor(r, 0, false))
         assertFalse(placeOnSensor(r, 180, false) == r)
         assertNotNull(placeOnSensor(r, 180, true))
+    }
+
+    @Test fun `an idea that is worse than the view goes, whatever the service says`() {
+        fun idea(x: Float, y: Float, zoom: Float, name: String) = CoachTarget(x, y, zoom, name, null)
+        fun names(r: CoachResult) = (r as CoachResult.Found).ideas.map { it.subject }
+        val me = listOf(face(.5f, .36f, .17f))
+        val cut = idea(.75f, .6f, 2f, "Cuts the face"); val same = idea(.5f, .5f, 1.1f, "A little closer"); val thing = idea(.82f, .82f, 3f, "A cup")
+        assertEquals(listOf("A little closer", "A cup"), names(CoachResult.Found(listOf(cut, same, thing)).checked(me, .75f)))
+        assertEquals("what was asked for stays", listOf("Cuts the face", "A little closer", "A cup"), names(CoachResult.Found(listOf(cut, same, thing)).checked(me, .75f, asked = true)))
+        // Nothing left, but the view is good.
+        assertTrue((CoachResult.Found(listOf(cut)).checked(me, .75f) as CoachResult.Found).ideas.single().good)
+        // Without people the phone cannot judge, so it does not.
+        assertEquals(listOf("Cuts the face"), names(CoachResult.Found(listOf(cut)).checked(emptyList(), .75f)))
+        // A bad view gives every better idea a chance.
+        assertEquals(listOf("Lifts them"), names(CoachResult.Found(listOf(idea(.5f, .7f, 1f, "Lifts them"))).checked(listOf(face(.5f, .85f, .2f)), .75f)))
     }
 }

@@ -26,6 +26,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.URLEncoder
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -63,7 +64,7 @@ class RemoteCoach(private val address: String, private val install: () -> String
             val small = withContext(Dispatchers.Default) { shrink(frame.picture) }
             val jpeg = withContext(Dispatchers.Default) { ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray() }
             sent = "${small.width} x ${small.height}, ${jpeg.size / 1024} KB"
-            val reply = JSONObject(post(URL("$address/v1/scan?${query(frame, small.width.toFloat() / small.height)}"), jpeg))
+            val reply = JSONObject(post(URL("$address/v1/scan?${query(frame, small.width.toFloat() / small.height)}"), jpeg, frame.wish))
             val result = readReply(reply, now())
             note(if (result is CoachResult.Found) "${reply.optString("result")}: ${result.ideas.joinToString { it.subject ?: "no name" }}" else reply.optString("result", "unreadable"), reply)
             return result
@@ -83,7 +84,7 @@ class RemoteCoach(private val address: String, private val install: () -> String
         }
     }
 
-    private suspend fun post(url: URL, jpeg: ByteArray): String = suspendCancellableCoroutine { wait ->
+    private suspend fun post(url: URL, jpeg: ByteArray, wish: String?): String = suspendCancellableCoroutine { wait ->
         val stopped = AtomicBoolean()
         val line = url.openConnection() as HttpURLConnection
         // Closing a connection is network work, which Android forbids on the main thread.
@@ -100,6 +101,7 @@ class RemoteCoach(private val address: String, private val install: () -> String
                 line.setFixedLengthStreamingMode(jpeg.size)
                 line.setRequestProperty("Content-Type", "image/jpeg")
                 line.setRequestProperty("X-Install-Id", install())
+                if (wish != null) line.setRequestProperty("X-Wish", URLEncoder.encode(wish, "UTF-8").replace("+", "%20"))
                 // Android's own would name the phone model.
                 line.setRequestProperty("User-Agent", "AI Cam")
                 line.connect()
@@ -170,14 +172,15 @@ private fun JSONObject.text(name: String) = optString(name).trim().take(80).ifEm
 private fun readIdea(idea: JSONObject): CoachTarget? {
     val name = idea.text("subject")
     val tip = idea.text("tip")
-    if (idea.optBoolean("already_good")) return CoachTarget(.5f, .5f, 1f, name, tip, good = true)
+    val why = idea.optString("reason").trim().take(90).ifEmpty { null }
+    if (idea.optBoolean("already_good")) return CoachTarget(.5f, .5f, 1f, name, tip, good = true, reason = why)
     val crop = idea.getJSONObject("crop")
     val (x, y, w, h) = listOf("x", "y", "width", "height").map { crop.getDouble(it).toFloat() }
     val cx = x + w / 2
     val cy = y + h / 2
     if (w !in .05f..1.001f || h !in .05f..1.001f || cx !in -.2f..1.2f || cy !in -.2f..1.2f) return null
     // The finder and the crop have one shape, so one number says how much closer it is.
-    return CoachTarget(cx, cy, (1 / maxOf(w, h)).coerceAtLeast(1f), name, tip)
+    return CoachTarget(cx, cy, (1 / maxOf(w, h)).coerceAtLeast(1f), name, tip, reason = why)
 }
 
 /** "at 14:05", "tomorrow at 9:00", in the phone's own time. */

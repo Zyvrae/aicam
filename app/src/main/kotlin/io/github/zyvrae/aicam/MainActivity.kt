@@ -33,6 +33,7 @@ import io.github.zyvrae.aicam.engine.PhoneMemory
 import io.github.zyvrae.aicam.engine.face.PhotoFaces
 import io.github.zyvrae.aicam.engine.live.Gallery
 import io.github.zyvrae.aicam.engine.live.LiveCamera
+import io.github.zyvrae.aicam.engine.live.PhoneEars
 import io.github.zyvrae.aicam.engine.live.RemoteCoach
 import io.github.zyvrae.aicam.screen.finder.FinderScreen
 import io.github.zyvrae.aicam.screen.finder.FinderState
@@ -55,7 +56,9 @@ class MainActivity : ComponentActivity() {
             val haptics = remember { PhoneHaptics(this) }
             val scope = rememberCoroutineScope()
             val eyes = remember { PhotoFaces(applicationContext) }
-            val finder = remember { FinderState(scope, haptics, coachEngine = coach, camera = camera, store = Gallery(applicationContext, eyes), memory = memory, faceEngine = eyes) }
+            var micAnswer by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+            val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { yes -> micAnswer?.invoke(yes); micAnswer = null }
+            val finder = remember { FinderState(scope, haptics, coachEngine = coach, camera = camera, store = Gallery(applicationContext, eyes), memory = memory, faceEngine = eyes, ears = PhoneEars(applicationContext) { then -> micAnswer = then; askMic.launch(Manifest.permission.RECORD_AUDIO) }) }
             var tools by remember { mutableStateOf(false) }
             var allowed by remember { mutableStateOf(allowed()) }
             var asked by rememberSaveable { mutableStateOf(false) }

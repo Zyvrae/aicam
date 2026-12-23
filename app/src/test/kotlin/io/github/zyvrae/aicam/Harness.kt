@@ -141,9 +141,22 @@ class StillStore : PhotoStore {
 @Composable
 fun Finder(
     scene: SampleScene = SampleScene.Dusk, engine: CoachEngine? = null, camera: CameraEngine? = null,
-    now: () -> Long = { 0 }, onTurnOn: (() -> Unit)? = null, store: PhotoStore? = StillStore(), memory: Memory = Memory.Short(saveAll = true), faces: FaceEngine? = null, onState: (FinderState) -> Unit,
+    now: () -> Long = { 0 }, onTurnOn: (() -> Unit)? = null, store: PhotoStore? = StillStore(), memory: Memory = Memory.Short(saveAll = true), faces: FaceEngine? = null, ears: io.github.zyvrae.aicam.engine.Ears? = null, onState: (FinderState) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val state = remember { FinderState(scope, Haptics { }, scene, engine, camera, now, store, memory, faces).also(onState) }
+    val state = remember { FinderState(scope, Haptics { }, scene, engine, camera, now, store, memory, faces, ears).also(onState) }
     FinderScreen(state, onTurnOn, onDebug = {})
+}
+
+/** Pretend ears: the test says what they hear. */
+class StillEars(override var private: Boolean = false, var allowed: Boolean = true) : io.github.zyvrae.aicam.engine.Ears {
+    override val able = true
+    var asked = 0
+    var listening = false
+    lateinit var words: (String) -> Unit
+    lateinit var end: (io.github.zyvrae.aicam.engine.Heard) -> Unit
+    override fun allow(then: (Boolean) -> Unit) { asked++; then(allowed) }
+    override fun listen(words: (String) -> Unit, end: (io.github.zyvrae.aicam.engine.Heard) -> Unit) { listening = true; this.words = words; this.end = { listening = false; end(it) } }
+    override fun stop() { listening = false }
+    override fun drop() { listening = false }
 }

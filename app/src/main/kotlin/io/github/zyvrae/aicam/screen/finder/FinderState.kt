@@ -22,6 +22,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import io.github.zyvrae.aicam.coach.CoachEvent
+import io.github.zyvrae.aicam.coach.Command
+import io.github.zyvrae.aicam.coach.LongestWish
+import io.github.zyvrae.aicam.coach.checked
+import io.github.zyvrae.aicam.coach.understand
+import io.github.zyvrae.aicam.coach.wishOf
+import io.github.zyvrae.aicam.engine.Ears
+import io.github.zyvrae.aicam.engine.Heard
 import io.github.zyvrae.aicam.coach.AutoShutter
 import io.github.zyvrae.aicam.coach.CoachPhase
 import io.github.zyvrae.aicam.coach.CoachResult
@@ -124,6 +131,17 @@ data class Item(val frame: Frame?, val saved: Saved?) { val key get() = frame?.i
 /** A photo that is not safe yet, and why. [again] tries with this very photo. Null if the camera gave none. */
 class Trouble(val reason: NotSaved, val again: (() -> Unit)?)
 
+/** Saying or typing what you want. */
+sealed interface Talk {
+    /** That the voice may go to the provider of the phone's speech service. Once. */
+    data object Telling : Talk
+    data class Listening(val words: String) : Talk
+    data class Editing(val text: String, val note: String? = null) : Talk
+}
+
+/** The black and white Look. */
+const val Mono = "Pepper"
+
 /** Where the user tapped, in pixels of the view, and how many exposure steps they have added there. */
 data class FocusPoint(val at: Offset, val locked: Boolean, val step: Int = 0)
 
@@ -149,7 +167,7 @@ class FinderState(
     private val scope: CoroutineScope, private val haptics: Haptics, scene: SampleScene = SampleScene.Dusk,
     private val coachEngine: CoachEngine? = null, val camera: CameraEngine? = null, private val now: () -> Long = SystemClock::uptimeMillis,
     private val store: PhotoStore? = null, private val memory: Memory = Memory.Short(),
-    private val faceEngine: FaceEngine? = null,
+    private val faceEngine: FaceEngine? = null, private val ears: Ears? = null,
 ) {
     var scene by mutableStateOf(scene); private set
     /** A pretend phone from the debug tools. */
@@ -190,6 +208,13 @@ class FinderState(
     /** What the gallery shows: first what waits, then the album. */
     val items by derivedStateOf { val by = frames.associateBy { it.saved }; waiting.map { Item(it, null) } + photos.map { Item(by[it.uri], it) } }
     var focus by mutableStateOf<FocusPoint?>(null); private set
+    /** What the user asked for in words. Goes with every scan until it is cleared. */
+    var wish by mutableStateOf<String?>(null); private set
+    /** The wish that went with the scan on screen. */
+    private var wished: String? = null
+    /** The panel for saying or typing something. Null when it is closed. */
+    var talk by mutableStateOf<Talk?>(null); private set
+    val canHear get() = ears?.able == true
     /** A photo could not be saved. Stays until the user tries again or lets it go. */
     var trouble by mutableStateOf<Trouble?>(null); private set
     /** Good news, for a few seconds. */
@@ -198,7 +223,6 @@ class FinderState(
     var asking by mutableStateOf(false); private set
     var autoZoom by mutableStateOf(memory.autoZoom); private set
     var autoShutter by mutableStateOf(memory.autoShutter); private set
-    var privateOnly by mutableStateOf(memory.privateOnly); private set
     /** Scans left today, or null before the first scan of the day. */
     var scansLeft by mutableStateOf(memory.left.takeIf { memory.leftDay == today() }); private set
 
@@ -292,8 +316,8 @@ class FinderState(
     /** How good the photo would be now. */
     private var score: ShotScore? = null
     private var scoreAt = -10_000L
-    private var wish: Part? = null
-    private var wishSince = 0L
+    private var lacks: Part? = null
+    private var lacksSince = 0L
     /** The one thing a good shot still needs. Changes only when it lasts, so words do not flicker. */
     var missing by mutableStateOf<Part?>(null); private set
     /** The score is high. The only time the app says "good shot". */
@@ -339,7 +363,7 @@ class FinderState(
     val exposureStep: Int get() = focus?.step ?: if (mode == Mode.Pro) pro.exposureStep else lift
 
     /** Faces matter in these modes, while the camera is what the user looks at. */
-    val seesPeople by derivedStateOf { live && camera?.status == CameraStatus.Running && (mode.coached || mode == Mode.Portrait) && !viewing && !settings && review == null }
+    val seesPeople by derivedStateOf { live && camera?.status == CameraStatus.Running && (mode.coached || mode == Mode.Portrait) && !viewing && !settings && review == null && talk == null }
     /** The phone's movement counts: something in the scene is being followed. */
     val watching by derivedStateOf { coach.active && !coach.phase.message || live && (anyone || spot != null || autoShutter && taken != null) }
     /** The photo may be taken by itself as soon as the phone is held still. */
@@ -495,7 +519,7 @@ class FinderState(
 
     /** What the coach needs to know about the camera, for a picture of [shape] taken at the zoom that is set. */
     private fun frame(picture: Bitmap, faces: List<Face>, people: Boolean, tap: Offset?): CoachFrame {
-        if (!live) return CoachFrame(picture, false, autoZoom = autoZoom, most = capabilities.maxZoom / zoom.value, people = people, privateOnly = privateOnly)
+        if (!live) return CoachFrame(picture, false, autoZoom = autoZoom, most = capabilities.maxZoom / zoom.value, people = people, wish = wish)
         val shape = picture.width.toFloat() / picture.height
         // Photos are 4:3 and lose what the finder does not show, then what the zoom cuts away.
         fun left(long: Float, short: Float) = cutTo(shape, long, short)
@@ -509,7 +533,7 @@ class FinderState(
         return CoachFrame(
             picture, true, camera?.front == true, autoZoom,
             size?.let { (w, h) -> android.util.Size((w / z).roundToInt().coerceIn(10, 99999), (h / z).roundToInt().coerceIn(10, 99999)) },
-            (allowed(capabilities.maxZoom) / z).coerceAtLeast(1f), lens, faces, tap, people, privateOnly,
+            (allowed(capabilities.maxZoom) / z).coerceAtLeast(1f), lens, faces, tap, people, wish,
         )
     }
 
@@ -569,9 +593,11 @@ class FinderState(
             val asked = glimpse?.let {
                 // Anyone at all in it? If the phone cannot say, the answer is yes.
                 val found = if (live) lookFor(it.picture) else null
+                wished = wish
                 frame(it.picture, found.orEmpty().filter { f -> f.score >= FaceEngine.Sure }, found == null || found.isNotEmpty() || now() - lastSeen < 2_000, tap)
             }
-            val answer = ask(asked)
+            // What comes back is checked here, against the view the user has already.
+            val answer = ask(asked).let { if (asked == null || !live) it else it.checked(asked.faces, asked.picture.width.toFloat() / asked.picture.height, asked = asked.tap != null || asked.wish != null) }
             spot = null
             coachEngine?.last?.left?.takeIf { !scripting }?.let { memory.left = it; memory.leftDay = today(); scansLeft = it }
             send(CoachEvent.Answered(answer))
@@ -751,7 +777,7 @@ class FinderState(
         val note = noted(byItself, rated)
         hush()
         if (live) { taken = scene(); changedSince = -1 }
-        missing = null; goodShot = false; wish = null
+        missing = null; goodShot = false; lacks = null
         auto.rest(now()); autoFill = 0f
         taking++
         said = null
@@ -886,6 +912,71 @@ class FinderState(
 
     fun letGo() { trouble = null }
 
+    // ---- Saying what you want ----
+
+    /** The mic button. */
+    fun openTalk() { tray = false; if (talk != null) closeTalk() else if (canHear) talkNow() else type() }
+
+    fun talkNow() {
+        val e = ears ?: return type()
+        if (!e.private && !memory.voiceTold) { talk = Talk.Telling; return }
+        e.allow { yes -> if (yes) listen(e) else talk = Talk.Editing(wish.orEmpty(), "The microphone is not allowed. Type it instead") }
+    }
+
+    fun agreeVoice() { memory.voiceTold = true; talkNow() }
+
+    private fun listen(e: Ears) {
+        talk = Talk.Listening("")
+        e.listen({ if (talk is Talk.Listening) talk = Talk.Listening(it) }) { heard ->
+            if (talk !is Talk.Listening) return@listen
+            when (heard) {
+                is Heard.Said -> if (!obey(heard.words)) talk = Talk.Editing(wishOf(heard.words))
+                is Heard.Nothing -> talk = Talk.Editing("", heard.why)
+                Heard.NotHere -> talkNow()
+            }
+        }
+    }
+
+    fun stopTalk() { ears?.stop() }
+    fun closeTalk() { ears?.drop(); talk = null }
+    fun type() { ears?.drop(); talk = Talk.Editing(wish.orEmpty()) }
+    fun edit(text: String) { (talk as? Talk.Editing)?.let { t -> if (text.codePointCount(0, text.length) <= LongestWish) talk = t.copy(text = text) } }
+
+    fun useWish() {
+        val text = (talk as? Talk.Editing)?.text?.let(::wishOf) ?: return
+        if (obey(text)) return
+        talk = null
+        wish = text.ifEmpty { null }
+        if (wish != null) say("Now tap Find the shot", 3_500)
+    }
+
+    fun clearWish() { wish = null }
+
+    /** Does what the words ask for if the phone can do it by itself. */
+    private fun obey(words: String): Boolean {
+        val c = understand(words) ?: return false
+        talk = null
+        say(
+            when (c) {
+                is Command.Timer -> { timer = c.seconds; if (c.seconds == 0) "Timer off" else "Timer, ${c.seconds} seconds" }
+                is Command.Light -> if (!live || !capabilities.hasFlash) "This phone has no light here" else { torch = c.on; if (c.on) "Light on" else "Light off" }
+                is Command.ZoomTo -> { val z = c.times.coerceIn(zoom.spec.valueAt(zoom.spec.detents.first.toFloat()), capabilities.maxZoom); zoomTo(z); "Zoom %.1fx".format(java.util.Locale.ROOT, z) }
+                is Command.ZoomBy -> { zoomTo(zoom.value * coachZoom.value * c.factor); if (c.factor > 1) "Closer" else "Wider" }
+                is Command.Flip -> when {
+                    live && !(capabilities.hasFront && capabilities.hasBack) -> "This phone has one camera"
+                    c.front != null && c.front == camera?.front -> if (c.front) "Already the front camera" else "Already the back camera"
+                    else -> { flip(); "Switched camera" }
+                }
+                is Command.BlackWhite -> { look = if (c.on) Mono else null; if (c.on) "Next photos in black and white" else "Next photos in colour" }
+                is Command.Auto -> { chooseAutoShutter(c.on); if (c.on) "Auto is on" else "Auto is off" }
+                Command.Take -> { press(); null }
+            } ?: return true, 2_600,
+        )
+        return true
+    }
+
+    private fun zoomTo(z: Float) = pinch(z / (zoom.value * coachZoom.value))
+
     private fun say(text: String, ms: Long) {
         noteJob?.cancel()
         noteJob = scope.launch { said = text; delay(ms); said = null }
@@ -899,7 +990,6 @@ class FinderState(
         auto.rest(now(), 1_000); autoFill = 0f
         say(if (on) "Takes the photo when it looks good" else "Auto is off. You press the shutter", 3_500)
     }
-    fun choosePrivateOnly(on: Boolean) { privateOnly = on; memory.privateOnly = on }
 
     // ---- People ----
 
@@ -1012,12 +1102,12 @@ class FinderState(
         val framing = when {
             coach.phase.merged && !coach.local -> (100 - distanceDp() * 1.2f).roundToInt().coerceIn(0, 100)
             main.isNotEmpty() -> framingOf(plan)
-            else -> { score = null; missing = null; goodShot = false; wish = null; return }
+            else -> { score = null; missing = null; goodShot = false; lacks = null; return }
         }
         val s = judge.score(main, framing, beside, lean, speed)
         score = s; scoreAt = t
-        if (s.missing != wish) { wish = s.missing; wishSince = t }
-        if (t - wishSince >= 350) { missing = wish; goodShot = wish == null }
+        if (s.missing != lacks) { lacks = s.missing; lacksSince = t }
+        if (t - lacksSince >= 350) { missing = lacks; goodShot = lacks == null }
     }
 
     /** What is true about the photo at the moment it is taken. */
@@ -1028,8 +1118,8 @@ class FinderState(
         val lenses = if (camera?.front == true) emptyList() else capabilities.lenses.sorted()
         val lens = if (camera?.front == true) "front camera" else lenses.lastOrNull { it <= z * 1.02f }?.let { if (it < .95f) "wide lens" else if (it > 1.05f) "long lens" else "main lens" }
         return Note(
-            byItself, coachEngine?.last?.provider.takeIf { idea != null && !coach.local }, idea != null && coach.local, idea?.subject, idea?.let { it.reason ?: it.tip },
-            rated?.total, rated?.parts?.map { (p, v) -> p.title to v }.orEmpty(), null, z, lens, camera?.way,
+            byItself, coachEngine?.last?.provider.takeIf { idea != null && !coach.local }, idea != null && coach.local, idea?.subject, idea?.let { it.reason },
+            rated?.total, rated?.parts?.map { (p, v) -> p.title to v }.orEmpty(), wished.takeIf { idea != null && !coach.local }, z, lens, camera?.way,
         )
     }
 
@@ -1132,7 +1222,7 @@ class FinderState(
         tracker.clear(); light.reset()
         faces = emptyList(); lift = 0; subject = null; spot = null; quiet = null; hint = null; framedWell = false; closer = false; lastFaces = null
         plan = PeoplePlan.None; wantSince = -1; worseSince = -1; goneSince = -1
-        judge.clear(); score = null; missing = null; goodShot = false; wish = null
+        judge.clear(); score = null; missing = null; goodShot = false; lacks = null
         camera?.follow(emptyList())
         if (coach.local) cancelCoach()
     }
@@ -1201,6 +1291,7 @@ class FinderState(
         stopRecording()
         torch = false
         unfocus()
+        closeTalk()
         blind()
         if (coach.active) cancelCoach()
     }

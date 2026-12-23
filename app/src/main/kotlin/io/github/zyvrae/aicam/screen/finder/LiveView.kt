@@ -137,6 +137,10 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
             if (held.focus && held.brightness) "Focus and brightness locked" else if (held.focus) "Focus locked" else "Brightness locked",
             Modifier.align(Alignment.TopCenter).padding(top = 18.dp),
         )
+        else if (shown && state.talk == null && !state.recording && state.mode != Mode.Video) Column(Modifier.align(Alignment.TopCenter).padding(10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+            if (state.mode.coached) state.wish?.let { WishChip(it, "Clear the wish", state::type, state::clearWish) }
+            if (live && state.look == Mono) WishChip("Next photos in black and white", "Back to colour", { }, { state.look = null })
+        }
         val note = when {
             !live -> if (small) "Sample" else "Sample, not saved"
             !shown -> null

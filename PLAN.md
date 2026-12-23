@@ -104,6 +104,11 @@ What was wrong, checked in the code: automatic zoom went to about 2x, which enla
 - **The user decides what is saved.** After a photo the finished picture covers the live view with Save and Delete. Back, "Later" or the shutter leaves it in the row "Not saved yet": private, in the app, and still there after a restart. Photos that took themselves go there without a card. Setting "Save photos": Ask me (default) or Automatically.
 - **Why this photo** (three dots in the photo view) shows only what was written down when it happened: who took and framed it, the idea and its reason, the score and its parts, the wish, zoom and lens, size, and every edit with its amount. Unknown things are left out. It stays on the phone and goes with the photo.
 
+- **Mic:** never listens unless tapped. Speech is turned into words on the phone where Android 12 or newer can, else by the phone's normal service after saying once that the voice may go to its provider. Timer, light, zoom, flip, black and white, auto and "take it" are done on the phone, but only if the words say nothing else. Anything else is a wish.
+- **A wish leads**, also over faces, as long as nobody is cut through. A tap on the picture still wins.
+- **Ideas are checked on the phone:** one that would cut people or stand worse than the view the user has is dropped, unless they asked for it.
+- **Groq stays on `none`.** On 2026-12-23, with three test pictures of people, `low` ran out of its 4 seconds every time. `none` answered two in 1.6 s, then the shared free limit was used up. Too few for a verdict on quality, enough for time.
+
 ### Decided at stage 1
 - **Face finder:** YuNet, a tiny open model (212 KB, BSD-3), run by our own code. Google's ML Kit was dropped because it brings a part that uploads usage data. The phone's own face finder gives no eyes and no direction and can't be tried on stored pictures, so it only shows its count in the debug display, to compare.
 - **Without a scan:** in Photo, a ghost frame appears after half a second if a clearly better framing exists. The cross on the picture sends it away until the people or the view change. "Find the shot" stays one tap away.
@@ -113,7 +118,7 @@ What was wrong, checked in the code: automatic zoom went to about 2x, which enla
 - **Light:** only faces in shadow with bright surroundings are lifted, by at most 1.7 EV. Nobody is brightened for having dark skin.
 - **Hints in this order:** someone cut off, tilted, horizon through heads, faces too dark.
 - **A failed scan** with people in view falls back to the phone's own framing, and says why.
-- **Private AI only** is on. Today Z.ai is the only service it holds back. A picture counts as having people when in doubt.
+- **Private AI only** is how it is, without a switch: no service that may learn from pictures is on. A picture counts as having people when in doubt.
 - **Steady** for photos appears only if the lens itself can move. Most cheap phones have none.
 
 ### Done before

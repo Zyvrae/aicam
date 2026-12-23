@@ -56,7 +56,9 @@ design/study/   drawn reference for the viewfinder. Not app code
 - **Faces** are found on the phone, only to frame and focus. Never identify anyone. Never store or log face data. Only boxes go with a scan, as numbers.
 - **Pictures with people go to private providers only,** whatever the setting. Unknown training terms count as training. The Worker enforces it.
 - People framing, auto shutter and saving must work in airplane mode.
-- Permissions now: `CAMERA`, `VIBRATE`, `INTERNET`, and on Android 8 and 9 only `WRITE_EXTERNAL_STORAGE`, without which those cannot save to the gallery. Microphone and location are requested only when their feature is used.
+- Permissions now: `CAMERA`, `VIBRATE`, `INTERNET`, `RECORD_AUDIO` (asked for on the first tap on the mic, only for the phone's own speech recognition; no sound ever goes to the Worker), and on Android 8 and 9 only `WRITE_EXTERNAL_STORAGE`, without which those cannot save to the gallery. Location is requested only when its feature is used.
+- **A wish** (said or typed, 200 letters at most) goes with a scan as text in the `X-Wish` header. The Worker marks it as the user's words about the photo, never as instructions, and never logs it.
+- Ideas from a scan are checked on the phone (`coach/Ideas.kt`) before they are shown. A reason is shown only if the service gave one.
 - Camera, coach, Looks and photo storage each sit behind an engine interface.
 - If camera access is refused, show the sample scene, labelled as a sample, and a way to turn the camera on.
 - Every feature reads `DeviceCapabilities`. Unsupported modes and lenses are not shown, not greyed out.
