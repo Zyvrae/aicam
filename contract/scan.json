@@ -55,12 +55,12 @@
     "saturation": 0
   },
   "provider": "workers_ai",
+  "private": true,
   "ms": 0,
+  "left": 24,
   "test": {
     "scene": "Low sun on snow",
-    "errors": [
-      "groq:no_key"
-    ],
+    "errors": [],
     "tokens": null,
     "ai_ms": 0,
     "ideas": [

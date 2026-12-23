@@ -44,6 +44,9 @@ android {
             it.maxHeapSize = "2g"
             it.maxParallelForks = 4
             it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
+            // The face tests use pictures that are not in this public repo. Without them those tests are skipped.
+            providers.gradleProperty("aicam.pictures").orNull?.let { folder -> it.systemProperty("aicam.pictures", folder); it.inputs.dir(folder) }
+            it.testLogging.showStandardStreams = true
         }
     }
 }

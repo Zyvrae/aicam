@@ -15,20 +15,80 @@
     "SCANNING": "on",
     // Scans per install per day. Resets at 00:00 UTC.
     "DAILY_SCANS": 25,
-    "GROQ_MODEL": "qwen/qwen3.8-27b",
-    // "none" or "low": how long the model may think first. Compare both on /try.
-    "GROQ_THINKING": "none",
-    // "schema", or "json" if Groq ever refuses the schema (http_400 on /try).
-    "GROQ_FORMAT": "schema",
-    // Groq measures boxes against the longer side of the picture. "each_side" if that ever changes:
-    // then boxes on /try sit too far right in tall photos and too low in wide ones.
-    "GROQ_BOXES": "longer_side",
-    "WORKERS_AI_MODEL": "@cf/qwen/qwen3.8-27b",
     // Milliseconds. The app gives up at 8000, upload included.
-    "GROQ_TIMEOUT_MS": 4000,
-    "TOTAL_TIMEOUT_MS": 7000
+    "TOTAL_TIMEOUT_MS": 7000,
+
+    // The AI services. To add one: an entry here, and its secret in the Cloudflare dashboard. See the README.
+    // "trains": "no" only if its terms say pictures are not used for training. Anything else counts as training,
+    // and is never used for pictures with people or while the app is set to "Private AI only".
+    // One account per service. Several accounts to get round a limit break their rules.
+    "PROVIDERS": [
+      {
+        "id": "groq", "name": "Groq", "model": "qwen/qwen3.8-27b",
+        "address": "openai", "url": "https://api.groq.com/openai/v1/chat/completions", "secret": "GROQ_API_KEY",
+        "priority": 1, "limits": {}, "trains": "no", "checked": "2026-12-23", "on": true,
+        "timeoutMs": 4000, "usualMs": 2000, "ideas": 3, "maxTokens": 800, "tokensName": "max_completion_tokens",
+        // "form": "json" if Groq ever refuses the schema (http_400 on /try).
+        "form": "schema",
+        // Measured. "each_side" if boxes on /try sit too far right in tall photos and too low in wide ones.
+        "boxes": "longer_side",
+        // "none" or "low": how long the model may think first.
+        "extra": { "reasoning_effort": "none" },
+        "note": "Keeps nothing by default, but may log for up to 30 days against abuse and faults. Zero Data Retention can be switched on in its console under Data Controls."
+      },
+      {
+        // One idea, as it is slower and often has only the time others left.
+        "id": "workers_ai", "name": "Cloudflare Workers AI", "model": "@cf/qwen/qwen3.8-27b",
+        "address": "workers_ai",
+        "priority": 2, "limits": {}, "trains": "no", "checked": "2026-12-23", "on": true,
+        "timeoutMs": 7000, "usualMs": 4500, "ideas": 1, "maxTokens": 450, "tokensName": "max_completion_tokens",
+        "form": "schema", "boxes": "each_side",
+        "extra": { "chat_template_kwargs": { "enable_thinking": false } }
+      },
+      {
+        "id": "sambanova", "name": "SambaNova", "model": "gemma-4-31B-it",
+        "address": "openai", "url": "https://api.sambanova.ai/v1/chat/completions", "secret": "SAMBANOVA_API_KEY",
+        "priority": 3, "limits": { "perMinute": 20, "perDay": 20 }, "trains": "no", "checked": "2026-12-23", "on": true,
+        "timeoutMs": 4500, "usualMs": 3000, "ideas": 2, "maxTokens": 700, "tokensName": "max_tokens",
+        "form": "json", "boxes": "each_side",
+        "note": "Its terms allow use of what is sent only to provide the service. 20 a day are shared by everyone. Not tried yet: compare its boxes on /try first."
+      },
+      {
+        "id": "zai", "name": "Z.ai", "model": "glm-4.6v-flash",
+        "address": "openai", "url": "https://api.z.ai/api/paas/v4/chat/completions", "secret": "ZAI_API_KEY",
+        "priority": 4, "limits": {}, "trains": "unknown", "checked": "2026-12-23", "on": true,
+        "timeoutMs": 4500, "usualMs": 3000, "ideas": 2, "maxTokens": 700, "tokensName": "max_tokens",
+        "form": "json", "boxes": "each_side",
+        "extra": { "thinking": { "type": "disabled" } },
+        "note": "Listed as free. Its terms allow use of what is sent to improve its services, so it is not private. Not tried yet."
+      },
+      {
+        "id": "openrouter", "name": "OpenRouter", "model": "",
+        "address": "openai", "url": "https://openrouter.ai/api/v1/chat/completions", "secret": "OPENROUTER_API_KEY",
+        "priority": 5, "limits": { "perMinute": 20, "perDay": 50 }, "trains": "no", "checked": "2026-12-23", "on": false,
+        "timeoutMs": 4500, "usualMs": 3500, "ideas": 2, "maxTokens": 700, "tokensName": "max_tokens",
+        "form": "json", "boxes": "each_side",
+        "note": "Off: on this date no free model that sees pictures also keeps nothing. The Worker always adds zdr: true and data_collection: deny, so none would answer. To use it later, fill in such a model."
+      },
+      {
+        "id": "mistral", "name": "Mistral", "model": "",
+        "address": "openai", "url": "https://api.mistral.ai/v1/chat/completions", "secret": "MISTRAL_API_KEY",
+        "priority": 6, "limits": {}, "trains": "unknown", "checked": "2026-12-23", "on": false,
+        "timeoutMs": 4500, "usualMs": 3500, "ideas": 2, "maxTokens": 700, "tokensName": "max_tokens",
+        "form": "json", "boxes": "each_side",
+        "note": "Off: its free plan no longer answers API calls. Set trains to no only after training is switched off in its settings."
+      },
+      {
+        "id": "gemini", "name": "Google Gemini", "model": "",
+        "address": "openai", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "secret": "GEMINI_API_KEY",
+        "priority": 7, "limits": {}, "trains": "yes", "checked": "2026-12-23", "on": false,
+        "timeoutMs": 4500, "usualMs": 3000, "ideas": 3, "maxTokens": 800, "tokensName": "max_tokens",
+        "form": "json", "boxes": "each_side",
+        "note": "Leave off. Its terms ask for users of 18 or over, forbid apps likely to be used by people under 18, say not to send personal pictures to the free tier, and allow people to review what is sent."
+      }
+    ]
   },
-  // The only secret is GROQ_API_KEY. It is set in the Cloudflare dashboard, never here.
+  // Secrets are set in the Cloudflare dashboard, never here. A service without its secret is skipped.
 
   "ai": { "binding": "AI" },
 

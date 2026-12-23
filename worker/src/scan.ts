@@ -1,7 +1,10 @@
 import { type Idea, tipFits } from "./answer.ts";
 import { findCrop, overlap, type Reach, type Shot } from "./crop.ts";
 import { jpegSize } from "./jpeg.ts";
-import { ask, type AskOptions, within } from "./providers.ts";
+import { readLook } from "./look.ts";
+import type { Board } from "./board.ts";
+import { type Face, type Seen, subjectFirst } from "./people.ts";
+import { ask, type AskOptions, usable, within } from "./providers.ts";
 
 export const maxBytes = 600_000;
 
@@ -11,8 +14,8 @@ export interface Services extends AskOptions {
   /** True while this key is under its per-minute limit. */
   installLimit(key: string): Promise<boolean>;
   addressLimit(key: string): Promise<boolean>;
-  /** Takes one of today's scans. Null if there was one, else the time they return. */
-  take(key: string): Promise<number | null>;
+  /** Takes one of today's scans and says how many are left, or when they return. */
+  take(key: string): Promise<{ left: number } | { again: number }>;
   giveBack(key: string): void;
   log(line: { provider: string; ms: number; result: string; error: string }): void;
 }
@@ -43,6 +46,16 @@ export async function scan(request: Request, s: Services): Promise<Response> {
     const reach = readReach(q);
     const think = q.get("think");
     if (finder === null || !reach || (front !== "0" && front !== "1") || (think !== null && think !== "none" && think !== "low")) return refuse(400, "numbers");
+    const seen = readSeen(q);
+    if (!seen || [q.get("private"), q.get("people")].some((v) => v !== null && v !== "0" && v !== "1")) return refuse(400, "numbers");
+    // Private unless the app says both that the user allows more, and that nobody is in the picture.
+    const privately = q.get("private") !== "0" || q.get("people") !== "0" || seen.faces.length > 0;
+    const only = q.get("provider");
+    if (only !== null) {
+      const p = s.providers.find((one) => one.id === only);
+      if (!p?.on) return refuse(400, "provider");
+      if (!usable(p, privately)) return refuse(400, "not_private");
+    }
 
     const key = await hash(`install:${install}`);
     const address = await hash(`address:${network(request.headers.get("cf-connecting-ip") ?? "unknown")}`);
@@ -56,24 +69,30 @@ export async function scan(request: Request, s: Services): Promise<Response> {
     const size = jpegSize(picture);
     if (!size || Math.min(size.width, size.height) < 64 || Math.max(size.width, size.height) > 4096) return refuse(415, "not_jpeg");
 
-    const mine = await within(deadline - s.now(), () => s.take(key));
-    if (mine !== null) { error = "daily"; return reply(429, limit(mine)); }
+    const [mine, board] = await Promise.all([
+      within(deadline - s.now(), () => s.take(key)),
+      // Nice to know, not worth waiting for.
+      within(Math.min(400, (deadline - s.now()) / 10), () => s.board()).catch((): Board => ({})),
+    ]);
+    if ("again" in mine) { error = "daily"; return reply(429, { ...limit(mine.again), left: 0 }); }
 
-    const outcome = await ask(picture, size.width / size.height, front === "1", deadline, think ? { ...s, groqThinking: think } : s);
+    const shape = size.width / size.height;
+    const outcome = await ask({ picture, shape, front: front === "1", seen, privately, only, think }, deadline, s, board);
     error = outcome.errors.join(",");
     if (!outcome.answer) {
       // Our failure should not cost someone a scan.
       s.giveBack(key);
-      return outcome.again !== null ? reply(429, { ...limit(outcome.again), test: { errors: outcome.errors } }) : reply(502, { result: "failed", test: { errors: outcome.errors } });
+      return outcome.again !== null ? reply(429, { ...limit(outcome.again), left: 0, test: { errors: outcome.errors } }) : reply(502, { result: "failed", test: { errors: outcome.errors } });
     }
     provider = outcome.provider;
     const answer = outcome.answer;
-    const about = { provider, ms: s.now() - start };
+    const about = { provider, private: privately, ms: s.now() - start, left: mine.left };
     // For testing. Never shown in the app's finder.
     const facts = { scene: answer.scene, errors: outcome.errors, tokens: outcome.tokens, ai_ms: outcome.aiMs };
-    if (!answer.found) return reply(200, { result: "nothing_found", tip: answer.tip, ...about, test: facts });
-
-    const shots = different(answer.ideas.map((idea) => ({ idea, shot: findCrop(idea.subject, size.width / size.height, finder, reach) })));
+    const ideas = answer.found ? answer.ideas : [];
+    const shots = different(subjectFirst(ideas.map((idea) => ({ idea, shot: findCrop(idea.subject, shape, finder, reach) })), seen, shape, finder, reach));
+    if (!shots.length) return reply(200, { result: "nothing_found", tip: answer.found ? "" : answer.tip, ...about, test: facts });
+    const look = answer.found ? answer.look : readLook({}, seen.faces.length > 0);
     return reply(200, {
       result: shots[0]!.shot.alreadyGood ? "already_good" : "found",
       ideas: shots.map(({ idea, shot }) => {
@@ -88,7 +107,7 @@ export async function scan(request: Request, s: Services): Promise<Response> {
           already_good: shot.alreadyGood,
         };
       }),
-      ...answer.look,
+      ...look,
       ...about,
       test: {
         ...facts,
@@ -106,6 +125,16 @@ function different(all: { idea: Idea; shot: Shot }[]) {
   const kept: typeof all = [];
   for (const one of all) if (kept.every((k) => overlap(k.shot.crop, one.shot.crop) < 0.6)) kept.push(one);
   return kept;
+}
+
+/** What the phone and the user pointed out: faces as "x1,y1,x2,y2;..." and a tap as "x,y", 0 to 1000. Null if it makes no sense. */
+function readSeen(q: URLSearchParams): Seen | null {
+  const row = (text: string, n: number) => (new RegExp(`^\\d{1,4}(,\\d{1,4}){${n - 1}}$`).test(text) ? text.split(",").map((v) => Number(v) / 1000) : null);
+  const faces = q.get("faces") ? q.get("faces")!.split(";").map((f) => row(f, 4)) : [];
+  const tap = q.has("tap") ? row(q.get("tap")!, 2) : undefined;
+  if (tap === null || faces.length > 12 || tap?.some((v) => v > 1)) return null;
+  if (faces.some((f) => !f || f.some((v) => v > 1) || f[2]! <= f[0]! || f[3]! <= f[1]!)) return null;
+  return { faces: faces as Face[], tap: (tap as [number, number] | undefined) ?? null };
 }
 
 /** How close the camera can go. Null if a value makes no sense. */
