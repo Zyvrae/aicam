@@ -3,7 +3,7 @@
 ## Screens
 1. **First run:** allow camera, align the frames once, done
 2. **Viewfinder:** Photo, Video, Portrait, Night, Pro, More; options tray; timer countdown; QR chip
-3. **Coach** (over the viewfinder): idle, scanning, guiding, almost, merged, ready, lost, nothing found, offline, limit reached
+3. **Coach** (over the viewfinder): idle, scanning, guiding, almost, merged, ready, lost, nothing found, offline, limit reached. Plus failed, for errors and no answer within 8 seconds
 4. **Photo view:** swipe, details, favourite, share, delete with undo
 5. **Editor:** Looks, Adjust, Crop, Frame
 6. **Gallery:** by day, pinch size, filters, empty state
@@ -34,6 +34,14 @@ Settings, the Adjust list and the gallery grid. Settings gets the uneven glow gr
 
 ## To build later
 Hidden in this phase, not dropped: **Panorama, Slow motion, Time lapse, Document.** Also real QR reading, real capture and saving, the real coach, and real Looks.
+
+## Decided at checkpoint 2
+- **Merging:** frames within 16 dp for 350 ms. They part again past 40 dp, or when the middle of the subject leaves the view.
+- **Portrait and Night** appear only if the phone reports them. Blur and long exposure need real capture.
+- **Flash:** a light (torch) for now. Automatic flash comes with real capture.
+- **Looks** are not offered over the live camera until the real Look engine can draw them there.
+- **"More"** in the mode strip is left out while everything behind it is hidden.
+- **Last photo** opens large from the finder; the gallery follows at checkpoint 3.
 
 ## Checkpoints
 1. **Foundation and first look:** tokens, type, icons, ring, shutter, frames, haptics, component gallery, and the viewfinder in five states (idle, scanning, guiding, ready, recording) on sample scenes

@@ -2,8 +2,10 @@ package io.github.zyvrae.aicam
 
 import io.github.zyvrae.aicam.coach.CoachEvent
 import io.github.zyvrae.aicam.coach.CoachPhase
+import io.github.zyvrae.aicam.coach.CoachResult
 import io.github.zyvrae.aicam.coach.CoachState
 import io.github.zyvrae.aicam.coach.CoachTarget
+import io.github.zyvrae.aicam.coach.CoachTuning
 import io.github.zyvrae.aicam.coach.directionWords
 import io.github.zyvrae.aicam.coach.on
 import org.junit.Assert.assertEquals
@@ -12,39 +14,94 @@ import org.junit.Test
 
 class CoachMachineTest {
     private val target = CoachTarget(1f, 2f, 212f, "Lighthouse", "Hold here")
-    private fun run(vararg events: CoachEvent) = events.fold(CoachState()) { s, e -> s.on(e) }
-    private val guiding = arrayOf(CoachEvent.Find, CoachEvent.Found(target), CoachEvent.Gathered)
+    private val guiding = CoachState(CoachPhase.Guiding, target)
+    private val ready = CoachState(CoachPhase.Ready, target)
+    private fun at(dp: Float, ms: Long, inView: Boolean = true) = CoachEvent.Distance(dp, ms, inView)
+    private fun CoachState.after(vararg events: CoachEvent) = events.fold(this) { s, e -> s.on(e) }
 
     @Test fun `a whole run ends ready`() {
-        val phases = (guiding.toList() + listOf(CoachEvent.Distance(90f), CoachEvent.Distance(40f), CoachEvent.Distance(6f), CoachEvent.Zoomed))
-            .runningFold(CoachState()) { s, e -> s.on(e) }.map { it.phase }
+        val phases = listOf(
+            CoachEvent.Find, CoachEvent.Answered(CoachResult.Found(target)), CoachEvent.Gathered,
+            at(90f, 0), at(40f, 100), at(6f, 200), at(6f, 600), CoachEvent.Zoomed,
+        ).runningFold(CoachState()) { s, e -> s.on(e) }.map { it.phase }
         assertEquals(
-            listOf(CoachPhase.Idle, CoachPhase.Scanning, CoachPhase.Gathering, CoachPhase.Guiding, CoachPhase.Guiding, CoachPhase.Almost, CoachPhase.Merged, CoachPhase.Ready),
-            phases,
+            listOf(
+                CoachPhase.Idle, CoachPhase.Scanning, CoachPhase.Gathering, CoachPhase.Guiding, CoachPhase.Guiding,
+                CoachPhase.Almost, CoachPhase.Almost, CoachPhase.Merged, CoachPhase.Ready,
+            ), phases,
         )
     }
 
-    @Test fun `almost does not flicker at its border`() {
-        val almost = run(*guiding, CoachEvent.Distance(47f))
-        assertEquals(CoachPhase.Almost, almost.on(CoachEvent.Distance(55f)).phase)
-        assertEquals(CoachPhase.Guiding, almost.on(CoachEvent.Distance(61f)).phase)
+    @Test fun `passing through quickly does not merge`() =
+        assertEquals(CoachPhase.Almost, guiding.after(at(5f, 0), at(5f, 200), at(30f, 250), at(5f, 300), at(5f, 640)).phase)
+
+    @Test fun `staying together merges, exactly when the hold is over`() {
+        assertEquals(CoachPhase.Almost, guiding.after(at(5f, 1000), at(9f, 1349)).phase)
+        assertEquals(CoachPhase.Merged, guiding.after(at(5f, 1000), at(9f, 1350)).phase)
     }
 
-    @Test fun `cancel and shot return to idle from every phase`() {
-        CoachPhase.entries.forEach { phase ->
-            listOf(CoachEvent.Cancel, CoachEvent.Shot).forEach {
-                val after = CoachState(phase, target).on(it)
-                assertEquals(CoachPhase.Idle, after.phase)
-                assertNull(after.target)
-            }
+    @Test fun `tuning changes the distance and the hold`() {
+        val wide = CoachTuning(mergeAt = 40f, holdMs = 0)
+        assertEquals(CoachPhase.Merged, guiding.on(at(35f, 0), wide).phase)
+        assertEquals(CoachPhase.Almost, guiding.on(at(35f, 0)).phase)
+    }
+
+    @Test fun `ready and merged survive a small drift`() = listOf(CoachPhase.Merged, CoachPhase.Ready).forEach {
+        assertEquals(it, CoachState(it, target).after(at(20f, 0), at(39f, 50)).phase)
+    }
+
+    @Test fun `ready and merged go back to guiding when the frames drift apart`() = listOf(CoachPhase.Merged, CoachPhase.Ready).forEach {
+        val after = CoachState(it, target).after(at(41f, 0))
+        assertEquals(CoachPhase.Guiding, after.phase)
+        assertEquals(target, after.target)
+    }
+
+    @Test fun `losing the subject says so from every tracking state`() =
+        listOf(CoachPhase.Guiding, CoachPhase.Almost, CoachPhase.Merged, CoachPhase.Ready).forEach {
+            assertEquals(CoachPhase.Lost, CoachState(it, target).on(at(300f, 0, inView = false)).phase)
         }
+
+    @Test fun `a lost subject that returns is guided and can merge again`() {
+        val back = ready.after(at(300f, 0, inView = false), at(120f, 100))
+        assertEquals(CoachPhase.Guiding, back.phase)
+        assertEquals(CoachPhase.Merged, back.after(at(8f, 200), at(8f, 550)).phase)
+    }
+
+    @Test fun `an old hold does not count after a drift`() =
+        assertNull(guiding.after(at(5f, 0), at(5f, 349), at(70f, 400)).closeSince)
+
+    @Test fun `almost does not flicker at its border`() {
+        val almost = guiding.on(at(47f, 0))
+        assertEquals(CoachPhase.Almost, almost.on(at(55f, 10)).phase)
+        assertEquals(CoachPhase.Guiding, almost.on(at(61f, 10)).phase)
+    }
+
+    @Test fun `every answer has its own state`() {
+        val scanning = CoachState(CoachPhase.Scanning)
+        val answers = mapOf(
+            CoachResult.Found(target) to CoachPhase.Gathering, CoachResult.NothingFound to CoachPhase.NothingFound,
+            CoachResult.Offline to CoachPhase.Offline, CoachResult.LimitReached("at 9:00") to CoachPhase.LimitReached, CoachResult.Failed to CoachPhase.Failed,
+        )
+        answers.forEach { (answer, phase) -> assertEquals(phase, scanning.on(CoachEvent.Answered(answer)).phase) }
+        assertEquals("at 9:00", scanning.on(CoachEvent.Answered(CoachResult.LimitReached("at 9:00"))).again)
+    }
+
+    @Test fun `scanning again works from ready and from every message`() =
+        CoachPhase.entries.filter { it == CoachPhase.Ready || it.message }.forEach {
+            assertEquals(CoachState(CoachPhase.Scanning), CoachState(it, target).on(CoachEvent.Find))
+        }
+
+    @Test fun `cancel and shot return to idle from every phase`() = CoachPhase.entries.forEach { phase ->
+        listOf(CoachEvent.Cancel, CoachEvent.Shot).forEach { assertEquals(CoachPhase.Idle, CoachState(phase, target).on(it).phase) }
     }
 
     @Test fun `a late answer after cancel is ignored`() =
-        assertEquals(CoachPhase.Idle, run(CoachEvent.Find, CoachEvent.Cancel, CoachEvent.Found(target)).phase)
+        assertEquals(CoachState(), CoachState().after(CoachEvent.Find, CoachEvent.Cancel, CoachEvent.Answered(CoachResult.Found(target))))
 
-    @Test fun `merged does not come apart when the phone moves`() =
-        assertEquals(CoachPhase.Merged, run(*guiding, CoachEvent.Distance(5f), CoachEvent.Distance(200f)).phase)
+    @Test fun `movement means nothing before there is a subject`() =
+        listOf(CoachPhase.Idle, CoachPhase.Scanning, CoachPhase.Gathering, CoachPhase.Offline).forEach {
+            assertEquals(it, CoachState(it).on(at(5f, 0, inView = false)).phase)
+        }
 
     @Test fun `directions name one or two ways`() {
         assertEquals("Move right", directionWords(100f, -10f))

@@ -21,8 +21,8 @@ class FramePainter(density: Float) {
     private val outline = stroke(6.6f)
     private val thin = stroke(1.6f)
     private val firm = stroke(2.2f)
-    private val thinEdge = stroke(3.8f)
-    private val firmEdge = stroke(4.6f)
+    private val thinEdge = stroke(4.4f)
+    private val firmEdge = stroke(5.6f)
     private val light = stroke(1.1f)
     private val solid = stroke(4.4f)
     /** From open dots to an almost closed line. */
@@ -34,7 +34,7 @@ class FramePainter(density: Float) {
     fun DrawScope.fixed(centre: Offset, size: Size, alpha: Float, closed: Float, faint: Boolean = false) {
         if (alpha <= 0f) return
         path.corners(centre, size, closed, 0f)
-        drawPath(path, Ink.Black, alpha * .6f, if (faint) thinEdge else firmEdge)
+        drawPath(path, Ink.Black, alpha * .85f, if (faint) thinEdge else firmEdge)
         drawPath(path, Ink.White, alpha, if (faint) thin else firm)
     }
 

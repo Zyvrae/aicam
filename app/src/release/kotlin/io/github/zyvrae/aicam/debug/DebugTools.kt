@@ -7,3 +7,6 @@ const val HasDebugTools = false
 
 @Composable
 fun DebugTools(finder: FinderState, onClose: () -> Unit) = Unit
+
+@Composable
+fun DebugOverlay(finder: FinderState) = Unit

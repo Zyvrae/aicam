@@ -30,6 +30,7 @@ app/src/main/kotlin/io/github/zyvrae/aicam/
   design/     tokens, type, squircle, glow, dots, icons, haptics, sound
   control/    ring, shutter, buttons, pills, carousel, frames
   engine/     CameraEngine, CoachEngine, LookEngine, PhotoStore, DeviceCapabilities
+  engine/live/ the real camera (CameraX, and Camera2 for manual controls)
   engine/fake/ scripted and sample versions
   coach/      state machine (pure Kotlin, no Android imports)
   screen/     finder, editor, gallery, settings, firstrun
@@ -48,10 +49,14 @@ design/study/   drawn reference for the viewfinder. Not app code
 - The user can shoot in every coach state. Nothing blocks the shutter.
 - Sample photos are drawn by us. No copyrighted pictures in the repo, including design references.
 
-## Interim, replace at checkpoint 2
-- The finder shows sample scenes only. The flip button steps through them.
-- Tapping the Look name steps through rough colour changes. The real picker is a carousel.
-- The options button opens the debug tools, and is absent in release builds.
+- The coach gets the frame the user sees, answers with a `CoachResult`, and has 8 seconds. Over the live camera nothing is named.
+- Keep the camera view on screen under other full-screen views. A CameraX surface request can be used only once.
+
+## Interim
+- Sample scenes appear only without camera access. There the flip button steps through them, and tapping the Look name steps through rough colour changes. The real picker is a carousel (checkpoint 3).
+- A photo is a copy of a preview frame, kept in memory. The last-photo view shows it until the gallery exists.
+- Portrait and Night show the live picture and say what is missing. Night brightens the preview where the phone has low light boost.
+- Coach distances and hold time are tuned in the debug tools; defaults live in `CoachTuning`.
 
 ## Performance (target: 4 to 6 GB RAM, mid-range chip)
 - Animate in `graphicsLayer` or draw phase. Never recompose the viewfinder per frame; read animated values inside draw lambdas.

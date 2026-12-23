@@ -87,10 +87,26 @@ class RingSpec(
             )
         }
 
-        fun exposure() = RingSpec(
-            "Exposure", "EV", -20..20, 0, mapOf(-20 to "-2", -10 to "-1", 0 to "0", 10 to "+1", 20 to "+2"),
-            { p -> (p / 10).let { if (abs(it) < .05f) "0.0" else "%+.1f".format(Locale.ROOT, it) } }, { it / 10 },
-        )
+        /** [steps] either side of zero, each [step] stops. */
+        fun exposure(steps: Int = 20, step: Float = .1f): RingSpec {
+            val whole = (1 / step).roundToInt().coerceAtLeast(1)
+            return RingSpec(
+                "Exposure", "EV", -steps..steps, 0,
+                (-steps..steps).filter { it % whole == 0 }.associateWith { (it / whole).let { ev -> if (ev > 0) "+$ev" else "$ev" } },
+                { p -> (p * step).let { if (abs(it) < .05f) "0.0" else "%+.1f".format(Locale.ROOT, it) } }, { it * step },
+            )
+        }
+
+        /** Auto first, then one detent per entry of [labels]. Every [printed]th one is written under the scale. */
+        fun choices(name: String, unit: String, labels: List<String>, printed: Int): RingSpec {
+            val all = listOf(Auto) + labels
+            return RingSpec(
+                name, unit, 0..labels.size, 0, all.indices.filter { it == 0 || (it - 1) % printed == 0 && it > 2 || printed == 1 }.associateWith { all[it] },
+                { p -> all[p.roundToInt().coerceIn(all.indices)] }, { it },
+            )
+        }
+
+        const val Auto = "Auto"
     }
 }
 
@@ -108,6 +124,16 @@ class RingState(val spec: RingSpec) {
     suspend fun turnTo(detent: Int) { position.animateTo(detent.toFloat(), spring(1f, 500f)) }
     suspend fun reset() = turnTo(spec.home)
     suspend fun jumpTo(detent: Int) = position.snapTo(detent.toFloat())
+
+    val detent get() = position.value.roundToInt()
+
+    /** Puts the ring where its value is [wanted], for pinching. Values grow with the ring, so halving finds it. */
+    suspend fun follow(wanted: Float) {
+        var low = spec.detents.first.toFloat()
+        var high = spec.detents.last.toFloat()
+        repeat(18) { val mid = (low + high) / 2; if (spec.valueAt(mid) < wanted) low = mid else high = mid }
+        position.snapTo(low)
+    }
 
     /** Nearest detent, or a printed stop if one is close. */
     internal fun rest(at: Float): Int = spec.stops.keys.minByOrNull { abs(it - at) }?.takeIf { abs(it - at) < 1.6f }

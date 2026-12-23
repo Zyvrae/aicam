@@ -1,25 +1,20 @@
 package io.github.zyvrae.aicam.screen.finder
 
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
-import android.view.Surface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,33 +22,32 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
-import io.github.zyvrae.aicam.coach.AlmostAt
 import io.github.zyvrae.aicam.coach.CoachPhase
 import io.github.zyvrae.aicam.control.FramePainter
 import io.github.zyvrae.aicam.design.DotBatch
 import io.github.zyvrae.aicam.design.DotNumber
 import io.github.zyvrae.aicam.design.Ink
 import io.github.zyvrae.aicam.design.Squircle
-import io.github.zyvrae.aicam.design.Type
-import io.github.zyvrae.aicam.design.Words
+import io.github.zyvrae.aicam.design.addSquircle
+import io.github.zyvrae.aicam.engine.CameraStatus
 import io.github.zyvrae.aicam.engine.fake.SampleLooks
 import io.github.zyvrae.aicam.engine.fake.SceneHeight
 import io.github.zyvrae.aicam.engine.fake.SceneWidth
@@ -62,54 +56,95 @@ import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.delay
 
-/** The picture and the coach's marks on it, all in one canvas. Composition is idle while things move. */
+/**
+ * The picture and everything drawn on it. Composition is idle while things move.
+ * [onTurnOn] is given when the camera may not be used yet; the sample scene then offers to turn it on.
+ */
 @Composable
-fun LiveView(state: FinderState, image: ImageBitmap, modifier: Modifier = Modifier) {
+fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, modifier: Modifier = Modifier) {
     val density = LocalDensity.current.density
     val frames = remember(density) { FramePainter(density) }
     val field = remember { ScanField() }
+    val mark = remember { Path() }
+    val corners = remember { Path().apply { fillType = PathFillType.EvenOdd } }
     val filter = remember(state.look) { SampleLooks.preview(state.look)?.let(ColorFilter::colorMatrix) }
     var clock by remember { mutableFloatStateOf(0f) }
-    val scanning = state.coach.phase == CoachPhase.Scanning
+    val phase = state.coach.phase
+    val live = state.live
+    val status = state.camera?.status
+    val shown = !live || status == CameraStatus.Running
 
-    if (scanning) LaunchedEffect(Unit) {
+    if (phase == CoachPhase.Scanning) LaunchedEffect(Unit) {
         val start = withFrameNanos { it }
         while (true) withFrameNanos { clock = (it - start) / 1e9f }
     }
-    if (state.coach.aligning) {
-        PhoneMotion(state)
-        LaunchedEffect(state) { snapshotFlow { state.pan to state.viewSize }.collect { state.moved() } }
-    }
+    if (state.coach.active && !phase.message) PhoneMotion(state)
+    if (phase.tracking) LaunchedEffect(state) { while (true) { state.follow(); delay(33) } }
 
     Box(
-        modifier.clip(Squircle(34.dp))
+        modifier.then(if (live) Modifier else Modifier.clip(Squircle(Corner)))
             .onSizeChanged { state.density = density; state.viewSize = it.toSize() }
-            .pointerInput(state) { detectDragGestures { change, by -> change.consume(); state.lookThrough(by.x, by.y) } }
-            .semantics { contentDescription = "Sample scene, ${state.scene.title}" },
+            .pointerInput(state) {
+                detectTransformGestures { _, pan, zoom, _ -> if (zoom != 1f) state.pinch(zoom) else state.drag(pan) }
+            }
+            .pointerInput(state) { detectTapGestures(onLongPress = { state.focusAt(it, true) }) { if (state.focus?.locked == true) state.unfocus() else state.focusAt(it, false) } }
+            .semantics { contentDescription = if (live) "Camera view" else "Sample scene, ${state.scene.title}" },
     ) {
+        if (live) state.camera?.Viewfinder(Modifier.fillMaxSize())
+        if (state.levelOn && shown && !state.coach.active) Level()
         Canvas(Modifier.fillMaxSize()) {
-            scene(image, state, filter)
-            if (state.scan.value > 0f) field.draw(this, state, clock)
-            drawFrames(state, frames, clock)
+            if (!live) scene(image, state, filter)
+            if (shown) {
+                if (state.grid) thirds()
+                if (state.scan.value > 0f) field.draw(this, state, clock)
+                drawFrames(state, frames, clock)
+                if (state.coach.phase == CoachPhase.Lost) edgeArrow(state.gap(size), mark)
+                state.focus?.let { focusPoint(it, mark, state.capabilities.manual.exposureSteps) }
+            }
             val shut = state.blink.value * size.height / 2
             if (shut > 0f) {
                 drawRect(Color.Black, size = Size(size.width, shut))
                 drawRect(Color.Black, Offset(0f, size.height - shut), Size(size.width, shut))
             }
+            if (live) {
+                // The camera draws in its own layer, which a clip may not reach. Cover its corners instead.
+                corners.rewind()
+                corners.fillType = PathFillType.EvenOdd
+                corners.addRect(Rect(Offset.Zero, size).inflate(1f))
+                corners.addSquircle(Rect(Offset.Zero, size), Corner.toPx())
+                drawPath(corners, Ink.Black)
+            }
         }
-        Words(
-            // Small views and large text keep only the word that matters; the last-photo button also says "not saved".
-            if (state.viewSize.minDimension / density / LocalDensity.current.fontScale < 270) "Sample" else "Sample, not saved", Type.Button,
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)
-                .background(Color(0xA6000000), CircleShape).padding(horizontal = 12.dp, vertical = 5.dp),
-            maxLines = 1,
-        )
+        val small = state.viewSize.minDimension / density / LocalDensity.current.fontScale < 270
+        if (!shown && status != null) {
+            Box(Modifier.fillMaxSize().background(Ink.Black))
+            CameraMessage(status, small, { state.camera.retry() }, Modifier.align(Alignment.Center))
+        }
+        if (live && shown && state.histogram) Histogram(state, Modifier.align(Alignment.TopStart).padding(16.dp))
+        state.focus?.let { if (it.locked) Note("Locked", Modifier.align(Alignment.TopCenter).padding(top = 18.dp)) }
+        val note = when {
+            !live -> if (small) "Sample" else "Sample, not saved"
+            !shown -> null
+            state.recording || state.justShot -> if (small) "Not saved" else "Not saved in this build"
+            state.mode == Mode.Portrait -> "Blur comes later"
+            state.mode == Mode.Night -> if (state.capabilities.nightBoost) "Brightened for the dark" else "Night photos come later"
+            else -> null
+        }
+        Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp, start = 12.dp, end = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+            val links = LocalUriHandler.current
+            state.qr?.let { QrChip(it, { links.openUri(it) }, { state.qr = null }) }
+            if (!live && onTurnOn != null && !state.coach.active && !state.recording) LightPill("Turn on the camera", onTurnOn)
+            if (note != null) Note(note)
+        }
         if (state.countdown > 0) DotNumber(
             state.countdown.toString(), "${state.countdown} seconds", Modifier.align(Alignment.Center), pitch = 22.dp, edge = true,
         )
     }
 }
+
+private val Corner = 34.dp
 
 private fun DrawScope.scene(image: ImageBitmap, state: FinderState, filter: ColorFilter?) {
     val s = state.scale(size)
@@ -122,21 +157,23 @@ private fun DrawScope.scene(image: ImageBitmap, state: FinderState, filter: Colo
 }
 
 private fun DrawScope.drawFrames(state: FinderState, painter: FramePainter, clock: Float) = with(painter) {
-    if (state.recording) return@with
+    // Frames promise a coach. Modes without one stay clear.
+    if (state.recording || !state.mode.coached) return@with
     val s = state.scale(size)
     val crop = state.crop(size)
     val framed = state.framed.value
     val rest = Size(size.width - 72.dp.toPx(), size.height - (if (size.height > size.width) 104 else 72).dp.toPx())
     val fixed = Size(rest.width + (crop.width * s - rest.width) * framed, rest.height + (crop.height * s - rest.height) * framed)
     val breath = if (state.coach.phase == CoachPhase.Scanning) .72f + .28f * sin(clock * 2 * PI.toFloat()) else 1f
-    val alpha = when { !state.coach.active && framed < .01f -> .6f; else -> breath }
-    fixed(center, fixed, alpha, state.closed.value, faint = !state.coach.active)
+    val alpha = when { (!state.coach.active || state.coach.phase.message) && framed < .01f -> .75f; else -> breath }
+    fixed(center, fixed, alpha, state.closed.value, faint = !state.coach.phase.tracking)
 
     if (state.ghost.value > 0f) {
         val gap = state.gap(size)
         val away = gap.getDistance() / density
-        // From 48 dp the ghost leans in; at 16 dp the pull is strongest.
-        val near = ((AlmostAt - away) / (AlmostAt - 16f)).coerceIn(0f, 1f)
+        val tuning = state.tuning
+        // The ghost leans in as it gets close; at the merge distance the pull is strongest.
+        val near = ((tuning.almostAt - away) / (tuning.almostAt - tuning.mergeAt)).coerceIn(0f, 1f)
         ghost(center + gap * (1 - .35f * near), Size(crop.width * s, crop.height * s), state.ghost.value, near)
     }
 }
@@ -175,50 +212,14 @@ private class ScanField {
     }
 }
 
-/**
- * Turning the phone moves the sample scene the way a real view would move, so lining up the frames is physical.
- * Runs only while there is something to line up. Dragging the picture does the same.
- */
-@Composable
-private fun PhoneMotion(state: FinderState) {
-    val context = LocalContext.current
-    val view = LocalView.current
-    DisposableEffect(state) {
-        val sensors = context.getSystemService(SensorManager::class.java)
-        val gyro = sensors?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-        val listener = object : SensorEventListener {
-            private var last = 0L
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-            override fun onSensorChanged(e: SensorEvent) {
-                val dt = if (last == 0L) 0f else ((e.timestamp - last) / 1e9f).coerceAtMost(.05f)
-                last = e.timestamp
-                val (pitch, yaw) = when (view.display?.rotation) {
-                    Surface.ROTATION_90 -> -e.values[1] to e.values[0]
-                    Surface.ROTATION_180 -> -e.values[0] to -e.values[1]
-                    Surface.ROTATION_270 -> e.values[1] to -e.values[0]
-                    else -> e.values[0] to e.values[1]
-                }
-                val focal = state.viewSize.maxDimension * 1.05f
-                state.lookThrough(yaw * dt * focal, pitch * dt * focal)
-            }
-        }
-        if (gyro != null) sensors.registerListener(listener, gyro, SensorManager.SENSOR_DELAY_GAME)
-        onDispose { sensors?.unregisterListener(listener) }
-    }
-}
-
-/** Draws what a shot framed into [into]. */
-fun DrawScope.drawShot(image: ImageBitmap, shot: Shot, into: Rect, filter: ColorFilter?) {
-    val k = image.width / SceneWidth
-    // Centre-crop the shot to the shape it is drawn in.
-    val fit = minOf(shot.size.width / into.width, shot.size.height / into.height)
-    val w = into.width * fit
-    val h = into.height * fit
+/** Draws a photo into [into], cut from its middle to fit. */
+fun DrawScope.drawShot(shot: Shot, into: Rect, filter: ColorFilter?) {
+    val p = shot.picture
+    val fit = minOf(p.width / into.width, p.height / into.height)
+    val w = (into.width * fit).roundToInt().coerceIn(1, p.width)
+    val h = (into.height * fit).roundToInt().coerceIn(1, p.height)
     drawImage(
-        image, IntOffset(((shot.centre.x - w / 2) * k).roundToInt().coerceAtLeast(0), ((shot.centre.y - h / 2) * k).roundToInt().coerceAtLeast(0)),
-        IntSize((w * k).roundToInt(), (h * k).roundToInt()),
+        p, IntOffset((p.width - w) / 2, (p.height - h) / 2), IntSize(w, h),
         IntOffset(into.left.roundToInt(), into.top.roundToInt()), IntSize(into.width.roundToInt(), into.height.roundToInt()), colorFilter = filter,
     )
 }
-
-fun flightRect(from: Rect, to: Rect, t: Float) = lerp(from, to, t)

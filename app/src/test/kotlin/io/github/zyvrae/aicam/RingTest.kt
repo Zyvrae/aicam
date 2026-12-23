@@ -28,6 +28,19 @@ class RingTest {
         assertEquals(ring.spec.detents.last, ring.rest(400f))
     }
 
+    @Test fun `real exposure steps land on whole stops`() {
+        val thirds = RingSpec.exposure(9, 1 / 3f)
+        assertEquals(setOf(-9, -6, -3, 0, 3, 6, 9), thirds.stops.keys)
+        assertEquals("+0.7", thirds.format(2f))
+    }
+
+    @Test fun `pinching lands on the wanted zoom`() = kotlinx.coroutines.runBlocking {
+        val ring = RingState(RingSpec.zoom(listOf(.6f, 1f, 2f), 10f))
+        listOf(.6f, 1f, 1.7f, 4f, 10f).forEach { ring.follow(it); assertEquals(it, ring.value, .02f) }
+        ring.follow(99f)
+        assertEquals(10f, ring.value, .02f)
+    }
+
     @Test fun `exposure shows a sign, and none at zero`() {
         val ev = RingSpec.exposure()
         assertEquals(listOf("-2.0", "0.0", "+0.3"), listOf(-20f, 0f, 3f).map(ev.format))
