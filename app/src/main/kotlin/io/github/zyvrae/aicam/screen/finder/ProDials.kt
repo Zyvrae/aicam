@@ -2,13 +2,14 @@ package io.github.zyvrae.aicam.screen.finder
 
 import io.github.zyvrae.aicam.control.RingSpec
 import io.github.zyvrae.aicam.control.RingState
+import io.github.zyvrae.aicam.design.Icon
 import io.github.zyvrae.aicam.engine.Manual
 import io.github.zyvrae.aicam.engine.ManualControls
 import io.github.zyvrae.aicam.engine.WhiteBalance
 import java.util.Locale
 import kotlin.math.roundToInt
 
-enum class Dial(val title: String) { Iso("ISO"), Speed("Speed"), Focus("Focus"), White("White"), Exposure("EV") }
+enum class Dial(val title: String) { Iso("ISO"), Speed("Speed"), Focus("Focus"), White("White balance"), Exposure("EV") }
 
 private val Isos = listOf(50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400)
 /** As fractions of a second. Slower than 1/4 would freeze the live picture. */
@@ -26,7 +27,7 @@ class ProDials(private val can: ManualControls) {
         if (isos.size > 1) put(Dial.Iso, RingState(RingSpec.choices("ISO", "", isos.map { "$it" }, 6)))
         if (speeds.size > 1) put(Dial.Speed, RingState(RingSpec.choices("Speed", "s", speeds.map { "1/$it" }, 6)))
         if (focuses.isNotEmpty()) put(Dial.Focus, RingState(RingSpec.choices("Focus", "m", focuses.map(::metres), 5)))
-        if (whites.isNotEmpty()) put(Dial.White, RingState(RingSpec.choices("White", "", whites.map { it.title }, 1)))
+        if (whites.isNotEmpty()) put(Dial.White, RingState(RingSpec.choices("White balance", "", whites.map { it.title }, 1, listOf(Icon.Auto, Icon.Lamp, Icon.Tube, Icon.Sun, Icon.Cloud, Icon.Shade))))
         if (can.exposureSteps > 0) put(Dial.Exposure, RingState(RingSpec.exposure(can.exposureSteps, can.exposureStep)))
     }
 

@@ -10,6 +10,8 @@ import android.graphics.Color
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import io.github.zyvrae.aicam.engine.NotSaved
+import io.github.zyvrae.aicam.engine.Saved
 import io.github.zyvrae.aicam.engine.Film
 import io.github.zyvrae.aicam.engine.live.Gallery
 import io.github.zyvrae.aicam.engine.live.develop
@@ -41,7 +43,7 @@ class PretendMedia : ContentProvider() {
         MatrixCursor(arrayOf("_id")).apply { rows.filter { it.value.getAsString("relative_path") + "/" == a!![0] }.keys.lastOrNull()?.let { addRow(arrayOf(it)) } }
     override fun getType(uri: Uri) = "image/jpeg"
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-        if (full) throw FileNotFoundException("no room")
+        if (full) throw FileNotFoundException("open failed: ENOSPC (No space left on device)")
         val id = ContentUris.parseId(uri)
         if (id !in rows) throw FileNotFoundException()
         return ParcelFileDescriptor.open(file(id), ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE)
@@ -94,7 +96,7 @@ class GalleryTest {
     }
 
     @Test fun `a saved photo is finished, in our folder, and does not say where it was taken`() = runBlocking {
-        val saved = gallery.save(film(90, place = true), 3f / 4)!!
+        val saved = gallery.save(film(90, place = true), 3f / 4) as Saved
         val row = media.rows.values.single()
         assertEquals("Pictures/AI Cam", row.getAsString("relative_path"))
         assertEquals(0, row.getAsInteger("is_pending"))
@@ -112,7 +114,7 @@ class GalleryTest {
 
     @Test fun `no room leaves nothing behind`() = runBlocking {
         media.full = true
-        assertNull(gallery.save(film(0), 4f / 3))
+        assertEquals(NotSaved.NoRoom, gallery.save(film(0), 4f / 3))
         assertTrue(media.rows.isEmpty())
     }
 }

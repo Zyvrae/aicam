@@ -74,17 +74,20 @@ Sentence case everywhere.
 ## Frames
 - **Fixed frame:** white corners, 2.2 stroke, radius 18, on a dark outline 5.6 wide at 85%, so it holds on snow. Idle: 1.6 on 4.4, at 75%.
 - **Subject out of view:** an orchid arrow at the edge, built like the ghost, pointing the way back.
-- **Focus point:** four white corners and a sun handle on a line, all with a dark edge.
+- **Focus point:** four white corners and a sun handle on a line, all with a dark edge. A round lock button 8 below them, above them near the foot of the view. White when locked.
 - **Ghost frame:** three layers, so it reads on warm clouds, snow and night. An orchid line; a thin dark outline around it; a fine light line on its inner edge. The orchid layer is dotted while far away and closes to solid as the frames approach. Widths: outline 6.6 at 82%, orchid 4.4, light edge 1.1 set 2.9 inwards.
 - Test it on bright, dark, busy and pink/orange scenes. The outline carries it on snow, the light edge at night, both on orange.
 - **Sample label:** a small dark pill inside the view. It goes away with the live camera.
 - Both take the size of the final crop when guiding starts, so they can truly coincide.
 - As they approach, the dots close up and the corners lean towards each other. Pull starts within 48 and is strongest within 16.
 - Merge: dots lock into one closed white line, one firm haptic, then the view zooms to exactly the crop in about 420 ms. The closed line then sits 8 inside the edge of the view.
+- **Faces** the phone follows: four small white dots with a dark edge around each. Not while a frame is shown.
+- Nothing of the scene is drawn outside the live view.
 - **Another idea:** a dark pill at the foot of the view, only while there is more than one.
 
 ## Ring
 Horizontal dotted scale. Inertia, snap at real stops, light haptic per detent, firm at natural stops (1x, 0 EV, Auto). Double tap resets to auto. Lens stops are printed on the scale and tappable. While the coach guides, the scale shows how far the two frames are apart. In Ready the zoom ring returns under the tip.
+Stops are never closer than their word plus 10, or 48. Choices such as white balance have a small icon above each name, and more dots in between.
 
 ## Viewfinder layout
 Tall phone (412x915): status, top line 48, live view 396 wide at the photo's ratio, gap 8, control card 212, mode strip.
@@ -106,6 +109,8 @@ The live view has rounded corners; the saved photo does not. The corners hidden 
 ## Motion, haptics, sound
 - Springs, short and firm. No decorative bounce. Response within one frame.
 - Shutter: frame closes and opens in 120 ms, then the photo shrinks into the thumbnail.
+- Auto shutter: the dots around the shutter fill with orchid in one second. Any movement empties them at once.
+- "Saved" for 1.6 s after each photo. The first time: "Saved in your gallery, in the AI Cam album". A failure stays until answered.
 - Four haptics: detent, frames merged, shutter, level reached.
 - Mechanical shutter sound, can be turned off.
 - "Remove animations" on: cross-fades of 0 ms, dots do not travel, merge is a cut plus the haptic.

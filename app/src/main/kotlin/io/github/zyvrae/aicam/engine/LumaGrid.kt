@@ -27,6 +27,44 @@ class LumaGrid(val width: Int, val height: Int) {
         }
     }
 
+    /** The same from any upright picture. */
+    fun fill(p: io.github.zyvrae.aicam.engine.face.FacePicture) {
+        for (j in 0 until height) for (i in 0 until width) cells[j * width + i] = p.light(((i + .5f) * p.width / width).toInt(), ((j + .5f) * p.height / height).toInt()).toByte()
+    }
+
+    /** Average brightness and the share that is pure white, leaving out [without], in shares of the picture. */
+    fun around(without: List<androidx.compose.ui.geometry.Rect>): Pair<Float, Float> {
+        var sum = 0; var n = 0; var white = 0
+        for (j in 0 until height) for (i in 0 until width) {
+            val v = this[i, j]
+            if (v > 249) white++
+            val at = androidx.compose.ui.geometry.Offset((i + .5f) / width, (j + .5f) / height)
+            if (without.none { at in it }) { sum += v; n++ }
+        }
+        return (if (n == 0) 0f else sum.toFloat() / n) to white.toFloat() / cells.size
+    }
+
+    /** Which half has more going on: -1 left, 1 right. */
+    fun busier(): Float {
+        var left = 0; var right = 0
+        for (j in 0 until height) for (i in 1 until width) { val d = abs(this[i, j] - this[i - 1, j]); if (i < width / 2) left += d else right += d }
+        return (right - left).toFloat() / (right + left).coerceAtLeast(1)
+    }
+
+    /** Whether a long level edge, such as a horizon, runs through the picture near [row] (0 at the top). Returns where, or null. */
+    fun edgeNear(row: Float): Float? {
+        val middle = (row * height).toInt()
+        val best = (middle - 3..middle + 3).filter { it in 1 until height - 1 }.maxByOrNull(::edge) ?: return null
+        return if (edge(best) > .6f) (best + .5f) / height else null
+    }
+
+    /** Share of the columns that change clearly from above [row] to below it. Only one direction counts: a horizon is bright above or below, not both. */
+    private fun edge(row: Int): Float {
+        var up = 0; var down = 0
+        for (i in 0 until width) { val d = this[i, row - 1] - this[i, row + 1]; if (d > 22) down++ else if (d < -22) up++ }
+        return maxOf(up, down).toFloat() / width
+    }
+
     /** Share of the picture in each of [bins] brightness steps, scaled so the tallest is 1. */
     fun histogram(bins: Int): FloatArray {
         val out = FloatArray(bins)

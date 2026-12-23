@@ -16,12 +16,13 @@ internal class Trail {
     fun before(at: Long) = at <= from
 
     /** Counts from the moment [at], and says where the phone pointed then. [now] is where it points if nothing was noted. */
-    fun start(at: Long, now: Offset): Offset {
+    fun start(at: Long, now: Offset): Offset = place(at, now).also { from = at; count = 0 }
+
+    /** Where the phone pointed at the moment [at]. */
+    fun place(at: Long, now: Offset): Offset {
         val kept = (maxOf(0, count - Size) until count).map { times[it % Size] to places[it % Size] }
         val before = kept.lastOrNull { it.first <= at }
         val after = kept.firstOrNull { it.first > at }
-        from = at
-        count = 0
         return when {
             before == null -> after?.second ?: now
             after == null -> before.second

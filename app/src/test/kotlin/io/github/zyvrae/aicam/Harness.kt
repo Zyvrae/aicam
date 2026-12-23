@@ -24,6 +24,10 @@ import io.github.zyvrae.aicam.engine.CameraStatus
 import io.github.zyvrae.aicam.engine.CoachEngine
 import io.github.zyvrae.aicam.engine.DeviceCapabilities
 import io.github.zyvrae.aicam.engine.LumaGrid
+import io.github.zyvrae.aicam.engine.FaceEngine
+import io.github.zyvrae.aicam.engine.FaceFrame
+import io.github.zyvrae.aicam.engine.NotSaved
+import io.github.zyvrae.aicam.engine.SaveResult
 import io.github.zyvrae.aicam.engine.Film
 import io.github.zyvrae.aicam.engine.Glimpse
 import io.github.zyvrae.aicam.engine.Held
@@ -46,6 +50,10 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
     override val stats = CameraStats(30f, 900, 2, "1440 x 1080")
     override val focal = 1.05f
     override var watcher: ((LumaGrid) -> Unit)? = null
+    override var faceWatcher: ((FaceFrame) -> Unit)? = null
+    override var compareFaces = false
+    var followed: List<androidx.compose.ui.geometry.Rect> = emptyList()
+    override fun follow(places: List<androidx.compose.ui.geometry.Rect>) { followed = places }
 
     private val picture: Bitmap = BitmapFactory.decodeResource(RuntimeEnvironment.getApplication().resources, scene.image)
         .let { Bitmap.createBitmap(it, it.width / 5, it.height / 5, it.width * 3 / 5, it.height * 3 / 5) }
@@ -92,9 +100,9 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
 class StillStore : PhotoStore {
     val photos = linkedMapOf<Saved, Bitmap>()
     var full = false
-    override suspend fun save(film: Film, aspect: Float): Saved? =
-        if (full) null else Saved(Uri.parse("content://test/${photos.size}")).also { photos[it] = develop(film, aspect)!! }
-    override suspend fun latest() = photos.keys.lastOrNull()
+    override suspend fun save(film: Film, aspect: Float): SaveResult =
+        if (full) NotSaved.NoRoom else Saved(Uri.parse("content://test/${photos.size}")).also { photos[it] = develop(film, aspect)!! }
+    override suspend fun all() = photos.keys.reversed()
     override suspend fun open(photo: Saved, side: Int) = photos[photo]
     override suspend fun delete(photo: Saved) = photos.remove(photo) != null
 }
@@ -102,9 +110,9 @@ class StillStore : PhotoStore {
 @Composable
 fun Finder(
     scene: SampleScene = SampleScene.Dusk, engine: CoachEngine? = null, camera: CameraEngine? = null,
-    now: () -> Long = { 0 }, onTurnOn: (() -> Unit)? = null, store: PhotoStore? = StillStore(), memory: Memory = Memory.Short(), onState: (FinderState) -> Unit,
+    now: () -> Long = { 0 }, onTurnOn: (() -> Unit)? = null, store: PhotoStore? = StillStore(), memory: Memory = Memory.Short(), faces: FaceEngine? = null, onState: (FinderState) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val state = remember { FinderState(scope, Haptics { }, scene, engine, camera, now, store, memory).also(onState) }
+    val state = remember { FinderState(scope, Haptics { }, scene, engine, camera, now, store, memory, faces).also(onState) }
     FinderScreen(state, onTurnOn, onDebug = {})
 }

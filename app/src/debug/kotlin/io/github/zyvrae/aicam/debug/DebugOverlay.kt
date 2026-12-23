@@ -51,7 +51,9 @@ object ScreenFrames {
         val camera = if (c == null || !finder.live) "Camera off" else
             "Camera %.0f fps, %d of %d dropped, %s".format(Locale.ROOT, c.fps, c.dropped - d0, c.frames - f0, c.size)
         val app = "App %d of %d late, worst %.0f ms".format(Locale.ROOT, late.get(), drawn.get(), worstMs)
-        return "$camera\n$app\n$heat"
+        val f = finder.lastFaces
+        val faces = if (f == null) "Faces off" else "Faces ${f.faces.size}, ${f.ms} ms at ${f.side}, the phone's own finder: ${f.theirs ?: "nothing"}"
+        return "$camera\n$app\n$faces\n$heat"
     }
 }
 
@@ -75,6 +77,8 @@ fun scanReport(finder: FinderState): String {
 @Composable
 fun DebugOverlay(finder: FinderState) {
     if (!finder.overlay) return
+    // Only for comparing. The app frames and focuses with its own finder.
+    DisposableEffect(finder) { finder.camera?.compareFaces = true; onDispose { finder.camera?.compareFaces = false } }
     val context = LocalContext.current
     val view = LocalView.current
     var text by androidx.compose.runtime.remember { mutableStateOf("Measuring") }

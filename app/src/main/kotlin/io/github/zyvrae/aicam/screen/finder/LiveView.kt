@@ -1,6 +1,9 @@
 package io.github.zyvrae.aicam.screen.finder
 
 import androidx.compose.foundation.Canvas
+import io.github.zyvrae.aicam.design.Icon
+import io.github.zyvrae.aicam.control.RoundButton
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -28,6 +31,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
@@ -68,6 +72,7 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
     val frames = remember(density) { FramePainter(density) }
     val field = remember { ScanField() }
     val mark = remember { Path() }
+    val marks = remember { DotBatch(64) }
     val corners = remember { Path().apply { fillType = PathFillType.EvenOdd } }
     val filter = remember(state.look) { SampleLooks.preview(state.look)?.let(ColorFilter::colorMatrix) }
     var clock by remember { mutableFloatStateOf(0f) }
@@ -80,7 +85,9 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
         val start = withFrameNanos { it }
         while (true) withFrameNanos { clock = (it - start) / 1e9f }
     }
-    if (state.coach.active && !phase.message) PhoneMotion(state)
+    if (state.watching) PhoneMotion(state)
+    if (live && state.anyone) PhoneLean(state)
+    if (state.autoArmed) LaunchedEffect(state) { try { while (true) { state.tickAuto(); delay(33) } } finally { state.tickAuto() } }
     if (phase.tracking) LaunchedEffect(state) { while (true) { state.follow(); delay(33) } }
 
     Box(
@@ -99,7 +106,8 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
             if (shown) {
                 if (state.grid) thirds()
                 if (state.scan.value > 0f) field.draw(this, state, clock)
-                drawFrames(state, frames, clock)
+                // Beside the picture lie the options. Nothing of the scene belongs there.
+                clipRect { drawFrames(state, frames, clock); if (state.anyone && !state.coach.active) faceMarks(state, marks) }
                 if (state.coach.phase == CoachPhase.Lost) edgeArrow(state.gap(size), mark)
                 state.focus?.let { focusPoint(it, mark, state.capabilities.manual.exposureSteps) }
             }
@@ -132,19 +140,27 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
         val note = when {
             !live -> if (small) "Sample" else "Sample, not saved"
             !shown -> null
-            state.lost -> if (small) "Photo not saved" else "Photo not saved. Is the phone full?"
+            state.said != null -> state.said
             state.recording -> if (small) "Not saved" else "Video is not saved yet"
             state.mode == Mode.Portrait -> "Blur comes later"
             state.mode == Mode.Night -> if (state.capabilities.nightBoost) "Brightened for the dark" else "Night photos come later"
             else -> null
-        }
+            // One hint at a time. With a frame on screen the words are in the card below.
+        } ?: if (live && shown && !state.coach.active) state.hint ?: "Hold still".takeIf { state.filling && !state.closer } else null
         Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp, start = 12.dp, end = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
             val links = LocalUriHandler.current
             state.qr?.let { QrChip(it, { links.openUri(it) }, { state.qr = null }) }
             if (!live && onTurnOn != null && !state.coach.active && !state.recording) LightPill("Turn on the camera", onTurnOn)
-            if (note != null) Note(note)
-            if (state.coach.ideas.size > 1 && state.coach.phase.tracking) IdeaPill(state)
+            val trouble = state.trouble
+            if (trouble != null) TroubleNote(trouble, small, state::tryAgain, state::letGo) else if (note != null) Note(note)
+            if (live && shown && trouble == null && state.closer) LightPill("Closer", state::goCloser)
+            if (state.coach.phase.tracking && (state.coach.ideas.size > 1 || state.coach.local)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (state.coach.ideas.size > 1) IdeaPill(state, Modifier.weight(1f, fill = false))
+                // Nobody asked for this frame, so it can be sent away.
+                if (state.coach.local) RoundButton(Icon.Close, "Hide the frame", state::hideFrame, fill = Color(0xCC000000))
+            }
         }
+        if (shown) state.focus?.let { LockButton(it, state) }
         if (state.countdown > 0) DotNumber(
             state.countdown.toString(), "${state.countdown} seconds", Modifier.align(Alignment.Center), pitch = 22.dp, edge = true,
         )
@@ -152,6 +168,17 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
 }
 
 private val Corner = 34.dp
+
+/** Four small dots around each face the phone follows, so it is clear that it saw them. */
+private fun DrawScope.faceMarks(state: FinderState, dots: DotBatch) {
+    val main = io.github.zyvrae.aicam.coach.PeopleFraming.main(state.faces)
+    for (f in main.take(12)) for (sx in -1..1 step 2) for (sy in -1..1 step 2)
+        dots.add((f.x + sx * f.width * .62f) * size.width, (f.y + sy * f.height * .62f) * size.height)
+    drawIntoCanvas {
+        dots.draw(it.nativeCanvas, 3.2f * density, Color.Black, .45f, clear = false)
+        dots.draw(it.nativeCanvas, 2f * density, Ink.White, .85f)
+    }
+}
 
 private fun DrawScope.scene(image: ImageBitmap, state: FinderState, filter: ColorFilter?) {
     val s = state.scale(size)

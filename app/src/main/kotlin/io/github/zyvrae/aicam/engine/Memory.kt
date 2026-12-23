@@ -9,19 +9,44 @@ interface Memory {
     /** The user knows that a scan sends a picture, and agreed. */
     var told: Boolean
     var autoZoom: Boolean
+    /** The photo is taken by itself once everything is right. */
+    var autoShutter: Boolean
+    /** Only AI services that do not train on pictures. */
+    var privateOnly: Boolean
+    /** The user has read where photos go. */
+    var album: Boolean
+    /** Scans left on [leftDay], as the Worker last said. Days count from 1970, as the limit starts anew at 00:00 UTC. */
+    var left: Int
+    var leftDay: Int
 
     /** Forgets everything when the app closes. */
-    class Short(override var told: Boolean = true, override var autoZoom: Boolean = true) : Memory
+    class Short(override var told: Boolean = true, override var autoZoom: Boolean = true) : Memory {
+        override var autoShutter = true
+        override var privateOnly = true
+        override var album = true
+        override var left = 0
+        override var leftDay = 0
+    }
 }
 
 class PhoneMemory(context: Context) : Memory {
     private val kept = context.getSharedPreferences("aicam", Context.MODE_PRIVATE)
     override var told by flag("coach_told", false)
     override var autoZoom by flag("auto_zoom", true)
+    override var autoShutter by flag("auto_shutter", true)
+    override var privateOnly by flag("private_only", true)
+    override var album by flag("album_told", false)
+    override var left by number("scans_left")
+    override var leftDay by number("scans_left_day")
 
     /** Random, made on this phone, and tied to nothing. Read off the main thread. */
     val install: String get() = synchronized(this) {
         kept.getString("install", null) ?: UUID.randomUUID().toString().also { id -> kept.edit { putString("install", id) } }
+    }
+
+    private fun number(name: String) = object : kotlin.properties.ReadWriteProperty<Any?, Int> {
+        override fun getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>) = kept.getInt(name, 0)
+        override fun setValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>, value: Int) = kept.edit { putInt(name, value) }
     }
 
     private fun flag(name: String, first: Boolean) = object : kotlin.properties.ReadWriteProperty<Any?, Boolean> {

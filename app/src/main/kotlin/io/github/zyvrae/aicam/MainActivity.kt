@@ -30,6 +30,7 @@ import io.github.zyvrae.aicam.debug.HasDebugTools
 import io.github.zyvrae.aicam.design.LocalHaptics
 import io.github.zyvrae.aicam.design.PhoneHaptics
 import io.github.zyvrae.aicam.engine.PhoneMemory
+import io.github.zyvrae.aicam.engine.face.PhotoFaces
 import io.github.zyvrae.aicam.engine.live.Gallery
 import io.github.zyvrae.aicam.engine.live.LiveCamera
 import io.github.zyvrae.aicam.engine.live.RemoteCoach
@@ -53,7 +54,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val haptics = remember { PhoneHaptics(this) }
             val scope = rememberCoroutineScope()
-            val finder = remember { FinderState(scope, haptics, coachEngine = coach, camera = camera, store = Gallery(applicationContext), memory = memory) }
+            val finder = remember { FinderState(scope, haptics, coachEngine = coach, camera = camera, store = Gallery(applicationContext), memory = memory, faceEngine = PhotoFaces(applicationContext)) }
             var tools by remember { mutableStateOf(false) }
             var allowed by remember { mutableStateOf(allowed()) }
             var asked by rememberSaveable { mutableStateOf(false) }

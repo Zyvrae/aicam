@@ -53,6 +53,7 @@ internal fun PhoneMotion(state: FinderState) {
             val dt = if (last[0] == 0L) 0f else ((e.timestamp - last[0]) / 1e9f).coerceIn(0f, .05f)
             last[0] = e.timestamp
             val (pitch, yaw) = view.upright(e.values)
+            state.shaken(kotlin.math.sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]))
             state.turned(yaw * dt, pitch * dt, e.timestamp)
         }
     } else if (state.live) {
@@ -62,6 +63,9 @@ internal fun PhoneMotion(state: FinderState) {
             val watcher = { g: io.github.zyvrae.aicam.engine.LumaGrid ->
                 val (x, y) = motion.follow(g)
                 val at = g.at
+                // About how far the phone turned since the frame before, some 30 a second.
+                val by = kotlin.math.hypot(x, y) * 30
+                scope.launch { state.shaken(by) }
                 if (x != 0f || y != 0f) scope.launch { state.drifted(x, y, at) }
                 Unit
             }
@@ -70,6 +74,17 @@ internal fun PhoneMotion(state: FinderState) {
             onDispose { if (camera?.watcher === watcher) camera.watcher = null }
         }
     }
+}
+
+/** How the phone is held, while there are people in view. Only for hints: nothing is drawn from it. */
+@Composable
+internal fun PhoneLean(state: FinderState) {
+    Listen(Sensor.TYPE_GRAVITY, SensorManager.SENSOR_DELAY_UI) { view, e ->
+        val (x, y) = view.upright(e.values)
+        if (x * x + y * y < 9f) state.leaned(null, null)
+        else state.leaned(Math.toDegrees(kotlin.math.atan2(x, y).toDouble()).toFloat(), -kotlin.math.atan2(e.values[2], kotlin.math.hypot(x, y)))
+    }
+    DisposableEffect(state) { onDispose { state.leaned(null, null) } }
 }
 
 /** Reports how far the phone leans, in degrees, or null when it lies flat and there is no horizon to speak of. */

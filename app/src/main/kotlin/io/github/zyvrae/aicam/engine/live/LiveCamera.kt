@@ -3,6 +3,7 @@ package io.github.zyvrae.aicam.engine.live
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraExtensionCharacteristics
@@ -11,6 +12,7 @@ import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.MeteringRectangle
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -59,7 +61,11 @@ import io.github.zyvrae.aicam.engine.CameraEngine
 import io.github.zyvrae.aicam.engine.CameraStats
 import io.github.zyvrae.aicam.engine.CameraStatus
 import io.github.zyvrae.aicam.engine.DeviceCapabilities
+import io.github.zyvrae.aicam.engine.FaceFrame
 import io.github.zyvrae.aicam.engine.Film
+import io.github.zyvrae.aicam.engine.face.CameraPicture
+import io.github.zyvrae.aicam.engine.face.FaceFinder
+import io.github.zyvrae.aicam.engine.face.faceFinder
 import io.github.zyvrae.aicam.engine.Glimpse
 import io.github.zyvrae.aicam.engine.Held
 import io.github.zyvrae.aicam.engine.LongLens
@@ -73,6 +79,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.math.abs
@@ -102,6 +109,9 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     override var photo by mutableStateOf<Size?>(null); private set
     override var held by mutableStateOf(Held()); private set
     @Volatile override var watcher: ((LumaGrid) -> Unit)? = null
+    @Volatile override var faceWatcher: ((FaceFrame) -> Unit)? = null
+    override var compareFaces = false
+        set(on) { if (field != on) { field = on; theirs = null; apply() } }
 
     private var request by mutableStateOf<SurfaceRequest?>(null)
     private val transformer = MutableCoordinateTransformer()
@@ -118,6 +128,22 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     private var lightHeld = false
     private var canHoldLight = false
     private var focusTurn = 0
+    // Faces are looked for on a thread of their own, so nothing else waits for them.
+    private val faceThread = Executors.newSingleThreadExecutor { Thread(it, "faces").apply { priority = Thread.NORM_PRIORITY - 1; isDaemon = true } }
+    private val finder by lazy { faceFinder(context) }
+    private val facePicture = CameraPicture()
+    private val looking = AtomicBoolean()
+    private var lookedAt = 0L
+    private var usualMs = 0f
+    @Volatile private var theirs: Int? = null
+    /** Where the focus stays, on the sensor. */
+    private var places: List<MeteringRectangle> = emptyList()
+    private var sensor: Sensor? = null
+    /** Upright is this far clockwise from how the sensor sees it. */
+    @Volatile private var lastTurn = 90
+
+    /** What [follow] needs to know about the camera in use. */
+    private class Sensor(val area: Rect, val focusPlaces: Int, val zoomed: Boolean)
     /** Frames may be stamped with a clock that stops while the phone sleeps. Then this is how far it lags. */
     @Volatile private var ownClock = false
     private var watched: CameraInfo? = null
@@ -144,6 +170,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         watched?.cameraState?.removeObserver(stateObserver)
         provider?.unbind(*listOfNotNull(preview, analysis, capture).toTypedArray())
         worker.shutdown()
+        faceThread.shutdown()
     }
 
     private fun bind() {
@@ -164,6 +191,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         Camera2Interop.Extender(builder).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
                 result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
+                if (compareFaces) theirs = result.get(CaptureResult.STATISTICS_FACES)?.size
                 result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastShutter = it }
                 counter.frame(result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return, result.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0)
             }
@@ -185,7 +213,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         try {
             val cam = p.bindToLifecycle(owner, if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA, pre, eye, still)
             camera = cam; preview = pre; analysis = eye; capture = still
-            lightHeld = false; held = Held(); manual = Manual()
+            lightHeld = false; held = Held(); manual = Manual(); places = emptyList()
             photo = still.resolutionInfo?.resolution?.let { Size(maxOf(it.width, it.height), minOf(it.width, it.height)) }
             capabilities = read(cam.cameraInfo, back, selfie)
             watched = cam.cameraInfo
@@ -204,6 +232,8 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
                 Glimpse(if (turn == 0) raw else Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(turn.toFloat()) }, true), taken(it))
             }.getOrNull())
         }
+        lastTurn = turn
+        if (faceWatcher != null) lookForFaces(it, turn, mirrored)
         val watch = watcher ?: return@use
         val upright = (it.width > it.height) == (turn % 180 != 0)
         val grid = if (upright) portrait ?: LumaGrid(96, 128).also { g -> portrait = g } else landscape ?: LumaGrid(128, 96).also { g -> landscape = g }
@@ -211,6 +241,35 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         grid.fill(plane.buffer, plane.rowStride, it.width, it.height, turn, mirrored)
         grid.at = taken(it)
         watch(grid)
+    }
+
+    /** Takes a copy of the frame if the finder has time for another one. At most twelve a second: more would only warm the phone. */
+    private fun lookForFaces(image: ImageProxy, turn: Int, mirrored: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lookedAt < 80 || !looking.compareAndSet(false, true)) return
+        lookedAt = now
+        try {
+            facePicture.take(image.planes, image.width, image.height, turn, mirrored)
+            val at = taken(image)
+            faceThread.execute {
+                try {
+                    val start = SystemClock.elapsedRealtimeNanos()
+                    val found = finder.find(facePicture)
+                    // Nobody? Then every second look goes into the shadows. What works is kept.
+                    if (found.isEmpty()) finder.lift = !finder.lift
+                    val ms = (SystemClock.elapsedRealtimeNanos() - start) / 1e6f
+                    val side = finder.side
+                    usualMs = if (usualMs == 0f) ms else usualMs * .8f + ms * .2f
+                    // A slow phone looks a little less closely rather than less often.
+                    if (side == FaceFinder.Fine && usualMs > 130) { finder.side = FaceFinder.Quick; usualMs = 0f }
+                    val upright = facePicture.width < facePicture.height
+                    val grid = if (upright) LumaGrid(48, 64) else LumaGrid(64, 48)
+                    grid.fill(facePicture)
+                    grid.at = at
+                    faceWatcher?.invoke(FaceFrame(found, at, facePicture.width.toFloat() / facePicture.height, grid, ms.toInt(), side, theirs))
+                } catch (e: Exception) { /* One frame without faces. The next one is a moment away. */ } finally { looking.set(false) }
+            }
+        } catch (e: Exception) { looking.set(false) }
     }
 
     /** When the frame was taken, on the clock the motion sensors use. */
@@ -250,11 +309,40 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         return withTimeoutOrNull(1_500) { ask.await() }
     }
 
+    override fun follow(places: List<androidx.compose.ui.geometry.Rect>) {
+        val s = sensor ?: return
+        if (s.focusPlaces == 0) return
+        val next = places.take(s.focusPlaces).map(::onSensor)
+        val before = this.places
+        // Every change is a new request to the camera. Small ones are not worth it.
+        if (next.size == before.size && next.zip(before).all { (a, b) -> maxOf(abs(a.x + a.width / 2 - b.x - b.width / 2), abs(a.y + a.height / 2 - b.y - b.height / 2)) < b.width / 3 }) return
+        this.places = next
+        apply()
+    }
+
+    /** From a share of the upright picture to the sensor's own pixels. */
+    private fun onSensor(r: androidx.compose.ui.geometry.Rect): MeteringRectangle {
+        val s = sensor!!
+        val a = placeOnSensor(r, lastTurn, front)
+        // Newer phones count within what the zoom shows. Older ones count on the whole sensor.
+        val z = if (s.zoomed) 1f else camera?.cameraInfo?.zoomState?.value?.zoomRatio?.coerceAtLeast(1f) ?: 1f
+        // The picture is the largest 4:3 part of the sensor.
+        val w = minOf(s.area.width().toFloat(), s.area.height() * 4f / 3) / z
+        val h = minOf(s.area.height().toFloat(), s.area.width() * 3f / 4) / z
+        fun x(v: Float) = (s.area.exactCenterX() + (v - .5f) * w).toInt().coerceIn(s.area.left, s.area.right - 1)
+        fun y(v: Float) = (s.area.exactCenterY() + (v - .5f) * h).toInt().coerceIn(s.area.top, s.area.bottom - 1)
+        val left = x(a.left); val top = y(a.top)
+        return MeteringRectangle(left, top, (x(a.right) - left).coerceAtLeast(1), (y(a.bottom) - top).coerceAtLeast(1), MeteringRectangle.METERING_WEIGHT_MAX - 1)
+    }
+
     private fun read(info: CameraInfo, back: Boolean, selfie: Boolean): DeviceCapabilities {
         val c2 = Camera2CameraInfo.from(info)
         fun <T> get(key: CameraCharacteristics.Key<T>): T? = c2.getCameraCharacteristic(key)
         val can = get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.toSet().orEmpty()
-        val sensor = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in can
+        val byHand = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in can
+        sensor = get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)?.let {
+            Sensor(it, get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0, Build.VERSION.SDK_INT >= 30 && get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) != null)
+        }
         val zoom = info.zoomState.value
         val min = zoom?.minZoomRatio ?: 1f
         val max = (zoom?.maxZoomRatio ?: 1f).coerceAtMost(10f)
@@ -291,15 +379,17 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
             manual = ManualControls(
                 exposureSteps = if (ev.isExposureCompensationSupported) minOf(-ev.exposureCompensationRange.lower, ev.exposureCompensationRange.upper) else 0,
                 exposureStep = ev.exposureCompensationStep.toFloat(),
-                iso = if (sensor) get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { it.lower..it.upper } else null,
-                shutterNs = if (sensor) get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { it.lower..it.upper } else null,
-                nearestFocus = near.takeIf { sensor && it > 0f },
+                iso = if (byHand) get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { it.lower..it.upper } else null,
+                shutterNs = if (byHand) get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { it.lower..it.upper } else null,
+                nearestFocus = near.takeIf { byHand && it > 0f },
                 whiteBalance = CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT in awb && CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT in awb,
             ),
             frameRates = listOf(30) + if (rates.any { it.lower == 60 && it.upper == 60 }) listOf(60) else emptyList(),
             steadyVideo = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON in
                 get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)?.toSet().orEmpty(),
             gyroscope = gyro, longLens = long,
+            steadyPhoto = CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in
+                get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)?.toSet().orEmpty(),
         )
     }
 
@@ -343,6 +433,8 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         val turn = ++focusTurn
         // Let go of the old brightness first, or it could not settle on the new place.
         holdLight(false)
+        // The user's own choice wins over the faces.
+        if (places.isNotEmpty()) { places = emptyList(); apply() }
         val action = FocusMeteringAction.Builder(point).apply { if (lock) disableAutoCancel() }.build()
         val focuses = cam.cameraInfo.isFocusMeteringSupported(FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF).build())
         val done = cam.cameraControl.startFocusAndMetering(action)
@@ -391,9 +483,13 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
             o.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, values.iso ?: lastIso)
             o.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, values.shutterNs ?: lastShutter)
         }
-        values.focus?.let {
+        if (values.focus != null) {
             o.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
-            o.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, it)
+            o.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, values.focus)
+        } else if (places.isNotEmpty()) o.setCaptureRequestOption(CaptureRequest.CONTROL_AF_REGIONS, places.toTypedArray())
+        if (compareFaces) o.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE)
+        values.steadyPhoto?.let {
+            o.setCaptureRequestOption(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, if (it) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
         }
         if (values.whiteBalance != WhiteBalance.Auto) o.setCaptureRequestOption(
             CaptureRequest.CONTROL_AWB_MODE,
@@ -408,6 +504,17 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         if (values.frameRate == 60) o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(60, 60))
         if (values.steady) o.setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
         return Camera2CameraControl.from(control).setCaptureRequestOptions(o.build())
+    }
+}
+
+/** Turns a place in the upright picture, seen as on screen, into the same place in the sensor's own picture. */
+internal fun placeOnSensor(r: androidx.compose.ui.geometry.Rect, turn: Int, mirror: Boolean): androidx.compose.ui.geometry.Rect {
+    val (l, e) = if (mirror) 1 - r.right to 1 - r.left else r.left to r.right
+    return when (turn) {
+        90 -> androidx.compose.ui.geometry.Rect(r.top, 1 - e, r.bottom, 1 - l)
+        180 -> androidx.compose.ui.geometry.Rect(1 - e, 1 - r.bottom, 1 - l, 1 - r.top)
+        270 -> androidx.compose.ui.geometry.Rect(1 - r.bottom, l, 1 - r.top, e)
+        else -> androidx.compose.ui.geometry.Rect(l, r.top, e, r.bottom)
     }
 }
 

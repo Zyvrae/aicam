@@ -1,6 +1,9 @@
 package io.github.zyvrae.aicam.screen.finder
 
 import androidx.compose.foundation.Canvas
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -109,7 +112,7 @@ internal fun Histogram(state: FinderState, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val dots = remember { DotBatch(Bins * Tall) }
     // The coach needs the same frames on phones without a gyroscope, so this one steps aside while it works.
-    val free = !state.coach.active
+    val free = !state.watching || state.capabilities.gyroscope
     if (free) DisposableEffect(state) {
         var skip = 0
         val watcher = { g: io.github.zyvrae.aicam.engine.LumaGrid ->
@@ -189,6 +192,40 @@ internal fun Note(text: String, modifier: Modifier = Modifier) = Words(
     text, Type.Button,
     modifier.semantics { liveRegion = LiveRegionMode.Polite }.background(Color(0xA6000000), CircleShape).padding(horizontal = 12.dp, vertical = 5.dp),
 )
+
+/** The small lock beside the focus corners. Holding a finger does the same, but nobody finds that. */
+@Composable
+internal fun LockButton(f: FocusPoint, state: FinderState) {
+    val view = state.viewSize
+    Press(
+        if (f.locked) "Let go of focus and brightness" else "Hold focus and brightness", state::toggleLock,
+        Modifier.offset {
+            val half = 24.dp.toPx()
+            // Under the corners, or above them near the foot of the view.
+            val below = f.at.y + 32.dp.toPx() + 8.dp.toPx() + half
+            val y = if (below + half < view.height) below else f.at.y - 32.dp.toPx() - 8.dp.toPx() - half
+            IntOffset((f.at.x.coerceIn(half, maxOf(half, view.width - half)) - half).roundToInt(), (y.coerceIn(half, maxOf(half, view.height - half)) - half).roundToInt())
+        },
+    ) {
+        androidx.compose.foundation.layout.Box(Modifier.size(40.dp).background(if (f.locked) Ink.White else Color(0xCC000000), CircleShape), Alignment.Center) {
+            Glyph(if (f.locked) Icon.Lock else Icon.Unlock, color = if (f.locked) Ink.Black else Ink.White, size = 22.dp)
+        }
+    }
+}
+
+/** A photo that is not saved: why, and one way out. It stays until answered. */
+@Composable
+internal fun TroubleNote(t: Trouble, small: Boolean, onAgain: () -> Unit, onClose: () -> Unit) = Column(
+    Modifier.background(Color(0xF0000000), io.github.zyvrae.aicam.design.Squircle(24.dp)).padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 10.dp),
+    Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally,
+) {
+    val help = if (t.reason == io.github.zyvrae.aicam.engine.NotSaved.NoRoom) ". Make some room first" else ""
+    Words(if (small) "Not saved. ${t.reason.why}" else "Photo not saved. ${t.reason.why}$help", Type.Button, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        LightPill("Try again", onAgain, Modifier.weight(1f, fill = false))
+        RoundButton(Icon.Close, "Close", onClose)
+    }
+}
 
 /** Why there is no live picture, in plain words, with the one thing that may help. */
 @Composable

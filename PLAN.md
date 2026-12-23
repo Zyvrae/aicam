@@ -88,5 +88,17 @@ Later: the full editor, first run, the rest of settings, accessibility and polis
 - If the phone cannot do something, say so. Never fake it.
 - One helper speaks at a time, and never more than one hint is on the screen.
 
+### Decided at stage 1
+- **Face finder:** YuNet, a tiny open model (212 KB, BSD-3), run by our own code. Google's ML Kit was dropped because it brings a part that uploads usage data. The phone's own face finder gives no eyes and no direction and can't be tried on stored pictures, so it only shows its count in the debug display, to compare.
+- **Without a scan:** in Photo, a ghost frame appears after half a second if a clearly better framing exists. The cross on the picture sends it away until the people or the view change. "Find the shot" stays one tap away.
+- **Faces far away** mean the view matters: "Family and view" first, "Closer" as the other idea. If they already stand well no frame appears, only a "Closer" button.
+- **Auto shutter:** calm for 0.3 s, then one second of the ring. Once per framing. With people 3 to 5 photos, and the best is kept. A press of the shutter is always one immediate photo. Off while the timer is on.
+- **Open eyes** are judged against the same face a moment ago. After 4 s it stops waiting: dark glasses must not block the photo.
+- **Light:** only faces in shadow with bright surroundings are lifted, by at most 1.7 EV. Nobody is brightened for having dark skin.
+- **Hints in this order:** someone cut off, tilted, horizon through heads, faces too dark.
+- **A failed scan** with people in view falls back to the phone's own framing, and says why.
+- **Private AI only** is on. Today Z.ai is the only service it holds back. A picture counts as having people when in doubt.
+- **Steady** for photos appears only if the lens itself can move. Most cheap phones have none.
+
 ### Done before
 1. Foundation and first look. 2. Viewfinder and coach. 3. The Worker, and the real coach in the app with saved photos.

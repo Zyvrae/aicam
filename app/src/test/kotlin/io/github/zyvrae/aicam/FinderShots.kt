@@ -3,7 +3,9 @@ package io.github.zyvrae.aicam
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import com.github.takahirom.roborazzi.captureRoboImage
 import io.github.zyvrae.aicam.debug.DebugTools
 import io.github.zyvrae.aicam.engine.CameraStatus
@@ -89,6 +91,47 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         shoot("good") { runBlocking { state.show(Preset.AlreadyGood) } }
         shoot("lastphoto") { runBlocking { state.show(Preset.Idle) }; state.qr = null; state.unfocus(); state.grid = false; state.take(); state.viewing = true }
         shoot("inuse") { state.viewing = false; camera.status = CameraStatus.InUse }
+    }
+
+    /** People and what belongs to them. The faces are made up and lie over a drawing: these images only check the layout. */
+    @Test fun people() {
+        if (scene !in listOf(SampleScene.Dusk, SampleScene.Snow)) return
+        RuntimeEnvironment.setQualifiers(qualifiers)
+        RuntimeEnvironment.setFontScale(font)
+        val camera = StillCamera(scene)
+        val store = StillStore()
+        lateinit var state: FinderState
+        compose.setContent { Finder(scene, camera = camera, now = { compose.mainClock.currentTime }, store = store) { state = it } }
+        fun save(name: String) = compose.onRoot().captureRoboImage("build/shots/people-$phone-$name.png")
+        fun see(ms: Int, vararg f: io.github.zyvrae.aicam.coach.Face) = repeat(ms / 80) {
+            compose.runOnIdle { state.shaken(.01f); camera.faceWatcher?.invoke(io.github.zyvrae.aicam.engine.FaceFrame(f.toList(), android.os.SystemClock.elapsedRealtimeNanos() + it, .75f, LumaGrid(48, 64), 33, 384, f.size)) }
+            compose.mainClock.advanceTimeBy(80); compose.waitForIdle()
+        }
+        see(1_000, face(.42f, .4f, .2f), face(.93f, .42f, .19f, id = 2)); save("cut")
+        compose.runOnIdle { state.hideFrame() }
+        see(3_000)
+        see(1_000, face(.4f, .9f, .055f), face(.52f, .9f, .05f, id = 2), face(.62f, .92f, .04f, id = 3)); save("view")
+        compose.runOnIdle { state.hideFrame() }
+        see(3_000)
+        see(1_050, face(.3f, .5f, .055f), face(.42f, .5f, .05f, id = 2)); save("closer")
+        see(3_000)
+        see(1_050, face(.5f, .37f, .17f)); save("filling")
+        see(1_300, face(.5f, .37f, .17f)); save("saved")
+        compose.runOnIdle { state.hideFrame() }
+        see(3_000)
+        see(600, face(.04f, .4f, .3f), face(.96f, .4f, .3f, id = 2)); save("hint")
+        see(3_000)
+        fun set(name: String, change: () -> Unit) { compose.runOnIdle(change); compose.waitForIdle(); compose.mainClock.advanceTimeBy(400); compose.waitForIdle(); save(name) }
+        set("lock") { state.focusAt(androidx.compose.ui.geometry.Offset(state.viewSize.width * .6f, state.viewSize.height * .4f), false) }
+        set("trouble") { state.unfocus(); store.full = true; state.take() }
+        set("tray") { state.letGo(); state.tray = true }
+        set("settings") { state.tray = false; state.settings = true }
+        compose.onNodeWithText("Private AI only", useUnmergedTree = true).performClick()
+        set("asking") { }
+        set("gallery") { state.settings = false; store.full = false; state.take() }
+        set("gallery") { state.viewing = true }
+        set("white") { state.viewing = false; state.choose(Mode.Pro); state.dial = io.github.zyvrae.aicam.screen.finder.Dial.White }
+        io.github.zyvrae.aicam.screen.finder.Dial.entries.forEach { d -> set("ring-$d".lowercase()) { state.dial = d } }
     }
 
     /** Level and histogram need sensor and picture data, which this test makes up. */

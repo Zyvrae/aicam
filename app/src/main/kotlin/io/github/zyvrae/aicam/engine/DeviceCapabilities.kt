@@ -25,6 +25,8 @@ data class DeviceCapabilities(
     val nightBoost: Boolean = false,
     val manual: ManualControls = ManualControls(exposureSteps = 6),
     val frameRates: List<Int> = listOf(30), val steadyVideo: Boolean = false, val gyroscope: Boolean = true,
+    /** The lens itself moves against shaking, for photos. Never where the phone does not say so. */
+    val steadyPhoto: Boolean = false,
     /** The first real lens longer than the main one. */
     val longLens: LongLens? = null,
 ) {
@@ -36,7 +38,7 @@ data class DeviceCapabilities(
         val Budget = DeviceCapabilities("Budget phone, one lens", listOf(1f), 1f, 8f, gyroscope = false)
         val ThreeLenses = DeviceCapabilities("Three lenses", listOf(.6f, 1f, 2f), .6f, 10f, night = true, manual = full, frameRates = listOf(30, 60))
         val Everything = DeviceCapabilities(
-            "Everything", listOf(.6f, 1f, 2f, 5f), .6f, 10f, portrait = true, night = true, manual = full, frameRates = listOf(30, 60), steadyVideo = true,
+            "Everything", listOf(.6f, 1f, 2f, 5f), .6f, 10f, portrait = true, night = true, manual = full, frameRates = listOf(30, 60), steadyVideo = true, steadyPhoto = true,
         )
         val Profiles = listOf(Budget, ThreeLenses, Everything)
     }

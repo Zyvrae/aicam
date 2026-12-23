@@ -3,7 +3,9 @@ package io.github.zyvrae.aicam.engine
 import android.graphics.Bitmap
 import android.util.Size
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.geometry.Offset
 import io.github.zyvrae.aicam.coach.CoachResult
+import io.github.zyvrae.aicam.coach.Face
 
 /** A real longer lens: the zoom it starts at, and the pixels of its photos. */
 data class LongLens(val zoom: Float, val pixels: Long)
@@ -15,16 +17,27 @@ class CoachFrame(
     val autoZoom: Boolean = true,
     /** Pixels a photo of exactly this view would have, how much closer the camera can go, and with which lens. */
     val photo: Size? = null, val most: Float? = null, val lens: LongLens? = null,
+    /** Faces found on the phone, and what the user tapped, as shares of the picture. */
+    val faces: List<Face> = emptyList(), val tap: Offset? = null,
+    /** False only if the phone is sure that nobody is in the picture. */
+    val people: Boolean = true,
+    /** Only services that do not train on pictures. */
+    val privateOnly: Boolean = true,
 )
 
 /** What the last scan did. For the debug screen, on this phone only. */
-data class ScanReport(val answer: String, val provider: String?, val ms: Long, val serverMs: Long?, val picture: String, val errors: String)
+data class ScanReport(val answer: String, val provider: String?, val ms: Long, val serverMs: Long?, val picture: String, val errors: String, val left: Int? = null)
 
 /** Finds the photo in the scene. Any AI plugs in here. Callers add the timeout. */
 fun interface CoachEngine {
     suspend fun find(frame: CoachFrame): CoachResult
     val last: ScanReport? get() = null
 }
+
+/** Scans a day, as the Worker has it. */
+const val ScansADay = 25
+/** Services in the Worker's list that may learn from pictures. Named before anyone allows them. A test keeps this and the list the same. */
+val OtherServices = listOf("Z.ai")
 
 /** Longest wait for an answer before the finder says it did not work. */
 const val CoachTimeoutMs = 8_000L

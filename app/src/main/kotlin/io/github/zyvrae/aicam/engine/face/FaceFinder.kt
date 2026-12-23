@@ -43,6 +43,10 @@ class FaceFinder(private val weights: FloatArray) {
     }
 
     /** Two samples each way per pixel, so thin lines do not flicker. */
+    /** Looks into the shadows first, for faces against the light. A little worse in good light. */
+    var lift = false
+    private val lifted = FloatArray(256) { 255 * kotlin.math.sqrt(it / 255f) }
+
     private fun fill(into: Layer, p: FacePicture, w: Int, h: Int) {
         java.util.Arrays.fill(into.v, 0f)
         val blue = into.v
@@ -60,6 +64,7 @@ class FaceFinder(private val weights: FloatArray) {
                 blue[row + x] = ((a and 255) + (b and 255)) / 2f
                 blue[n + row + x] = ((a shr 8 and 255) + (b shr 8 and 255)) / 2f
                 blue[2 * n + row + x] = ((a shr 16 and 255) + (b shr 16 and 255)) / 2f
+                if (lift) for (c in 0..2) (c * n + row + x).let { blue[it] = lifted[blue[it].toInt()] }
             }
         }
     }
