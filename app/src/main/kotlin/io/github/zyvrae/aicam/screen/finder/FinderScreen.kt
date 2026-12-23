@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.min
 import io.github.zyvrae.aicam.coach.CoachPhase
+import io.github.zyvrae.aicam.coach.StepCloser
 import io.github.zyvrae.aicam.control.Chip
 import io.github.zyvrae.aicam.control.Closeness
 import io.github.zyvrae.aicam.control.PeekStrip
@@ -406,7 +407,7 @@ private fun CoachInfo(state: FinderState) = Column(horizontalAlignment = Alignme
         CoachPhase.Guiding -> state.direction
         CoachPhase.Almost -> "Almost there"
         CoachPhase.Merged -> "That's it"
-        CoachPhase.Ready -> if (target?.good == true) "Already a good shot" else target?.tip ?: "Take the photo"
+        CoachPhase.Ready -> if (state.tooFar) StepCloser else if (target?.good == true) "Already a good shot" else target?.tip ?: "Take the photo"
         CoachPhase.Lost -> state.direction
         CoachPhase.NothingFound -> "No clear shot here"
         CoachPhase.Offline -> "No connection"

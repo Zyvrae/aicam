@@ -98,6 +98,9 @@ fun cameraStatus(type: CameraState.Type, error: Int?): CameraStatus = when (erro
     }
 }
 
+/** Like ISO 800 at 1/30 s behind an f/1.8 lens: a dim room in the evening. */
+private const val DimWork = 8.2f
+
 /** The real camera: preview through CameraX, manual controls through Camera2. Call from the main thread. */
 @OptIn(ExperimentalCamera2Interop::class)
 class LiveCamera(private val context: Context, private val owner: LifecycleOwner) : CameraEngine {
@@ -110,6 +113,9 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     override var held by mutableStateOf(Held()); private set
     @Volatile override var watcher: ((LumaGrid) -> Unit)? = null
     @Volatile override var faceWatcher: ((FaceFrame) -> Unit)? = null
+    override var dim by mutableStateOf(false); private set
+    override var quick = false
+        set(on) { if (field != on) { field = on; if (camera != null) swapStill() } }
     override var compareFaces = false
         set(on) { if (field != on) { field = on; theirs = null; apply() } }
 
@@ -193,6 +199,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
                 result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
                 if (compareFaces) theirs = result.get(CaptureResult.STATISTICS_FACES)?.size
                 result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastShutter = it }
+                notice(result)
                 counter.frame(result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return, result.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0)
             }
         })
@@ -204,14 +211,11 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         }
         val eye = ImageAnalysis.Builder().setResolutionSelector(size(1280, 960))
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
-        // The largest size the camera takes at its normal speed.
-        val still = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setJpegQuality(97).setResolutionSelector(
-            ResolutionSelector.Builder().setAspectRatioStrategy(shape).setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY).build(),
-        ).build()
+        val still = still()
         val mirrored = front
         eye.setAnalyzer(worker) { look(it, mirrored) }
         try {
-            val cam = p.bindToLifecycle(owner, if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA, pre, eye, still)
+            val cam = p.bindToLifecycle(owner, selector(), pre, eye, still)
             camera = cam; preview = pre; analysis = eye; capture = still
             lightHeld = false; held = Held(); manual = Manual(); places = emptyList()
             photo = still.resolutionInfo?.resolution?.let { Size(maxOf(it.width, it.height), minOf(it.width, it.height)) }
@@ -220,6 +224,48 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
             cam.cameraInfo.cameraState.observe(owner, stateObserver)
         } catch (e: Exception) { camera = null; status = CameraStatus.Failed }
     }
+
+    private fun selector() = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+
+    /** Photos: the largest size the camera takes at its normal speed, with its best quality. Only bursts put speed first. */
+    private fun still(): ImageCapture {
+        val builder = ImageCapture.Builder().setJpegQuality(97)
+            .setCaptureMode(if (quick) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY else ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setResolutionSelector(
+                ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO))
+                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY).build(),
+            )
+        // The phone knows its own sensor's grain best. Sharpening is left as it is: ours comes last, after a look at the photo.
+        val modes = runCatching {
+            provider?.getCameraInfo(selector())?.let { Camera2CameraInfo.from(it).getCameraCharacteristic(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) }
+        }.getOrNull()
+        if (modes?.contains(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY) == true)
+            Camera2Interop.Extender(builder).setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+        return builder.build()
+    }
+
+    /** Only the photo part starts again, so the live picture hardly blinks. */
+    private fun swapStill() {
+        val p = provider ?: return
+        val old = capture ?: return
+        val next = still().apply { targetRotation = old.targetRotation }
+        try {
+            p.unbind(old)
+            p.bindToLifecycle(owner, selector(), next)
+            capture = next
+        } catch (e: Exception) { bind() }
+    }
+
+    /** Little light, from how hard the camera works for its picture. Changes only when it is clear. */
+    private fun notice(r: TotalCaptureResult) {
+        val iso = r.get(CaptureResult.SENSOR_SENSITIVITY) ?: return
+        val time = r.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return
+        val hole = r.get(CaptureResult.LENS_APERTURE) ?: 1.8f
+        val works = iso * (time / 1e9f) / (hole * hole)
+        val now = if (dim) works > DimWork * .7f else works > DimWork
+        if (now != dimSeen) { dimSeen = now; main.execute { dim = now } }
+    }
+    private var dimSeen = false
 
     private var portrait: LumaGrid? = null
     private var landscape: LumaGrid? = null

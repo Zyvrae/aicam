@@ -90,7 +90,7 @@ fun GalleryScreen(state: FinderState) {
             Words(if (pages.size > 1) "${pager.currentPage + 1} of ${pages.size}" else "Last photo", Type.Label, Modifier.weight(1f).padding(end = 48.dp))
         }
         HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp), pageSpacing = 12.dp, key = { pages[it].saved?.uri?.toString() ?: "new" }) { i ->
-            Picture(pages[i], state)
+            Picture(pages[i], state, pager.settledPage == i)
         }
         val note = when {
             trouble != null -> trouble
@@ -123,15 +123,17 @@ fun GalleryScreen(state: FinderState) {
 }
 
 @Composable
-private fun Picture(page: Page, state: FinderState) {
+private fun Picture(page: Page, state: FinderState, active: Boolean) {
     // Three states: being read, read, and gone.
     val full by produceState<Result<ImageBitmap?>?>(null, page.saved) { value = page.saved?.let { Result.success(state.open(it)?.asImageBitmap()) } }
-    // The small copy stands in until the real file is read.
-    val picture = full?.getOrNull() ?: page.shot?.picture
+    val closer = remember { Closer() }
+    // Every pixel, once someone looks closely.
+    val fine by produceState<ImageBitmap?>(null, page.saved, closer.near) { value = if (closer.near) page.saved?.let { state.open(it, 3000) }?.asImageBitmap() else null }
+    val real = fine ?: full?.getOrNull()
+    // A sample has nothing but its small copy. A real photo is never replaced by one: it shows another moment.
+    val picture = real ?: page.shot?.picture?.takeIf { page.shot.kept == Kept.Sample }
     Box(Modifier.fillMaxSize(), Alignment.Center) {
-        if (picture != null) Image(
-            picture, "Photo", Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-            colorFilter = remember(page.shot?.look) { SampleLooks.preview(page.shot?.look)?.let(ColorFilter::colorMatrix) },
-        ) else if (full != null) Words("This photo can't be opened. It may have been deleted.", Type.Body, Modifier.padding(24.dp), Ink.Muted)
+        if (picture != null) ZoomPicture(picture, "Photo", closer, active)
+        else if (full != null) Words("This photo can't be opened. It may have been deleted.", Type.Body, Modifier.padding(24.dp), Ink.Muted)
     }
 }

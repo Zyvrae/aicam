@@ -37,7 +37,11 @@ data class CameraStats(val fps: Float = 0f, val frames: Int = 0, val dropped: In
 class Glimpse(val picture: Bitmap, val at: Long)
 
 /** A full photo as it came from the camera. It stands upright after turning it clockwise by [turn] degrees; [mirror] is for selfies. */
-class Film(val jpeg: ByteArray, val turn: Int, val mirror: Boolean)
+class Film(
+    val jpeg: ByteArray, val turn: Int, val mirror: Boolean,
+    /** More photos of the same moment, to take the grain out of this one. */
+    val others: List<ByteArray> = emptyList(),
+)
 
 /** What a lock really holds on this phone. */
 data class Held(val focus: Boolean = false, val brightness: Boolean = false)
@@ -49,6 +53,11 @@ interface CameraEngine {
     val stats: CameraStats
     /** Focal length as a share of the picture's long side. Turns an angle into a distance on screen. */
     val focal: Float
+
+    /** So little light that enlarging the picture would mostly enlarge its grain. */
+    val dim: Boolean
+    /** Photos one after the other, without waiting to measure again. For bursts of people, who move. */
+    var quick: Boolean
 
     /** Draws the live picture. */
     @Composable fun Viewfinder(modifier: Modifier)

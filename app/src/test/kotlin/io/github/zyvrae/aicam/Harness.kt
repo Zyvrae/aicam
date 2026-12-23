@@ -52,6 +52,8 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
     override var watcher: ((LumaGrid) -> Unit)? = null
     override var faceWatcher: ((FaceFrame) -> Unit)? = null
     override var compareFaces = false
+    override var dim by mutableStateOf(false)
+    override var quick = false
     var followed: List<androidx.compose.ui.geometry.Rect> = emptyList()
     override fun follow(places: List<androidx.compose.ui.geometry.Rect>) { followed = places }
 

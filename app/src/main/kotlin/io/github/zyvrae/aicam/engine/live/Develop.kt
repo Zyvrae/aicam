@@ -7,6 +7,9 @@ import android.graphics.Matrix
 import android.graphics.Rect
 import android.os.Build
 import io.github.zyvrae.aicam.engine.Film
+import io.github.zyvrae.aicam.engine.finish.Merge
+import io.github.zyvrae.aicam.engine.finish.Pixels
+import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
 
 /** The middle of a picture of [w] x [h] with the shape [aspect] (width / height), as large as it goes. */
@@ -26,6 +29,28 @@ fun develop(film: Film, aspect: Float): Bitmap? {
     // Before turning, a sideways photo has its sides swapped, and so has the shape we want.
     val cut = middle(size.outWidth, size.outHeight, if (film.turn % 180 == 0) aspect else 1 / aspect)
     return try { develop(film, cut, 1) } catch (e: OutOfMemoryError) { develop(film, cut, 2) }
+}
+
+/** The photo with less grain, where there are more of the same moment. The phone's memory decides: null means the photo stays as it is. */
+fun merged(film: Film): ByteArray? {
+    if (film.others.isEmpty()) return null
+    val read = BitmapFactory.Options().apply { inMutable = true }
+    return try {
+        val base = BitmapFactory.decodeByteArray(film.jpeg, 0, film.jpeg.size, read) ?: return null
+        val others = film.others.mapNotNull { BitmapFactory.decodeByteArray(it, 0, it.size) }.filter { it.width == base.width && it.height == base.height }
+        if (others.isEmpty()) return null
+        Merge.into(BitmapPixels(base), others.map(::BitmapPixels))
+        others.forEach { it.recycle() }
+        ByteArrayOutputStream(film.jpeg.size).also { base.compress(Bitmap.CompressFormat.JPEG, 97, it) }.toByteArray().also { base.recycle() }
+    } catch (e: OutOfMemoryError) { null }
+}
+
+/** Rows of a picture. Several threads may read at the same time. */
+class BitmapPixels(private val b: Bitmap) : Pixels {
+    override val width get() = b.width
+    override val height get() = b.height
+    override fun read(y: Int, rows: Int, into: IntArray) = b.getPixels(into, 0, width, 0, y, width, rows)
+    override fun write(y: Int, rows: Int, from: IntArray) = b.setPixels(from, 0, width, 0, y, width, rows)
 }
 
 private fun develop(film: Film, cut: Rect, sample: Int): Bitmap? {

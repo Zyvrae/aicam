@@ -42,7 +42,7 @@ class Gallery(private val context: Context, private val io: CoroutineDispatcher 
             // Finished here first, so the gallery never holds half a photo.
             val draft = File(context.cacheDir, "photo.jpg")
             try {
-                val picture = develop(film, aspect) ?: return@withContext NotSaved.NoPicture
+                val picture = develop(merged(film)?.let { Film(it, film.turn, film.mirror) } ?: film, aspect) ?: return@withContext NotSaved.NoPicture
                 val values = ContentValues().apply {
                     val name = "AICam_" + clock.format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS")) + ".jpg"
                     put(Media.DISPLAY_NAME, name)
@@ -105,17 +105,20 @@ class Gallery(private val context: Context, private val io: CoroutineDispatcher 
     override suspend fun open(photo: Saved, side: Int): Bitmap? = withContext(io) {
         runCatching {
             if (Build.VERSION.SDK_INT >= 28) ImageDecoder.decodeBitmap(ImageDecoder.createSource(files, photo.uri)) { decoder, info, _ ->
-                decoder.setTargetSampleSize((minOf(info.size.width, info.size.height) / side).coerceAtLeast(1))
+                decoder.setTargetSampleSize(sampleFor(info.size.width, info.size.height, side))
             } else {
                 val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 files.openInputStream(photo.uri)?.use { BitmapFactory.decodeStream(it, null, o) }
-                val read = BitmapFactory.Options().apply { inSampleSize = (minOf(o.outWidth, o.outHeight) / side).coerceAtLeast(1) }
+                val read = BitmapFactory.Options().apply { inSampleSize = sampleFor(o.outWidth, o.outHeight, side) }
                 files.openInputStream(photo.uri)?.use { BitmapFactory.decodeStream(it, null, read) }
             }
         }.getOrNull()
     }
 
     override suspend fun delete(photo: Saved): Boolean = withContext(io) { runCatching { files.delete(photo.uri, null, null) > 0 }.getOrDefault(false) }
+
+    /** At least [side] pixels on the short side, but never more than every phone can draw. */
+    private fun sampleFor(w: Int, h: Int, side: Int) = maxOf(minOf(w, h) / side, (maxOf(w, h) + 4095) / 4096, 1)
 
     private companion object {
         @Suppress("DEPRECATION")

@@ -32,6 +32,8 @@ import io.github.zyvrae.aicam.coach.CoachTuning
 import io.github.zyvrae.aicam.coach.Face
 import io.github.zyvrae.aicam.coach.FaceTracker
 import io.github.zyvrae.aicam.coach.PeopleFraming
+import io.github.zyvrae.aicam.coach.StepCloser
+import io.github.zyvrae.aicam.coach.allowedZoom
 import io.github.zyvrae.aicam.coach.PeopleLight
 import io.github.zyvrae.aicam.coach.PeoplePlan
 import io.github.zyvrae.aicam.coach.peopleTip
@@ -303,6 +305,8 @@ class FinderState(
             (coach.phase == CoachPhase.Ready || coach.phase == CoachPhase.Idle && framedWell)
     }
 
+    init { camera?.quick = memory.autoShutter }
+
     private fun zoomRing() = RingState(RingSpec.zoom(capabilities.zoomMarks, capabilities.maxZoom))
 
     /** Call when [capabilities] may have changed: rebuilds the rings and leaves a mode this phone does not have. */
@@ -328,7 +332,13 @@ class FinderState(
     private fun sampleView(): Rect = shown().let { Rect(Offset(SceneWidth / 2, SceneHeight / 2) + pan - Offset(it.width / 2, it.height / 2), it) }
 
     /** Zoom the current idea wants, as the camera counts it. */
-    private fun wantedZoom(t: CoachTarget): Float = if (autoZoom) (seenZoom * t.zoom).coerceIn(seenZoom, max(seenZoom, capabilities.maxZoom)) else seenZoom
+    private fun wantedZoom(t: CoachTarget): Float = if (autoZoom) max(seenZoom, allowed(seenZoom * t.zoom)) else seenZoom
+
+    /** A sample scene is a drawing: there is no photo to spoil. */
+    private fun allowed(want: Float) = if (!live) min(want, capabilities.maxZoom) else allowedZoom(want, if (camera?.front == true) listOf(1f) else capabilities.lenses, camera?.dim == true, capabilities.maxZoom)
+
+    /** The idea wants to be closer than a good photo allows, so the user has to walk. */
+    val tooFar by derivedStateOf { coach.phase == CoachPhase.Ready && autoZoom && live && aimed?.let { it.tip == StepCloser || seenZoom * it.zoom > wantedZoom(it) * 1.25f } == true }
 
     /** The user turned the ring or pinched since the coach last touched it. */
     val ownZoom get() = abs(zoom.value / leftAt - 1) > .01f
@@ -437,12 +447,8 @@ class FinderState(
     private fun cutTo(shape: Float, long: Float, short: Float) =
         if (shape < 1) min(short, long * shape) to min(long, short / shape) else min(long, short * shape) to min(short, long / shape)
 
-    /** How much closer the people rules may go: never past what leaves a good photo, nor over a zoom the user chose. */
-    private fun reach(): Float {
-        if (!autoZoom || ownZoom) return 1f
-        val sharp = camera?.photo?.let { p -> cutTo(aspect, p.width.toFloat(), p.height.toFloat()).let { (w, h) -> sqrt(w * h / 3e6f) } } ?: 2f
-        return min(sharp, capabilities.maxZoom) / zoom.value
-    }
+    /** How much closer the people rules may go for [want]: never past what leaves a good photo, nor over a zoom the user chose. */
+    private fun reach(want: Float): Float = if (!autoZoom || ownZoom) 1f else max(1f, allowed(zoom.value * want) / zoom.value)
 
     /** What the coach needs to know about the camera, for a picture of [shape] taken at the zoom that is set. */
     private fun frame(picture: Bitmap, faces: List<Face>, people: Boolean, tap: Offset?): CoachFrame {
@@ -460,7 +466,7 @@ class FinderState(
         return CoachFrame(
             picture, true, camera?.front == true, autoZoom,
             size?.let { (w, h) -> android.util.Size((w / z).roundToInt().coerceIn(10, 99999), (h / z).roundToInt().coerceIn(10, 99999)) },
-            (capabilities.maxZoom / z).coerceAtLeast(1f), lens, faces, tap, people, privateOnly,
+            (allowed(capabilities.maxZoom) / z).coerceAtLeast(1f), lens, faces, tap, people, privateOnly,
         )
     }
 
@@ -705,7 +711,7 @@ class FinderState(
         val real = live
         scope.launch { try {
             // First of all: this is the moment the user chose.
-            val film = if (real) async(start = CoroutineStart.UNDISPATCHED) { if (people.isEmpty()) camera?.shoot() else burst() } else null
+            val film = if (real) async(start = CoroutineStart.UNDISPATCHED) { if (people.isNotEmpty()) burst() else if (grainy) several() else camera?.shoot() } else null
             launch { blink.animateTo(1f, tween(55, easing = LinearEasing)); blink.animateTo(0f, tween(65, easing = LinearEasing)) }
             val seen = visible()
             val taken = seen?.let { Shot((shot?.number ?: 0) + 1, it.picture.asImageBitmap(), look.takeIf { !real }, if (real) Kept.Saving else Kept.Sample) }
@@ -720,6 +726,18 @@ class FinderState(
         } finally { taking-- } }
     }
 
+    /** Little light means grain. Several photos laid over each other have much less of it. */
+    private val grainy get() = camera?.dim == true && mode.coached && !torch
+
+    /** The first one is the moment the user chose. The others only clean it. */
+    private suspend fun several(): Film? {
+        val first = camera?.shoot() ?: return null
+        val others = ArrayList<ByteArray>()
+        val start = SystemClock.elapsedRealtime()
+        while (others.size < 3 && SystemClock.elapsedRealtime() - start < 1_500) others += camera.shoot()?.jpeg ?: break
+        return Film(first.jpeg, first.turn, first.mirror, others)
+    }
+
     /** A few photos quickly, and the best of them: open eyes, sharp faces. */
     private suspend fun burst(): Film? {
         val films = ArrayList<Film>()
@@ -728,7 +746,8 @@ class FinderState(
         while (films.size < 5 && (films.size < 3 || SystemClock.elapsedRealtime() - start < 1_200)) films += camera?.shoot() ?: break
         if (films.size < 2) return films.firstOrNull()
         val best = try { faceEngine?.best(films) ?: 0 } catch (e: Exception) { currentCoroutineContext().ensureActive(); 0 }
-        return films.getOrNull(best) ?: films[0]
+        val chosen = films.getOrNull(best) ?: films[0]
+        return if (grainy) Film(chosen.jpeg, chosen.turn, chosen.mirror, films.filter { it !== chosen }.take(3).map { it.jpeg }) else chosen
     }
 
     private suspend fun keep(film: Film?, shape: Float, shot: Shot?) {
@@ -761,7 +780,7 @@ class FinderState(
 
     private fun today() = Math.floorDiv(System.currentTimeMillis(), 86_400_000L).toInt()
 
-    fun chooseAutoShutter(on: Boolean) { autoShutter = on; memory.autoShutter = on }
+    fun chooseAutoShutter(on: Boolean) { autoShutter = on; memory.autoShutter = on; camera?.quick = on }
     fun choosePrivateOnly(on: Boolean) { privateOnly = on; memory.privateOnly = on }
 
     // ---- People ----
@@ -803,7 +822,7 @@ class FinderState(
         if (focus == null) camera?.follow(main.sortedByDescending { it.height }.map(::back))
 
         val settled = framedWell || coach.local && coach.phase.merged
-        plan = if (spot != null || !mode.coached) PeoplePlan.None else PeopleFraming.plan(all, aspect, reach(), subject, frame.grid.busier(), settled)
+        plan = if (spot != null || !mode.coached) PeoplePlan.None else PeopleFraming.plan(all, aspect, ::reach, subject, frame.grid.busier(), settled)
         planAt = t
         guide(main, frame, at, size, t)
     }
@@ -973,7 +992,7 @@ class FinderState(
     }
 
     /** Large enough to fill the screen. */
-    suspend fun open(photo: Saved): Bitmap? = store?.open(photo, 1080)
+    suspend fun open(photo: Saved, side: Int = 1080): Bitmap? = store?.open(photo, side)
 
     /** False if the phone would not let go of it. */
     suspend fun delete(old: Saved): Boolean {

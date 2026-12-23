@@ -17,6 +17,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.min
 
 /** A face with its middle at [x], [y] and this [height], in a 3:4 view. */
 fun face(x: Float, y: Float, height: Float, turn: Float = 0f, light: Float = 130f, open: Float = 1f, sharp: Float = 1f, id: Int = 1): Face {
@@ -25,7 +26,7 @@ fun face(x: Float, y: Float, height: Float, turn: Float = 0f, light: Float = 130
 }
 
 class PeopleTest {
-    private fun plan(vararg f: Face, most: Float = 2f, subject: Int? = null, busier: Float = 0f) = PeopleFraming.plan(f.toList(), .75f, most, subject, busier)
+    private fun plan(vararg f: Face, most: Float = 2f, subject: Int? = null, busier: Float = 0f) = PeopleFraming.plan(f.toList(), .75f, { min(it, most) }, subject, busier)
 
     @Test fun `one person who sits well is left alone`() {
         val p = plan(face(.5f, .36f, .17f))
@@ -57,7 +58,7 @@ class PeopleTest {
         repeat(3_000) {
             val h = .03f + r.nextFloat() * .15f
             val all = List(2 + r.nextInt(5)) { i -> face(.12f + r.nextFloat() * .76f, .2f + r.nextFloat() * .4f, h * (.75f + r.nextFloat() * .25f), id = i + 1) }
-            PeopleFraming.plan(all, .75f, 3f).ideas.forEach { c ->
+            PeopleFraming.plan(all, .75f, { min(it, 3f) }).ideas.forEach { c ->
                 val k = .5f / c.zoom
                 all.forEach { f -> assertTrue("$c $f", f.left >= c.x - k - .001f && f.right <= c.x + k + .001f && f.top >= c.y - k - .001f && f.bottom <= c.y + k + .001f) }
             }

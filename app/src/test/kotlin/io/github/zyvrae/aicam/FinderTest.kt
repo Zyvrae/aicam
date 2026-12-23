@@ -142,7 +142,7 @@ class FinderTest {
     @Test fun `drifting apart goes back to guiding, zooms out, and can merge again`() {
         open(camera = StillCamera())
         findAndMerge()
-        assertEquals(1.87f, state.zoom.value, .02f)
+        assertEquals("no more than a good photo allows", 1.5f, state.zoom.value, .02f)
         turn(200f, 0f)
         pass(100)
         assertEquals(CoachPhase.Guiding, state.coach.phase)
@@ -160,7 +160,7 @@ class FinderTest {
         pass(500)
         assertEquals(CoachPhase.Lost, state.coach.phase)
         says("The shot is out of view")
-        compose.runOnIdle { state.gap() }.let { turn(-it.x * .8f, 0f) }
+        compose.runOnIdle { state.gap() }.let { turn(-it.x * .9f, 0f) }
         until(CoachPhase.Guiding, 500)
     }
 
@@ -618,17 +618,17 @@ class FinderTest {
     }
 
     private fun savedMatches(front: Boolean, turn: Int) {
+        val z = 1.45f
         val store = StillStore()
         val camera = StillCamera().apply { this.front = front; this.turn = turn }
         lateinit var seen: Bitmap
         // In the middle, as this pretend camera cannot turn.
-        open({ seen = it.picture; CoachResult.Found(listOf(CoachTarget(.5f, .5f, 2.2f, "Apples", null))) }, camera, store)
+        open({ seen = it.picture; CoachResult.Found(listOf(CoachTarget(.5f, .5f, z, "Apples", null))) }, camera, store)
         tap("Find the shot")
         until(CoachPhase.Ready)
         tap("Take photo, the shot is ready".takeIf { n -> compose.onAllNodes(hasContentDescription(n)).fetchSemanticsNodes().isNotEmpty() } ?: shutterName())
         pass(800)
         val got = store.photos.values.single()
-        val z = 2.2f
         val want = Bitmap.createBitmap(seen, (seen.width * (.5f - .5f / z)).toInt(), (seen.height * (.5f - .5f / z)).toInt(), (seen.width / z).toInt(), (seen.height / z).toInt())
         assertEquals("shape", state.viewSize.width / state.viewSize.height, got.width.toFloat() / got.height, .01f)
         assertTrue("differs by ${near(got, want)}", near(got, want) < 6f)
@@ -674,7 +674,7 @@ class FinderTest {
         compose.runOnIdle { state.chooseAutoZoom(true) }
         pass(600)
         assertTrue(memory.autoZoom)
-        assertEquals("turned on, it goes to the crop", 4f, state.zoom.value, .05f)
+        assertEquals("turned on, it goes as close as a good photo allows", 3f, state.zoom.value, .05f)
     }
 
     @Test fun `a view that is already good goes straight to ready and says so`() {

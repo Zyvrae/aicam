@@ -74,9 +74,9 @@ Hidden in this phase, not dropped: **Panorama, Slow motion, Time lapse, Document
 ## Stages from here on
 These replace the earlier order (2026-12-23, after build 3 was tried on a phone). One PR each. Stop after each with an APK, screenshots and what to test.
 
-1. **People first, and a list of AI providers.** Faces found on the phone, framing for people without the internet, auto shutter with a burst, "Saved" and a simple gallery, White balance, lock and Steady fixed. In the Worker: a provider list with a privacy switch, and people first in every scan.
-2. **Auto photos.** A mode that watches on the phone and takes photos when something happens. A review sheet afterwards.
-3. **Automatic finishing.** Our ten Looks as real LUTs, live and saved alike. Auto finish on every photo. The original is always kept.
+1. **People first, and a list of AI providers.** Faces found on the phone, framing for people without the internet, auto shutter with a burst, "Saved" and a simple gallery, White balance, lock and Steady fixed. In the Worker: a provider list with a privacy switch, and people first in every scan. *Done.*
+2. **Build 5: make the photos good.** Asked for after build 4 was tried on a phone. One PR: photo quality, automatic finishing with our ten Looks, a visible Auto button that waits for a good shot, saving on request, "Why this photo", a mic for wishes, better AI choices, and every phone.
+3. **Auto photos.** A mode that watches on the phone and takes photos when something happens. A review sheet afterwards.
 4. **Video.** Real recording with sound, steady, face following, gentle hints, highlights.
 5. **Pro with help.** "Set it for me", each ring on Auto by itself, warnings in plain words.
 
@@ -87,6 +87,13 @@ Later: the full editor, first run, the rest of settings, accessibility and polis
 - Nothing may slow the live view.
 - If the phone cannot do something, say so. Never fake it.
 - One helper speaks at a time, and never more than one hint is on the screen.
+
+### Decided for build 5
+What was wrong, checked in the code: automatic zoom went to about 2x, which enlarged the middle of the picture. The camera was told to put speed before quality. The photo view stopped at 1080 pixels. Real stretching was not found: a drawn circle stays round in every picture shape, held every way, front and back.
+- **Automatic zoom** enlarges by at most 1.5x, and 1.2x in little light. A real longer lens may go further. Past that the app says "Step closer". The user's own zoom stays free. This replaces the 3 megapixel rule.
+- **Best quality** for photos, with the phone's best noise reduction where it lists one. Speed comes first only for bursts of people.
+- **Merging:** in little light up to 4 photos are laid over each other. On pretend bursts this takes out about 4 dB of grain, without ghosts where someone walked. Not used in Pro.
+- **The photo view** shows only the real photo, never the preview in its place. Pinch, or tap twice, to look closely.
 
 ### Decided at stage 1
 - **Face finder:** YuNet, a tiny open model (212 KB, BSD-3), run by our own code. Google's ML Kit was dropped because it brings a part that uploads usage data. The phone's own face finder gives no eyes and no direction and can't be tried on stored pictures, so it only shows its count in the debug display, to compare.
