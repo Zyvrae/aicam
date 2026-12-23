@@ -155,14 +155,15 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
                 val low = h < 760.dp
                 val ch = (if (low) 184.dp else 212.dp) + if (big) 72.dp else if (state.mode == Mode.Pro) 48.dp else 0.dp
                 val room = h - ch - Strip - Gap * 2
-                val aside = (room - 48.dp) * .75f < w * .86f
+                // Beside the view only where all six options fit under each other.
+                val aside = (room - 48.dp) * .75f < w * .86f && room >= 48.dp * 6
                 val ratio = state.ratio.portrait
                 val vw = if (aside) min(w - 48.dp - Gap * 3, room * ratio) else min(w - Gap * 2, (room - 48.dp) * ratio)
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (aside) {
                         Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Gap), Arrangement.spacedBy(Gap), Alignment.CenterVertically) {
                             live(image, onTurnOn, finder.size(vw, vw / ratio))
-                            OptionsLine(state, vertical = true, Modifier.weight(1f).height(min(vw / ratio, room)))
+                            OptionsLine(state, vertical = true, Modifier.weight(1f).height((vw / ratio).coerceIn(48.dp * 6, room)))
                         }
                     } else {
                         OptionsLine(state, vertical = false, Modifier.fillMaxWidth().height(48.dp).padding(horizontal = Gap))

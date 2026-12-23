@@ -157,7 +157,11 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     @Volatile private var lastIso = 400
     @Volatile private var lastShutter = 16_000_000L
 
-    private val stateObserver = Observer<CameraState> { status = cameraStatus(it.type, it.error?.code) }
+    override var lastError: String? = null; private set
+    /** The kind only. A message could hold anything. */
+    private fun failed(doing: String, e: Throwable) { lastError = "$doing: ${e.javaClass.simpleName}" }
+
+    private val stateObserver = Observer<CameraState> { s -> status = cameraStatus(s.type, s.error?.code); s.error?.let { lastError = "camera: code ${it.code}" } }
 
     /** Starts once permission is there. Safe to call again. */
     fun start() {
@@ -168,7 +172,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
             try {
                 provider = future.get()
                 bind()
-            } catch (e: Exception) { status = CameraStatus.Failed }
+            } catch (e: Exception) { status = CameraStatus.Failed; failed("start", e) }
         }, main)
     }
 
@@ -222,7 +226,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
             capabilities = read(cam.cameraInfo, back, selfie)
             watched = cam.cameraInfo
             cam.cameraInfo.cameraState.observe(owner, stateObserver)
-        } catch (e: Exception) { camera = null; status = CameraStatus.Failed }
+        } catch (e: Exception) { camera = null; status = CameraStatus.Failed; failed("open", e) }
     }
 
     private fun selector() = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
@@ -344,7 +348,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
                         }.getOrNull()
                         if (wait.isActive) wait.resume(film)
                     }
-                    override fun onError(e: ImageCaptureException) { if (wait.isActive) wait.resume(null) }
+                    override fun onError(e: ImageCaptureException) { main.execute { lastError = "photo: code ${e.imageCaptureError}" }; if (wait.isActive) wait.resume(null) }
                 })
             }
         }
@@ -435,11 +439,25 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
             frameRates = listOf(30) + if (rates.any { it.lower == 60 && it.upper == 60 }) listOf(60) else emptyList(),
             steadyVideo = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON in
                 get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)?.toSet().orEmpty(),
-            gyroscope = gyro, longLens = long,
+            gyroscope = gyro, longLens = long, faceFocus = (sensor?.focusPlaces ?: 0) > 0,
             steadyPhoto = CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in
                 get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)?.toSet().orEmpty(),
         )
     }
+
+    override fun facts(): List<String> = runCatching {
+        val manager = context.getSystemService(CameraManager::class.java)
+        manager.cameraIdList.map { id ->
+            val c = manager.getCameraCharacteristics(id)
+            val side = when (c.get(CameraCharacteristics.LENS_FACING)) { CameraMetadata.LENS_FACING_FRONT -> "front"; CameraMetadata.LENS_FACING_BACK -> "back"; else -> "other" }
+            val level = when (c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)) { 0 -> "limited"; 1 -> "full"; 2 -> "legacy"; 3 -> "level 3"; else -> "external" }
+            val glass = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.joinToString("/") { "%.1f".format(java.util.Locale.ROOT, it) }
+            val sizes = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(android.graphics.ImageFormat.JPEG)?.sortedByDescending { it.width.toLong() * it.height }?.take(3)?.joinToString()
+            val parts = if (Build.VERSION.SDK_INT >= 28) c.physicalCameraIds.size else 0
+            val modes = extensions(id).filterNotNull().joinToString("/") { listOf("auto", "beauty", "portrait", "HDR", "night").getOrElse(it) { n -> "$n" } }
+            "Camera $id: $side, $level, $glass mm, $sizes" + (if (parts > 1) ", $parts lenses in one" else "") + ", face finder ${c.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES)?.maxOrNull() ?: 0}" + if (modes.isEmpty()) "" else ", modes $modes"
+        }
+    }.getOrDefault(emptyList())
 
     private fun extensions(id: String): Set<Int?> = if (Build.VERSION.SDK_INT < 31) emptySet() else runCatching {
         context.getSystemService(CameraManager::class.java).getCameraExtensionCharacteristics(id).supportedExtensions.toSet()

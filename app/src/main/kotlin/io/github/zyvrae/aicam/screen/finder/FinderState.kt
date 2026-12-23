@@ -29,6 +29,7 @@ import io.github.zyvrae.aicam.coach.understand
 import io.github.zyvrae.aicam.coach.wishOf
 import io.github.zyvrae.aicam.engine.Ears
 import io.github.zyvrae.aicam.engine.Heard
+import io.github.zyvrae.aicam.engine.phoneReport
 import io.github.zyvrae.aicam.coach.AutoShutter
 import io.github.zyvrae.aicam.coach.CoachPhase
 import io.github.zyvrae.aicam.coach.CoachResult
@@ -951,6 +952,18 @@ class FinderState(
     }
 
     fun clearWish() { wish = null }
+
+    /** Text about the phone, for whoever looks into a problem. */
+    fun report(context: android.content.Context): String {
+        val c = context.resources.configuration
+        val app = context.packageManager.getPackageInfo(context.packageName, 0)
+        return phoneReport(
+            "${app.versionName} (${androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(app)})", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}", "Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.VERSION.SDK_INT})",
+            camera?.capabilities, camera?.facts().orEmpty(), camera?.photo?.let { "${it.width} x ${it.height}" }, camera?.way, camera?.stats, lastFaces,
+            "${c.screenWidthDp} x ${c.screenHeightDp} dp, text ${(c.fontScale * 100).roundToInt()}%", ears.let { if (it?.able != true) "none" else if (it.private) "on the phone" else "the phone's service" },
+            coachEngine?.last, camera?.lastError,
+        )
+    }
 
     /** Does what the words ask for if the phone can do it by itself. */
     private fun obey(words: String): Boolean {

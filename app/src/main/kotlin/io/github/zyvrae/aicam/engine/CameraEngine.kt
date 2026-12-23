@@ -60,6 +60,10 @@ interface CameraEngine {
     var quick: Boolean
     /** How photos are taken now, in words. Null if nothing is known. */
     val way: String? get() = null
+    /** What the phone says about each of its cameras, one line each. For the phone report. */
+    fun facts(): List<String> = emptyList()
+    /** The last thing that went wrong, as a short code. */
+    val lastError: String? get() = null
 
     /** Draws the live picture. */
     @Composable fun Viewfinder(modifier: Modifier)
