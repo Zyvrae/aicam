@@ -33,7 +33,9 @@
 Settings, the Adjust list and the gallery grid. Settings gets the uneven glow grid. Adjust is one ring plus a dotted row, not a stack of sliders. Gallery relies on spacing and dot-matrix day counts.
 
 ## To build later
-Hidden in this phase, not dropped: **Panorama, Slow motion, Time lapse, Document.** Also real QR reading, real capture and saving, the real coach, and real Looks.
+Hidden in this phase, not dropped: **Panorama, Slow motion, Time lapse, Document.** Also real QR reading and real Looks.
+
+**Your own API key:** a setting for people who want to use their own. The coach address and provider stay replaceable so it fits in.
 
 ## Decided at checkpoint 2
 - **Merging:** frames within 16 dp for 350 ms. They part again past 40 dp, or when the middle of the subject leaves the view.
@@ -41,12 +43,23 @@ Hidden in this phase, not dropped: **Panorama, Slow motion, Time lapse, Document
 - **Flash:** a light (torch) for now. Automatic flash comes with real capture.
 - **Looks** are not offered over the live camera until the real Look engine can draw them there.
 - **"More"** in the mode strip is left out while everything behind it is hidden.
-- **Last photo** opens large from the finder; the gallery follows at checkpoint 3.
+- **Last photo** opens large from the finder; the gallery follows at checkpoint 4.
+
+## Decided at checkpoint 3
+- **The real coach comes now.** The scripted demo shots were not useful. Editor, Looks and gallery move to checkpoint 4.
+- **Two PRs.** A: the Worker in `worker/`. B: the app side.
+- **No login, no code.** Friends install the APK and it works. A random install ID keeps the daily share fair (25 scans). It can be faked, so it is not security.
+- **The model finds, the Worker frames.** The model gives a box, a placement and how much surroundings to keep. Tested code turns that into the crop.
+- **Providers:** Groq first, then Cloudflare Workers AI. Both on free limits that all friends share. No retries.
+- **Already good:** if the best crop is nearly the current view, the app goes straight to Ready.
+- **Subjects cut off by the foot of the view** (a person from the waist up) keep that cut. The crop does not ask to tilt down into something nobody has seen.
+- **Privacy text:** "A small copy of this view is sent to an AI to find the shot. AI Cam does not store it." This replaces "nothing leaves your phone" when PR B lands.
 
 ## Checkpoints
 1. **Foundation and first look:** tokens, type, icons, ring, shutter, frames, haptics, component gallery, and the viewfinder in five states (idle, scanning, guiding, ready, recording) on sample scenes
 2. **Viewfinder and coach:** live preview, all modes, all coach states
-3. **Editor and gallery**
-4. **First run, settings, extras, accessibility, polish**
+3. **The real coach, and photos that save:** PR A the Worker, PR B the app
+4. **Editor, Looks and gallery**
+5. **First run, settings, extras, accessibility, polish**
 
 The five states move into checkpoint 1 because the design update asks for them before anything else is styled.

@@ -3,7 +3,7 @@
 Camera app for a small group of friends who are bad at photography. It finds the photo in the scene, nudges the phone into place, then offers a Look, adjustments and save.
 
 - App name **AI Cam**. Package `io.github.zyvrae.aicam`.
-- **This phase is the interface only.** Real capture, AI, LUT processing and saving come later.
+- **This phase (checkpoint 3): the real AI coach, and photos that save.** Editor, Looks and gallery are checkpoint 4.
 - `DESIGN.md` is the source of truth for how it looks and moves. `PLAN.md` holds screens, components and checkpoints. If a request contradicts them, update the doc first, then the code.
 
 ## Stack
@@ -17,6 +17,11 @@ Camera app for a small group of friends who are bad at photography. It finds the
 | AndroidX Compose (ui, foundation, animation), activity-compose, lifecycle | The UI | app |
 | CameraX (core, camera2, lifecycle, compose) | Live preview | app |
 | JUnit, Robolectric, Roborazzi | Unit and JVM screenshot tests | test only |
+| Wrangler 4.177.0 (Cloudflare, MIT or Apache-2.0) | Builds and deploys the Worker; its Miniflare 5 (MIT) runs the Worker in tests | worker, build only |
+| TypeScript 7.1.2 (Microsoft, Apache-2.0) | Type checks the Worker | worker, build only |
+| `@cloudflare/workers-types`, `@types/node` (MIT) | Types only | worker, build only |
+
+The Worker ships no third-party code. `npm audit` found nothing on 2026-12-23.
 
 Newest stable versions on Google Maven, Maven Central and gradle.org, read 2026-12-23: Compose BOM 2026.12.00, activity-compose 1.13.1, lifecycle 2.11.1, CameraX 1.7.0, Android Gradle Plugin 9.5.3, Kotlin 2.5.0, Gradle 9.9.4, Robolectric 4.18.1, Roborazzi 1.82.0. JUnit 4.13.2. **Proven together** by an empty app that built an APK on 2026-12-23. compileSdk 37.2, targetSdk 37.
 
@@ -34,13 +39,16 @@ app/src/main/kotlin/io/github/zyvrae/aicam/
   engine/fake/ scripted and sample versions
   coach/      state machine (pure Kotlin, no Android imports)
   screen/     finder, editor, gallery, settings, firstrun
+worker/         the coach's server: a Cloudflare Worker in TypeScript (see worker/README.md)
 app/src/debug/  component gallery, capability profiles, coach script switcher
 app/src/test/   state machine tests, screenshot tests
 design/study/   drawn reference for the viewfinder. Not app code
 ```
 
 ## Rules
-- **No `INTERNET` permission.** Remove it with `tools:node="remove"` and fail a test if the merged manifest has it. No API keys in the app, ever.
+- **Internet is for the coach only.** `INTERNET`, HTTPS only, and only our Worker's address, set in one build value. It arrives with the app side of checkpoint 3 (PR B). Until then the app has no internet permission and the test that enforces this stays. No other network use, no analytics.
+- **No keys anywhere in this repo,** which is public: not in the app, code, logs, tests or commits. The Groq key lives only in Cloudflare, as the secret `GROQ_API_KEY`. Never ask for it.
+- The picture goes to the coach only after a tap on "Find the shot", 1024 px at most, without location or other metadata. The Worker never stores or logs the picture, install ID, IP address or answer.
 - Permissions now: `CAMERA`, `VIBRATE`. Microphone and location are requested only when their feature is used.
 - The live CameraX preview is the only real camera work. Everything else goes through the four engine interfaces.
 - If camera access is refused, show the sample scene, labelled as a sample, and a way to turn the camera on.
@@ -53,7 +61,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 - Keep the camera view on screen under other full-screen views. A CameraX surface request can be used only once.
 
 ## Interim
-- Sample scenes appear only without camera access. There the flip button steps through them, and tapping the Look name steps through rough colour changes. The real picker is a carousel (checkpoint 3).
+- Sample scenes appear only without camera access. There the flip button steps through them, and tapping the Look name steps through rough colour changes. The real picker is a carousel (checkpoint 4).
 - A photo is a copy of a preview frame, kept in memory. The last-photo view shows it until the gallery exists.
 - Portrait and Night show the live picture and say what is missing. Night brightens the preview where the phone has low light boost.
 - Coach distances and hold time are tuned in the debug tools; defaults live in `CoachTuning`.
@@ -67,6 +75,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 ## Checking work
 - Screenshot every screen at 360x640, 412x915 and landscape, over bright, dark and busy scenes, and at 200% text.
 - `./gradlew testDebugUnitTest -Proborazzi.test.record=true` runs all tests and writes the images to `app/build/shots`.
+- Worker: `npm test` in `worker/` checks types, builds, and runs all tests. They never call a real AI.
 - **Open the images.** List what is weak, fix it, at least two rounds per screen. Then remove one thing.
 - Copy: sentence case, plain words, coach tips 3 to 7 words with one instruction.
 

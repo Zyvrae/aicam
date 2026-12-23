@@ -7,3 +7,10 @@ local.properties
 signing/*.keystore
 *.apk
 /out/
+
+# Worker secrets, never committed
+.dev.vars*
+.env*
+node_modules/
+.wrangler/
+worker/dist/

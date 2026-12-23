@@ -1,0 +1,42 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Must stay "aicam": the Worker's name in the Cloudflare account.
+  "name": "aicam",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+
+  "vars": {
+    // "off" stops scanning for everyone.
+    "SCANNING": "on",
+    // Scans per install per day. Resets at 00:00 UTC.
+    "DAILY_SCANS": 25,
+    "GROQ_MODEL": "qwen/qwen3.8-27b",
+    "WORKERS_AI_MODEL": "@cf/qwen/qwen3.8-27b",
+    // Milliseconds. The app gives up at 8000, upload included.
+    "GROQ_TIMEOUT_MS": 4000,
+    "TOTAL_TIMEOUT_MS": 6500
+  },
+  // The only secret is GROQ_API_KEY. It is set in the Cloudflare dashboard, never here.
+
+  "ai": { "binding": "AI" },
+
+  "ratelimits": [
+    // Per install, and per internet address (friends may share one).
+    { "name": "INSTALL_LIMIT", "namespace_id": "4101", "simple": { "limit": 4, "period": 60 } },
+    { "name": "ADDRESS_LIMIT", "namespace_id": "4102", "simple": { "limit": 10, "period": 60 } }
+  ],
+
+  // One tiny counter per install. It deletes itself at the end of the day.
+  "durable_objects": { "bindings": [{ "name": "ALLOWANCE", "class_name": "Allowance" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Allowance"] }],
+
+  // Our own short lines only. Invocation logs would record addresses and headers.
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  }
+}
