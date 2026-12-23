@@ -1,0 +1,41 @@
+# Plan
+
+## Screens
+1. **First run:** allow camera, align the frames once, done
+2. **Viewfinder:** Photo, Video, Portrait, Night, Pro, More; options tray; timer countdown; QR chip
+3. **Coach** (over the viewfinder): idle, scanning, guiding, almost, merged, ready, lost, nothing found, offline, limit reached
+4. **Photo view:** swipe, details, favourite, share, delete with undo
+5. **Editor:** Looks, Adjust, Crop, Frame
+6. **Gallery:** by day, pinch size, filters, empty state
+7. **Settings:** Coach, Capture, Video, Files, Feel, Privacy, About
+8. **Camera refused:** sample scene and a way to turn the camera on
+9. **Debug builds only:** component gallery, capability profiles, coach script, list of what is not wired
+
+## Components
+- **Base:** glow card, dot digits, dot scale, dot field, number text, icon set, haptics, shutter sound
+- **Controls:** ring, shutter, round button, pill with circle, toggle, segmented choice, peeking carousel, undo bar
+- **Finder:** live view, fixed and ghost frames, scan field, level, grid, focus point with sun handle, histogram, countdown, edge arrow
+- **Editor:** curve, colour mixer, crop frame
+
+## What I would change
+1. **The coach would lie on a live camera.** A scripted coach would say "Lighthouse" while you point at a sofa. Proposal: over the live view it says "Demo coach" where the subject name goes, and gives no light tips. Named subjects and tips play only on the sample scene.
+2. **The ghost can still be real.** Anchoring it with the phone's motion sensors makes aligning genuinely physical, though it will drift if you walk. Phones without a gyroscope use a simpler version.
+3. **3:4 does not fit a 360x640 phone.** The picture would leave about 90 dp for every control. There the top line becomes a side column.
+4. **"More" appears twice,** in the top line and the mode strip. The top one becomes an unlabelled options icon.
+5. **Scanning dots contradict "no dots on the photo".** I treat them as the one exception.
+6. **Dots gathering towards the subject** can only happen once the subject is known. During the wait the field drifts evenly; it gathers when the answer arrives.
+7. **Panorama, Slow motion, Time lapse, Document** have nothing behind them yet. They show only in the "everything" test profile.
+8. **QR reading needs a library.** This phase builds the chip only, with sample data in the debug screen.
+9. **Privacy text must match the build.** This phase says "nothing leaves your phone", because nothing does. Your wording arrives with the real coach.
+10. **Fake capture:** the shutter keeps the preview frame in memory so the thumbnail is what you saw. It is not saved, and the app says so.
+
+## Most likely to look generic
+Settings, the Adjust list and the gallery grid. Settings gets the uneven glow grid. Adjust is one ring plus a dotted row, not a stack of sliders. Gallery relies on spacing and dot-matrix day counts.
+
+## Checkpoints
+1. **Foundation and first look:** tokens, type, icons, ring, shutter, frames, haptics, component gallery, and the viewfinder in five states (idle, scanning, guiding, ready, recording) on sample scenes
+2. **Viewfinder and coach:** live preview, all modes, all coach states
+3. **Editor and gallery**
+4. **First run, settings, extras, accessibility, polish**
+
+The five states move into checkpoint 1 because the design update asks for them before anything else is styled.
