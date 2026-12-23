@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { maxBytes, scan, type Services } from "../src/scan.ts";
 import { good, idea, jpeg, reply, withIdea } from "./fixtures.ts";
@@ -151,7 +152,7 @@ test("bad requests never reach an AI or use up a scan", async () => {
     ["too_big", 413, request({ body: jpeg(768, 1024, maxBytes + 1) })],
     ["install_id", 400, request({ headers: { "x-install-id": "" } })],
     ["install_id", 400, request({ headers: { "x-install-id": "x".repeat(65) } })],
-    ...["", "shape=0.75&zoom=2", "shape=0.75&front=0&photo=12", "shape=0.75&front=0&photo=0x400", "shape=0.75&front=0&lens=3", "shape=0.75&front=0&lens=0.5&lens_photo=300x400", "shape=0.75&front=0&zoom=", "shape=0.75&front=0&think=high", "shape=0&zoom=2&front=0", "shape=NaN&zoom=2&front=0", "shape=0.75&zoom=0.5&front=0", "shape=0.75&zoom=1e9&front=0", "shape=0.75&zoom=2&front=yes", "shape=-1&zoom=2&front=0"]
+    ...["", "shape=0.75&zoom=2", "shape=0.75&front=0&photo=12", "shape=0.75&front=0&photo=0x400", "shape=0.75&front=0&lens=3", "shape=0.75&front=0&most=0", "shape=0.75&front=0&lens=0.5&lens_photo=300x400", "shape=0.75&front=0&zoom=", "shape=0.75&front=0&think=high", "shape=0&zoom=2&front=0", "shape=NaN&zoom=2&front=0", "shape=0.75&zoom=0.5&front=0", "shape=0.75&zoom=1e9&front=0", "shape=0.75&zoom=2&front=yes", "shape=-1&zoom=2&front=0"]
       .map((query): [string, number, Request] => ["numbers", 400, request({ query })]),
   ];
   for (const [why, status, r] of cases) {
@@ -250,6 +251,7 @@ test("the photo's size and a real lens decide the automatic zoom", async () => {
   assert.equal((await at("&photo=6000x8000")).zoom, 4);
   assert.equal((await at("&photo=3000x4000&lens=3&lens_photo=3000x4000")).zoom, 6);
   assert.equal((await at("&photo=6000x8000&zoom=1")).zoom, 1);
+  assert.equal((await at("&photo=6000x8000&most=3")).zoom, 3);
   // The zoom falls short, so walking closer is the right tip.
   assert.equal((await at("&photo=3000x4000")).tip, "Move closer to the cabin");
 });
@@ -272,4 +274,19 @@ test("only Groq's boxes are straightened", async () => {
   const r = () => request({ body: jpeg(512, 1024), query: "shape=0.5&front=0" });
   assert.deepEqual((await run(setup(both), r())).test.ideas[0].box, [500, 470, 860, 660]);
   assert.deepEqual((await run(setup({ ...both, groqKey: undefined }), r())).test.ideas[0].box, box);
+});
+
+test("the reply the app's tests read is what the Worker really says", async () => {
+  const ideas = [
+    { ...idea, box: [620, 250, 760, 400], tip: "Step left for softer light" },
+    { ...idea, subject: "Snowy hills", kind: "place", space: "wide", box: [0, 300, 950, 700], tip: "Straighten the horizon", tip_kind: "level" },
+    { ...idea, subject: "Pine tree", box: [100, 560, 210, 800], tip: "" },
+  ];
+  const t = setup({ groqKey: undefined, ai: { run: async () => reply({ ...good, ideas }) }, now: () => noon });
+  const res = await scan(request({ query: "shape=0.75&front=0&photo=3000x4000&most=8" }), t.s);
+  const got = await res.json();
+  const file = new URL("../../contract/scan.json", import.meta.url).pathname;
+  // After a wanted change: UPDATE=1 npm test
+  if (process.env.UPDATE) writeFileSync(file, JSON.stringify(got, null, 2) + "\n");
+  assert.deepEqual(got, JSON.parse(readFileSync(file, "utf8")));
 });

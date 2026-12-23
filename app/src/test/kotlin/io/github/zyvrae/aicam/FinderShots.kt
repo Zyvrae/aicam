@@ -85,7 +85,9 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
             state.focusAt(androidx.compose.ui.geometry.Offset(state.viewSize.width * .4f, state.viewSize.height * .45f), true)
             state.drag(androidx.compose.ui.geometry.Offset(0f, -50f * state.density))
         }
-        shoot("lastphoto") { state.qr = null; state.unfocus(); state.grid = false; state.take(); state.viewing = true }
+        shoot("firstuse") { state.unfocus(); state.qr = null; state.grid = false; runBlocking { state.show(Preset.FirstUse) } }
+        shoot("good") { runBlocking { state.show(Preset.AlreadyGood) } }
+        shoot("lastphoto") { runBlocking { state.show(Preset.Idle) }; state.qr = null; state.unfocus(); state.grid = false; state.take(); state.viewing = true }
         shoot("inuse") { state.viewing = false; camera.status = CameraStatus.InUse }
     }
 

@@ -3,12 +3,14 @@ package io.github.zyvrae.aicam
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.geometry.Offset
@@ -21,6 +23,11 @@ import io.github.zyvrae.aicam.engine.CoachEngine
 import io.github.zyvrae.aicam.engine.CoachFrame
 import io.github.zyvrae.aicam.engine.CoachTimeoutMs
 import io.github.zyvrae.aicam.engine.DeviceCapabilities
+import io.github.zyvrae.aicam.engine.Held
+import io.github.zyvrae.aicam.engine.Memory
+import io.github.zyvrae.aicam.engine.Saved
+import io.github.zyvrae.aicam.engine.live.readReply
+import io.github.zyvrae.aicam.screen.finder.Kept
 import io.github.zyvrae.aicam.engine.fake.CoachScript
 import io.github.zyvrae.aicam.screen.finder.Dial
 import io.github.zyvrae.aicam.screen.finder.FinderState
@@ -39,6 +46,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.json.JSONObject
+import java.io.File
+import java.time.ZonedDateTime
+import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -47,8 +58,8 @@ class FinderTest {
     @get:Rule val compose = createComposeRule()
     private lateinit var state: FinderState
 
-    private fun open(engine: CoachEngine? = null, camera: StillCamera? = null, onTurnOn: (() -> Unit)? = null) {
-        compose.setContent { Finder(engine = engine, camera = camera, now = { compose.mainClock.currentTime }, onTurnOn = onTurnOn) { state = it } }
+    private fun open(engine: CoachEngine? = null, camera: StillCamera? = null, store: StillStore? = StillStore(), memory: Memory = Memory.Short(), onTurnOn: (() -> Unit)? = null) {
+        compose.setContent { Finder(engine = engine, camera = camera, now = { compose.mainClock.currentTime }, onTurnOn = onTurnOn, store = store, memory = memory) { state = it } }
         compose.waitForIdle()
     }
     private fun pass(ms: Long) { compose.mainClock.advanceTimeBy(ms); compose.waitForIdle() }
@@ -73,11 +84,23 @@ class FinderTest {
     }
     private fun show(preset: Preset) { compose.runOnIdle { runBlocking { state.show(preset) } }; compose.waitForIdle() }
 
-    @Test fun `the app cannot reach the internet`() {
+    @Test fun `the app may only use the internet for the coach, and asks for nothing it does not need`() {
         val context: Context = RuntimeEnvironment.getApplication()
         val asked = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions.orEmpty()
-        assertFalse(Manifest.permission.INTERNET in asked)
-        assertTrue(asked.filter { it.startsWith("android.permission.") }.all { it == Manifest.permission.CAMERA || it == Manifest.permission.VIBRATE })
+        assertEquals(
+            setOf(Manifest.permission.CAMERA, Manifest.permission.VIBRATE, Manifest.permission.INTERNET),
+            asked.filter { it.startsWith("android.permission.") && it != Manifest.permission.WRITE_EXTERNAL_STORAGE }.toSet(),
+        )
+        val address = java.net.URI(BuildConfig.COACH_ADDRESS)
+        assertEquals("https", address.scheme)
+        val rules = context.resources.getXml(R.xml.network)
+        val hosts = mutableListOf<String>()
+        while (rules.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+            if (rules.eventType != org.xmlpull.v1.XmlPullParser.START_TAG) continue
+            if (rules.name.endsWith("-config") && rules.name != "network-security-config") assertFalse(rules.getAttributeBooleanValue(null, "cleartextTrafficPermitted", true))
+            if (rules.name == "domain") { rules.next(); hosts += rules.text }
+        }
+        assertEquals("only our Worker is trusted", listOf(address.host), hosts)
     }
 
     @Test fun `the shutter works in every coach state`() {
@@ -114,12 +137,12 @@ class FinderTest {
     @Test fun `drifting apart goes back to guiding, zooms out, and can merge again`() {
         open(camera = StillCamera())
         findAndMerge()
-        assertTrue(state.coachZoom.value > 1.3f)
+        assertEquals(1.87f, state.zoom.value, .02f)
         turn(200f, 0f)
         pass(100)
         assertEquals(CoachPhase.Guiding, state.coach.phase)
         pass(1000)
-        assertEquals(1f, state.coachZoom.value, .01f)
+        assertEquals(1f, state.zoom.value * state.coachZoom.value, .01f)
         assertEquals(1f, state.ghost.value, .01f)
         compose.runOnIdle { state.gap() }.let { turn(-it.x, -it.y) }
         until(CoachPhase.Ready, 3000)
@@ -144,7 +167,7 @@ class FinderTest {
         compose.onNodeWithContentDescription("Scan again").performClick()
         compose.mainClock.advanceTimeBy(600)
         assertEquals(CoachPhase.Scanning, state.coach.phase)
-        assertEquals("the coach looks at the whole view again", 1f, state.coachZoom.value, .05f)
+        assertEquals("the coach looks at the whole view again", 1f, state.zoom.value * state.coachZoom.value, .05f)
         compose.mainClock.autoAdvance = true
         // Nobody moved, so the new answer is already lined up.
         until(CoachPhase.Ready)
@@ -152,7 +175,7 @@ class FinderTest {
 
     @Test fun `the coach sees the current frame, live or not`() {
         val seen = mutableListOf<CoachFrame>()
-        open(engine = { seen += it; CoachResult.NothingFound }, camera = StillCamera())
+        open(engine = { seen += it; CoachResult.NothingFound() }, camera = StillCamera())
         tap("Find the shot")
         until(CoachPhase.NothingFound)
         assertTrue(seen.single().live)
@@ -165,9 +188,10 @@ class FinderTest {
         val words = mapOf(
             CoachScript.NothingFound to "No clear shot here", CoachScript.Offline to "No connection",
             CoachScript.LimitReached to "No scans left today", CoachScript.Failed to "That scan did not work",
+            CoachScript.TimedOut to "That took too long", CoachScript.SlowDown to "Too many scans", CoachScript.SwitchedOff to "Scanning is switched off",
         )
         words.forEach { (script, text) ->
-            compose.runOnIdle { state.scripted!!.script = script }
+            compose.runOnIdle { state.scripted.script = script }
             tap("Find the shot")
             until(CoachPhase.valueOf(script.name))
             says(text)
@@ -176,29 +200,21 @@ class FinderTest {
         }
     }
 
-    @Test fun `no answer in time counts as failed`() {
+    @Test fun `no answer in time is said`() {
         open()
-        compose.runOnIdle { state.scripted!!.script = CoachScript.NoAnswer }
+        compose.runOnIdle { state.scripted.script = CoachScript.NoAnswer }
         compose.mainClock.autoAdvance = false
         compose.onNodeWithContentDescription("Find the shot").performClick()
         compose.mainClock.advanceTimeBy(CoachTimeoutMs - 500)
         assertEquals(CoachPhase.Scanning, state.coach.phase)
         compose.mainClock.advanceTimeBy(1500)
-        assertEquals(CoachPhase.Failed, state.coach.phase)
+        assertEquals(CoachPhase.TimedOut, state.coach.phase)
     }
 
     @Test fun `an engine that throws counts as failed`() {
         open(engine = { error("broken") })
         tap("Find the shot")
         until(CoachPhase.Failed)
-    }
-
-    @Test fun `a one lens phone is never zoomed past 2x by the coach, however small the subject`() {
-        open(engine = { CoachResult.Found(CoachTarget(410f, 390f, 60f, null, null)) }, camera = StillCamera(capabilities = DeviceCapabilities.Budget))
-        // Phones without a gyroscope follow the picture instead; the test moves it by hand.
-        findAndMerge()
-        assertTrue("${state.zoom.value * state.coachZoom.value}", state.zoom.value * state.coachZoom.value in 1.5f..2.001f)
-        compose.onNodeWithContentDescription("Cancel").assertDoesNotExist()
     }
 
     @Test fun `the camera is told about zoom, focus, light and manual values`() {
@@ -211,6 +227,11 @@ class FinderTest {
         compose.waitForIdle()
         assertEquals(Offset(200f, 300f) to true, camera.lastFocus)
         assertTrue(camera.lastExposure > 0)
+        says("Focus and brightness locked")
+        compose.runOnIdle { state.unfocus(); camera.holds = Held(focus = true); state.focusAt(Offset(200f, 300f), lock = true); state.drag(Offset(0f, -60f * state.density)) }
+        says("Focus locked")
+        compose.runOnIdle { camera.holds = Held(); state.focusAt(Offset(200f, 300f), lock = true); state.drag(Offset(0f, -60f * state.density)) }
+        compose.onNodeWithText("locked", substring = true, useUnmergedTree = true).assertDoesNotExist()
         tap("Turn the light on")
         assertTrue(camera.torch)
         compose.runOnIdle { state.choose(Mode.Night) }
@@ -272,15 +293,220 @@ class FinderTest {
         assertEquals(1, asked)
     }
 
-    @Test fun `the last photo opens and closes, and says it is not saved`() {
-        open(camera = StillCamera())
-        compose.onNode(hasContentDescription("Open the last photo", substring = true)).assertDoesNotExist()
+    @Test fun `the last photo is the saved one, and can be deleted`() {
+        val store = StillStore()
+        open(camera = StillCamera(), store = store)
+        compose.onNodeWithContentDescription("Open the last photo").assertDoesNotExist()
         tap("Take photo")
         pass(600)
-        compose.onNode(hasContentDescription("Open the last photo", substring = true)).performClick()
-        says("Not saved. It is gone when you close the app.")
+        assertEquals(1, store.photos.size)
+        assertEquals(Kept.Saved, state.shot?.kept)
+        tap("Take photo")
+        pass(600)
+        tap("Open the last photo")
+        compose.onNodeWithContentDescription("Share").assertExists()
+        tap("Delete")
+        says("Delete this photo from your phone?")
+        tap("Keep")
+        assertEquals(2, store.photos.size)
+        tap("Delete"); tap("Delete")
+        assertEquals("the one before is next", store.photos.keys.single(), state.shot?.saved)
+        assertFalse(state.viewing)
+        compose.runOnIdle { state.viewing = true }
+        compose.waitForIdle()
         tap("Back to the camera")
         assertFalse(state.viewing)
+    }
+
+    @Test fun `a sample is never saved, and says so`() {
+        val store = StillStore()
+        open(store = store)
+        tap("Take photo")
+        pass(600)
+        tap("Open the last photo")
+        says("A sample, not saved")
+        compose.onNodeWithContentDescription("Share").assertDoesNotExist()
+        assertTrue(store.photos.isEmpty())
+    }
+
+    @Test fun `a photo that cannot be saved is said`() {
+        val store = StillStore().apply { full = true }
+        val camera = StillCamera()
+        open(camera = camera, store = store)
+        tap("Take photo")
+        says("Photo not saved. Is the phone full?")
+        assertEquals(Kept.Failed, state.shot?.kept)
+        store.full = false; camera.broken = true
+        tap("Take photo")
+        assertEquals(Kept.Failed, state.shot?.kept)
+    }
+
+    @Test fun `the newest photo is on the button after a restart, and leaves with its file`() {
+        val store = StillStore()
+        store.photos[Saved(android.net.Uri.parse("content://test/old"))] = android.graphics.Bitmap.createBitmap(30, 40, android.graphics.Bitmap.Config.ARGB_8888)
+        open(camera = StillCamera(), store = store)
+        compose.runOnIdle { runBlocking { state.recall() } }
+        assertEquals(Kept.Saved, state.shot?.kept)
+        store.photos.clear()
+        compose.runOnIdle { runBlocking { state.recall() } }
+        assertNull(state.shot)
+    }
+
+    /** The Worker's own reply, from the file its tests produce. */
+    private fun ideas() = (readReply(JSONObject(File("../contract/scan.json").readText()), ZonedDateTime.now()) as CoachResult.Found).ideas
+    private fun crop(i: Int) = JSONObject(File("../contract/scan.json").readText()).getJSONArray("ideas").getJSONObject(i).getJSONObject("crop").let { c ->
+        listOf("x", "y", "width", "height").map { c.getDouble(it).toFloat() }
+    }
+    private fun answering() = CoachEngine { CoachResult.Found(ideas()) }
+
+    /** The part of the scanned picture on screen now, as shares of it. */
+    private fun onScreen(): List<Float> {
+        val z = state.zoom.value * state.coachZoom.value
+        val x = .5f + state.pan.x / 396f
+        val y = .5f + state.pan.y / 528f
+        return listOf(x - .5f / z, y - .5f / z, 1 / z, 1 / z)
+    }
+
+    @Test fun `ready shows exactly the crop the worker sent, for every idea`() {
+        val camera = StillCamera()
+        open(answering(), camera)
+        tap("Find the shot")
+        until(CoachPhase.Guiding)
+        (0..2).forEach { i ->
+            pass(600)
+            compose.runOnIdle { state.gap() }.let { turn(-it.x, -it.y) }
+            until(CoachPhase.Ready, 3000)
+            onScreen().zip(crop(i)).forEach { (a, b) -> assertEquals("idea $i", b, a, .004f) }
+            assertEquals("and the camera was told", 1 / crop(i)[2], camera.lastZoom, .01f)
+            tap("Another idea, showing ${i + 1} of 3")
+        }
+        assertEquals("comes round", 0, state.coach.index)
+        assertEquals("one scan was enough", CoachPhase.Guiding, state.coach.phase)
+    }
+
+    private fun near(a: Bitmap, b: Bitmap): Float {
+        val s = Bitmap.createScaledBitmap(a, 60, 80, true); val t = Bitmap.createScaledBitmap(b, 60, 80, true)
+        var sum = 0L
+        for (y in 0 until 80) for (x in 0 until 60) for (shift in listOf(0, 8, 16)) sum += abs((s.getPixel(x, y) shr shift and 255) - (t.getPixel(x, y) shr shift and 255))
+        return sum / (60f * 80 * 3)
+    }
+
+    private fun savedMatches(front: Boolean, turn: Int) {
+        val store = StillStore()
+        val camera = StillCamera().apply { this.front = front; this.turn = turn }
+        lateinit var seen: Bitmap
+        // In the middle, as this pretend camera cannot turn.
+        open({ seen = it.picture; CoachResult.Found(listOf(CoachTarget(.5f, .5f, 2.2f, "Apples", null))) }, camera, store)
+        tap("Find the shot")
+        until(CoachPhase.Ready)
+        tap("Take photo, the shot is ready".takeIf { n -> compose.onAllNodes(hasContentDescription(n)).fetchSemanticsNodes().isNotEmpty() } ?: shutterName())
+        pass(800)
+        val got = store.photos.values.single()
+        val z = 2.2f
+        val want = Bitmap.createBitmap(seen, (seen.width * (.5f - .5f / z)).toInt(), (seen.height * (.5f - .5f / z)).toInt(), (seen.width / z).toInt(), (seen.height / z).toInt())
+        assertEquals("shape", state.viewSize.width / state.viewSize.height, got.width.toFloat() / got.height, .01f)
+        assertTrue("differs by ${near(got, want)}", near(got, want) < 6f)
+        val flipped = Bitmap.createBitmap(want, 0, 0, want.width, want.height, android.graphics.Matrix().apply { postScale(-1f, 1f) }, false)
+        assertTrue("the test can tell a mirrored one", near(got, flipped) > 12f)
+        assertEquals("and the view is wide again", 1f, state.zoom.value * state.coachZoom.value, .02f)
+    }
+    private fun shutterName() = compose.onNode(hasContentDescription("Take photo", substring = true)).fetchSemanticsNode().config[SemanticsProperties.ContentDescription].first()
+
+    @Test fun `the saved photo is what ready showed`() = savedMatches(front = false, turn = 90)
+    @Test fun `the saved selfie is what ready showed`() = savedMatches(front = true, turn = 270)
+    @Test fun `the saved photo is what ready showed, held sideways`() {
+        RuntimeEnvironment.setQualifiers("w915dp-h412dp-land-xhdpi")
+        savedMatches(front = false, turn = 0)
+    }
+
+    @Test fun `the user's zoom wins over the coach's`() {
+        open(answering(), StillCamera())
+        findAndMerge()
+        compose.runOnIdle { state.pinch(1.5f) }
+        pass(600)
+        val mine = 1.5f / crop(0)[2]
+        assertEquals(mine, state.zoom.value, .03f)
+        assertEquals(CoachPhase.Ready, state.coach.phase)
+        turn(400f, 0f)
+        pass(1000)
+        assertEquals("drifting apart does not take it away", mine, state.zoom.value, .03f)
+        compose.runOnIdle { state.gap() }.let { turn(-it.x, -it.y) }
+        until(CoachPhase.Ready, 3000)
+        assertEquals("nor does coming back", mine, state.zoom.value, .03f)
+    }
+
+    @Test fun `without auto zoom the zoom stays where the user left it`() {
+        val seen = mutableListOf<CoachFrame>()
+        val memory = Memory.Short(autoZoom = false)
+        open({ seen += it; CoachResult.Found(listOf(CoachTarget(.8f, .5f, 2f, "Tree", null))) }, StillCamera(), memory = memory)
+        compose.runOnIdle { state.pinch(2f) }
+        compose.waitForIdle()
+        findAndMerge()
+        assertFalse(seen.single().autoZoom)
+        assertEquals("photo as large as what is left at 2x", 1500, seen.single().photo!!.width)
+        assertEquals(2f, state.zoom.value * state.coachZoom.value, .02f)
+        compose.runOnIdle { state.chooseAutoZoom(true) }
+        pass(600)
+        assertTrue(memory.autoZoom)
+        assertEquals("turned on, it goes to the crop", 4f, state.zoom.value, .05f)
+    }
+
+    @Test fun `a view that is already good goes straight to ready and says so`() {
+        open({ CoachResult.Found(listOf(CoachTarget(.5f, .5f, 1f, "Sea", "Hold still", good = true))) }, StillCamera())
+        tap("Find the shot")
+        until(CoachPhase.Ready, 3000)
+        says("Already a good shot"); says("Hold still")
+        assertEquals(1f, state.zoom.value, .001f)
+    }
+
+    @Test fun `movement counts from the moment of the picture, not of the answer`() {
+        val go = kotlinx.coroutines.CompletableDeferred<Unit>()
+        open({ go.await(); CoachResult.Found(ideas()) }, StillCamera())
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithContentDescription("Find the shot").performClick()
+        compose.mainClock.advanceTimeBy(1500)
+        assertEquals(Offset.Zero, state.pan)
+        turn(-40f, 0f)
+        go.complete(Unit)
+        compose.mainClock.autoAdvance = true
+        until(CoachPhase.Guiding)
+        val c = crop(0)
+        val s = state.scale()
+        assertEquals((c[0] + c[2] / 2 - .5f) * state.viewSize.width - 40f, state.gap().x * state.viewSize.width / (396f * s), 3f)
+    }
+
+    @Test fun `the first scan asks once, and only once agreed is a picture sent`() {
+        var scans = 0
+        val memory = Memory.Short(told = false)
+        open({ scans++; CoachResult.NothingFound() }, StillCamera(), memory = memory)
+        val line = "A small copy of this view is sent to an AI to find the shot. AI Cam does not store it."
+        tap("Find the shot"); says(line)
+        tap("Not now")
+        assertEquals(0, scans); assertFalse(memory.told); assertEquals(CoachPhase.Idle, state.coach.phase)
+        tap("Take photo")
+        tap("Find the shot"); tap("Continue")
+        until(CoachPhase.NothingFound)
+        pass(8000)
+        tap("Find the shot")
+        compose.onNodeWithText(line, useUnmergedTree = true).assertDoesNotExist()
+        assertTrue(scans in 1..2 && memory.told)
+    }
+
+    @Test fun `both answers to the first question are in sight at 200 percent text`() {
+        RuntimeEnvironment.setQualifiers("w360dp-h640dp-xhdpi")
+        RuntimeEnvironment.setFontScale(2f)
+        open({ CoachResult.NothingFound() }, StillCamera(), memory = Memory.Short(told = false))
+        tap("Find the shot")
+        compose.onNodeWithContentDescription("Continue").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Not now").assertIsDisplayed()
+    }
+
+    @Test fun `another picture shape ends the coach, whose crop was for the old one`() {
+        open(answering(), StillCamera())
+        findAndMerge()
+        compose.runOnIdle { state.ratio = io.github.zyvrae.aicam.screen.finder.Ratio.Square }
+        compose.waitForIdle()
+        assertEquals(CoachPhase.Idle, state.coach.phase)
     }
 
     private fun touchTargets(qualifiers: String) {
@@ -310,12 +536,16 @@ class FinderTest {
     @Test fun `targets are 48 dp in landscape`() = touchTargets("w915dp-h412dp-land-xhdpi")
     @Test fun `targets are 48 dp in small landscape`() = touchTargets("w640dp-h360dp-land-xhdpi")
 
-    @Test fun `no subject is ever named over the live camera`() {
-        open(camera = StillCamera())
+    @Test fun `names come from the ai, and made-up answers over the live camera say so`() {
+        open(answering(), StillCamera())
         tap("Find the shot")
         until(CoachPhase.Guiding)
-        says("Demo coach")
+        says("Red cabin")
+        compose.runOnIdle { state.cancelCoach(); state.scripting = true }
+        compose.waitForIdle()
+        tap("Find the shot")
+        until(CoachPhase.Guiding)
+        says("Made-up answer")
         assertNull(state.coach.target?.subject)
-        assertNull(state.coach.target?.tip)
     }
 }

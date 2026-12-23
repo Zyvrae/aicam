@@ -2,21 +2,29 @@ package io.github.zyvrae.aicam.coach
 
 import kotlin.math.abs
 
-/** Where the photo is, in scene units. [subject] and [tip] are null when nothing may be named, as over a live camera. */
-data class CoachTarget(val x: Float, val y: Float, val size: Float, val subject: String?, val tip: String?)
+/**
+ * One photo to take. [x] and [y] are the middle of the crop as shares of the picture the coach saw, and [zoom] is how
+ * much closer than that picture it is. [good] means the view as it was is already that photo.
+ */
+data class CoachTarget(val x: Float, val y: Float, val zoom: Float, val subject: String?, val tip: String?, val good: Boolean = false)
 
 /** What the coach can answer. */
 sealed interface CoachResult {
-    data class Found(val target: CoachTarget) : CoachResult
-    data object NothingFound : CoachResult
+    /** Best first, never empty. */
+    data class Found(val ideas: List<CoachTarget>) : CoachResult
+    data class NothingFound(val tip: String? = null) : CoachResult
     data object Offline : CoachResult
     /** [again] says in words when it works again, such as "tomorrow at 9:00". */
     data class LimitReached(val again: String) : CoachResult
     data object Failed : CoachResult
+    data object TimedOut : CoachResult
+    /** Too many scans in a minute. */
+    data object SlowDown : CoachResult
+    data object SwitchedOff : CoachResult
 }
 
 enum class CoachPhase {
-    Idle, Scanning, Gathering, Guiding, Almost, Merged, Ready, Lost, NothingFound, Offline, LimitReached, Failed;
+    Idle, Scanning, Gathering, Guiding, Almost, Merged, Ready, Lost, NothingFound, Offline, LimitReached, Failed, TimedOut, SlowDown, SwitchedOff;
 
     /** The coach has a subject and follows it. */
     val tracking get() = this in Guiding..Lost
@@ -41,11 +49,13 @@ data class CoachTuning(
 }
 
 data class CoachState(
-    val phase: CoachPhase = CoachPhase.Idle, val target: CoachTarget? = null,
+    val phase: CoachPhase = CoachPhase.Idle, val ideas: List<CoachTarget> = emptyList(), val index: Int = 0,
     /** When the frames came together, while they still are. */
     val closeSince: Long? = null,
-    val again: String? = null,
+    /** The AI's advice when it found nothing, or when a used up limit is back. */
+    val note: String? = null,
 ) {
+    val target get() = ideas.getOrNull(index)
     val active get() = phase != CoachPhase.Idle
 }
 
@@ -54,6 +64,8 @@ sealed interface CoachEvent {
     data object Cancel : CoachEvent
     data class Answered(val result: CoachResult) : CoachEvent
     data object Gathered : CoachEvent
+    /** Show the next idea from the same scan. After the last comes the first. */
+    data object Next : CoachEvent
     /** Sent steadily while tracking. [inView] is whether the middle of the subject is on screen. */
     data class Distance(val dp: Float, val atMs: Long, val inView: Boolean = true) : CoachEvent
     data object Zoomed : CoachEvent
@@ -65,13 +77,18 @@ fun CoachState.on(event: CoachEvent, tuning: CoachTuning = CoachTuning()): Coach
     CoachEvent.Find -> if (phase == CoachPhase.Idle || phase == CoachPhase.Ready || phase.message) CoachState(CoachPhase.Scanning) else this
     CoachEvent.Cancel, CoachEvent.Shot -> if (active) CoachState() else this
     is CoachEvent.Answered -> if (phase != CoachPhase.Scanning) this else when (val r = event.result) {
-        is CoachResult.Found -> CoachState(CoachPhase.Gathering, r.target)
-        CoachResult.NothingFound -> CoachState(CoachPhase.NothingFound)
+        is CoachResult.Found -> if (r.ideas.isEmpty()) CoachState(CoachPhase.Failed) else CoachState(CoachPhase.Gathering, r.ideas)
+        is CoachResult.NothingFound -> CoachState(CoachPhase.NothingFound, note = r.tip)
         CoachResult.Offline -> CoachState(CoachPhase.Offline)
-        is CoachResult.LimitReached -> CoachState(CoachPhase.LimitReached, again = r.again)
+        is CoachResult.LimitReached -> CoachState(CoachPhase.LimitReached, note = r.again)
         CoachResult.Failed -> CoachState(CoachPhase.Failed)
+        CoachResult.TimedOut -> CoachState(CoachPhase.TimedOut)
+        CoachResult.SlowDown -> CoachState(CoachPhase.SlowDown)
+        CoachResult.SwitchedOff -> CoachState(CoachPhase.SwitchedOff)
     }
-    CoachEvent.Gathered -> if (phase == CoachPhase.Gathering) copy(phase = CoachPhase.Guiding) else this
+    // A view that is already good needs no guiding.
+    CoachEvent.Gathered -> if (phase == CoachPhase.Gathering) copy(phase = if (target?.good == true) CoachPhase.Merged else CoachPhase.Guiding) else this
+    CoachEvent.Next -> if (phase.tracking && ideas.size > 1) CoachState(CoachPhase.Guiding, ideas, (index + 1) % ideas.size) else this
     is CoachEvent.Distance -> moved(event, tuning)
     CoachEvent.Zoomed -> if (phase == CoachPhase.Merged) copy(phase = CoachPhase.Ready) else this
 }

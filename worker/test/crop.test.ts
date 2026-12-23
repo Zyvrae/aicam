@@ -156,3 +156,24 @@ test("overlap tells the same photo from another", () => {
   assert.equal(overlap(c, { ...c, x: 0.5 }), 0);
   near(overlap(c, { x: 0, y: 0, width: 1, height: 1 }), 0.25);
 });
+
+test("the crop never shows what lies outside the picture, unless zoom is off", () => {
+  for (const kind of kinds) for (const space of spaces) for (const placement of placements)
+    for (const box of [[0, 0, 80, 90], [900, 850, 1000, 1000], [0, 300, 300, 900], [600, 0, 1000, 400]] as Subject["box"][]) {
+      const s = subject(box, { kind, space, placement });
+      const { crop: c } = findCrop(s, 0.75, 0.75, auto(12e6));
+      assert.ok(c.x >= -1e-4 && c.y >= -1e-4 && c.x + c.width <= 1.0001 && c.y + c.height <= 1.0001, JSON.stringify({ s, c }));
+    }
+  // With zoom off, turning the phone is all that is left.
+  assert.ok(findCrop(subject([800, 400, 1000, 600]), 0.75, 0.75, set(1)).crop.x > 0.2);
+});
+
+test("a large subject in the wrong place gets a small zoom to put it right", () => {
+  const s = subject([500, 200, 980, 700]);
+  const shot = findCrop(s, 0.75, 0.75, auto(12e6));
+  assert.ok(shot.zoom > 1.1 && shot.zoom <= 1.35, `${shot.zoom}`);
+  assert.equal(shot.alreadyGood, false);
+  // One that fills the view already is left alone, and so is a wide view.
+  assert.equal(findCrop(subject([100, 100, 1000, 900]), 0.75, 0.75, auto(12e6)).zoom, 1);
+  assert.equal(findCrop(subject([500, 200, 980, 700], { kind: "place", space: "wide" }), 0.75, 0.75, auto(12e6)).zoom, 1);
+});

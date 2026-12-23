@@ -53,7 +53,7 @@ internal fun PhoneMotion(state: FinderState) {
             val dt = if (last[0] == 0L) 0f else ((e.timestamp - last[0]) / 1e9f).coerceIn(0f, .05f)
             last[0] = e.timestamp
             val (pitch, yaw) = view.upright(e.values)
-            state.turned(yaw * dt, pitch * dt)
+            state.turned(yaw * dt, pitch * dt, e.timestamp)
         }
     } else if (state.live) {
         val scope = rememberCoroutineScope()
@@ -61,7 +61,8 @@ internal fun PhoneMotion(state: FinderState) {
             val motion = PictureMotion()
             val watcher = { g: io.github.zyvrae.aicam.engine.LumaGrid ->
                 val (x, y) = motion.follow(g)
-                if (x != 0f || y != 0f) scope.launch { state.drifted(x, y) }
+                val at = g.at
+                if (x != 0f || y != 0f) scope.launch { state.drifted(x, y, at) }
                 Unit
             }
             val camera = state.camera

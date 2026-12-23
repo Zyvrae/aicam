@@ -1,0 +1,118 @@
+package io.github.zyvrae.aicam.engine.live
+
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.graphics.BitmapFactory
+import android.media.ExifInterface
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.MediaStore.Images.Media
+import io.github.zyvrae.aicam.engine.Film
+import io.github.zyvrae.aicam.engine.PhotoStore
+import io.github.zyvrae.aicam.engine.Saved
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+
+private const val Folder = "AI Cam"
+
+/** The phone's own gallery, folder `Pictures/AI Cam`. One photo at a time, as a full one takes a lot of memory. */
+class Gallery(private val context: Context, private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)) : PhotoStore {
+    private val files get() = context.contentResolver
+    private val modern = Build.VERSION.SDK_INT >= 29
+    private val shelf: Uri = if (modern) Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else Media.EXTERNAL_CONTENT_URI
+
+    override suspend fun save(film: Film, aspect: Float): Saved? {
+        val taken = System.currentTimeMillis()
+        val clock = LocalDateTime.now()
+        return withContext(io + NonCancellable) {
+            var uri: Uri? = null
+            // Finished here first, so the gallery never holds half a photo.
+            val draft = File(context.cacheDir, "photo.jpg")
+            try {
+                val picture = develop(film, aspect) ?: return@withContext null
+                val values = ContentValues().apply {
+                    val name = "AICam_" + clock.format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS")) + ".jpg"
+                    put(Media.DISPLAY_NAME, name)
+                    put(Media.MIME_TYPE, "image/jpeg")
+                    put(Media.DATE_TAKEN, taken)
+                    put(Media.WIDTH, picture.width)
+                    put(Media.HEIGHT, picture.height)
+                    if (modern) { put(Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$Folder"); put(Media.IS_PENDING, 1) }
+                    else @Suppress("DEPRECATION") {
+                        val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), Folder).apply { mkdirs() }
+                        put(Media.DATA, File(folder, name).path)
+                    }
+                }
+                fun write() = draft.outputStream().use { if (!picture.compress(Bitmap.CompressFormat.JPEG, 95, it)) throw IOException("not written") }
+                write()
+                // Missing details are no reason to lose the photo. A failed try may have spoiled the file, so write it again.
+                if (runCatching { describe(draft, film.jpeg, clock) }.isFailure) write()
+                picture.recycle()
+                uri = files.insert(shelf, values) ?: return@withContext null
+                files.openOutputStream(uri)?.use { to -> draft.inputStream().use { it.copyTo(to) } } ?: throw IOException("not opened")
+                if (modern) files.update(uri, ContentValues().apply { put(Media.IS_PENDING, 0) }, null, null)
+                Saved(uri)
+            } catch (e: Exception) {
+                // No room, no permission, or no card. Leave nothing half written.
+                uri?.let { runCatching { files.delete(it, null, null) } }
+                null
+            } finally { draft.delete() }
+        }
+    }
+
+    /** Time and camera settings, copied by name, so a place can never come along. */
+    private fun describe(photo: File, jpeg: ByteArray, clock: LocalDateTime) {
+        val from = ExifInterface(jpeg.inputStream())
+        val to = ExifInterface(photo.path)
+        Copied.forEach { tag -> from.getAttribute(tag)?.let { to.setAttribute(tag, it) } }
+        val time = clock.format(DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss"))
+        listOf(ExifInterface.TAG_DATETIME, ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_DATETIME_DIGITIZED).forEach { to.setAttribute(it, time) }
+        to.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+        to.setAttribute(ExifInterface.TAG_SOFTWARE, "AI Cam")
+        to.saveAttributes()
+    }
+
+    override suspend fun latest(): Saved? = withContext(io) {
+        val (where, what) = if (modern) "${Media.RELATIVE_PATH} = ?" to "${Environment.DIRECTORY_PICTURES}/$Folder/"
+        else @Suppress("DEPRECATION") ("${Media.DATA} LIKE ?" to "%/${Environment.DIRECTORY_PICTURES}/$Folder/%")
+        // Without permission on old phones this throws; there is then nothing to show.
+        runCatching {
+            files.query(shelf, arrayOf(Media._ID), where, arrayOf(what), "${Media.DATE_TAKEN} DESC, ${Media._ID} DESC")
+                ?.use { if (it.moveToFirst()) Saved(ContentUris.withAppendedId(shelf, it.getLong(0))) else null }
+        }.getOrNull()
+    }
+
+    override suspend fun open(photo: Saved, side: Int): Bitmap? = withContext(io) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 28) ImageDecoder.decodeBitmap(ImageDecoder.createSource(files, photo.uri)) { decoder, info, _ ->
+                decoder.setTargetSampleSize((minOf(info.size.width, info.size.height) / side).coerceAtLeast(1))
+            } else {
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                files.openInputStream(photo.uri)?.use { BitmapFactory.decodeStream(it, null, o) }
+                val read = BitmapFactory.Options().apply { inSampleSize = (minOf(o.outWidth, o.outHeight) / side).coerceAtLeast(1) }
+                files.openInputStream(photo.uri)?.use { BitmapFactory.decodeStream(it, null, read) }
+            }
+        }.getOrNull()
+    }
+
+    override suspend fun delete(photo: Saved): Boolean = withContext(io) { runCatching { files.delete(photo.uri, null, null) > 0 }.getOrDefault(false) }
+
+    private companion object {
+        @Suppress("DEPRECATION")
+        val Copied = listOf(
+            ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL, ExifInterface.TAG_EXPOSURE_TIME, ExifInterface.TAG_F_NUMBER,
+            ExifInterface.TAG_ISO_SPEED_RATINGS, ExifInterface.TAG_FOCAL_LENGTH, ExifInterface.TAG_FLASH, ExifInterface.TAG_WHITE_BALANCE,
+        )
+    }
+}

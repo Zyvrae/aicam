@@ -12,6 +12,9 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Range
 import android.util.Size
 import androidx.annotation.OptIn
@@ -28,6 +31,8 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
@@ -54,15 +59,23 @@ import io.github.zyvrae.aicam.engine.CameraEngine
 import io.github.zyvrae.aicam.engine.CameraStats
 import io.github.zyvrae.aicam.engine.CameraStatus
 import io.github.zyvrae.aicam.engine.DeviceCapabilities
+import io.github.zyvrae.aicam.engine.Film
+import io.github.zyvrae.aicam.engine.Glimpse
+import io.github.zyvrae.aicam.engine.Held
+import io.github.zyvrae.aicam.engine.LongLens
 import io.github.zyvrae.aicam.engine.LumaGrid
 import io.github.zyvrae.aicam.engine.Manual
 import io.github.zyvrae.aicam.engine.ManualControls
 import io.github.zyvrae.aicam.engine.WhiteBalance
 import io.github.zyvrae.aicam.engine.detectLenses
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlin.math.abs
 import kotlin.math.hypot
 
 /** What CameraX says, in the finder's words. */
@@ -86,17 +99,27 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     override var front by mutableStateOf(false); private set
     override var stats by mutableStateOf(CameraStats()); private set
     override var focal = 1.05f; private set
+    override var photo by mutableStateOf<Size?>(null); private set
+    override var held by mutableStateOf(Held()); private set
     @Volatile override var watcher: ((LumaGrid) -> Unit)? = null
 
     private var request by mutableStateOf<SurfaceRequest?>(null)
     private val transformer = MutableCoordinateTransformer()
     private val main = ContextCompat.getMainExecutor(context)
+    private val later = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
-    private val wanted = AtomicReference<CompletableDeferred<Bitmap?>?>(null)
+    private val wanted = AtomicReference<CompletableDeferred<Glimpse?>?>(null)
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
     private var preview: Preview? = null
     private var analysis: ImageAnalysis? = null
+    private var capture: ImageCapture? = null
+    private var manual = Manual()
+    private var lightHeld = false
+    private var canHoldLight = false
+    private var focusTurn = 0
+    /** Frames may be stamped with a clock that stops while the phone sleeps. Then this is how far it lags. */
+    @Volatile private var ownClock = false
     private var watched: CameraInfo? = null
     private val counter = FrameCounter { main.execute { stats = it.copy(size = stats.size) } }
     @Volatile private var lastIso = 400
@@ -119,7 +142,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
 
     fun close() {
         watched?.cameraState?.removeObserver(stateObserver)
-        provider?.unbind(*listOfNotNull(preview, analysis).toTypedArray())
+        provider?.unbind(*listOfNotNull(preview, analysis, capture).toTypedArray())
         worker.shutdown()
     }
 
@@ -151,13 +174,19 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
                 request = it
             }
         }
-        val eye = ImageAnalysis.Builder().setResolutionSelector(size(960, 720))
+        val eye = ImageAnalysis.Builder().setResolutionSelector(size(1280, 960))
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
+        // The largest size the camera takes at its normal speed.
+        val still = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setJpegQuality(97).setResolutionSelector(
+            ResolutionSelector.Builder().setAspectRatioStrategy(shape).setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY).build(),
+        ).build()
         val mirrored = front
         eye.setAnalyzer(worker) { look(it, mirrored) }
         try {
-            val cam = p.bindToLifecycle(owner, if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA, pre, eye)
-            camera = cam; preview = pre; analysis = eye
+            val cam = p.bindToLifecycle(owner, if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA, pre, eye, still)
+            camera = cam; preview = pre; analysis = eye; capture = still
+            lightHeld = false; held = Held(); manual = Manual()
+            photo = still.resolutionInfo?.resolution?.let { Size(maxOf(it.width, it.height), minOf(it.width, it.height)) }
             capabilities = read(cam.cameraInfo, back, selfie)
             watched = cam.cameraInfo
             cam.cameraInfo.cameraState.observe(owner, stateObserver)
@@ -172,7 +201,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         wanted.getAndSet(null)?.let { ask ->
             ask.complete(runCatching {
                 val raw = it.toBitmap()
-                if (turn == 0) raw else Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(turn.toFloat()) }, true)
+                Glimpse(if (turn == 0) raw else Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(turn.toFloat()) }, true), taken(it))
             }.getOrNull())
         }
         val watch = watcher ?: return@use
@@ -180,12 +209,43 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         val grid = if (upright) portrait ?: LumaGrid(96, 128).also { g -> portrait = g } else landscape ?: LumaGrid(128, 96).also { g -> landscape = g }
         val plane = it.planes[0]
         grid.fill(plane.buffer, plane.rowStride, it.width, it.height, turn, mirrored)
+        grid.at = taken(it)
         watch(grid)
     }
 
-    override suspend fun grab(): Bitmap? {
+    /** When the frame was taken, on the clock the motion sensors use. */
+    private fun taken(image: ImageProxy): Long {
+        val now = SystemClock.elapsedRealtimeNanos()
+        val at = image.imageInfo.timestamp + if (ownClock) now - System.nanoTime() else 0
+        // A phone that mixes up its clocks would throw the ghost far off. Now is close enough.
+        return if (now - at in 0..1_000_000_000L) at else now
+    }
+
+    override suspend fun shoot(): Film? {
+        val still = capture ?: return null
         if (status != CameraStatus.Running) return null
-        val ask = CompletableDeferred<Bitmap?>()
+        val mirror = front
+        return withTimeoutOrNull(10_000) {
+            suspendCancellableCoroutine { wait ->
+                still.takePicture(worker, object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        val film = runCatching {
+                            image.use {
+                                val data = it.planes[0].buffer
+                                Film(ByteArray(data.remaining()).also(data::get), it.imageInfo.rotationDegrees, mirror)
+                            }
+                        }.getOrNull()
+                        if (wait.isActive) wait.resume(film)
+                    }
+                    override fun onError(e: ImageCaptureException) { if (wait.isActive) wait.resume(null) }
+                })
+            }
+        }
+    }
+
+    override suspend fun grab(): Glimpse? {
+        if (status != CameraStatus.Running) return null
+        val ask = CompletableDeferred<Glimpse?>()
         wanted.getAndSet(ask)?.complete(null)
         return withTimeoutOrNull(1_500) { ask.await() }
     }
@@ -199,7 +259,16 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         val min = zoom?.minZoomRatio ?: 1f
         val max = (zoom?.maxZoomRatio ?: 1f).coerceAtMost(10f)
         val own = info.intrinsicZoomRatio.takeIf { it > 0 } ?: 1f
-        val angles = info.physicalCameraInfos.map { it.intrinsicZoomRatio }.filter { it > 0 }.map { it / own }
+        ownClock = get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) != CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+        canHoldLight = get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
+        val parts = info.physicalCameraInfos.filter { it.intrinsicZoomRatio > 0 }
+        val angles = parts.map { it.intrinsicZoomRatio / own }
+        val lenses = detectLenses(min, max, angles)
+        val long = lenses.firstOrNull { it > 1f }?.let { z ->
+            val part = parts.minBy { abs(it.intrinsicZoomRatio / own - z) }
+            runCatching { Camera2CameraInfo.from(part).getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE) }.getOrNull()
+                ?.let { LongLens(z, it.width.toLong() * it.height) }
+        }
 
         val glass = get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
         val chip = get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
@@ -214,7 +283,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         val gyro = context.getSystemService(android.hardware.SensorManager::class.java)
             ?.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE) != null
         return DeviceCapabilities(
-            "This phone", detectLenses(min, max, angles), min, max,
+            "This phone", lenses, min, max,
             hasFront = selfie, hasBack = back, hasFlash = info.hasFlashUnit(),
             portrait = CameraExtensionCharacteristics.EXTENSION_BOKEH.takeIf { Build.VERSION.SDK_INT >= 31 } in extensions,
             night = info.isLowLightBoostSupported || CameraExtensionCharacteristics.EXTENSION_NIGHT.takeIf { Build.VERSION.SDK_INT >= 31 } in extensions,
@@ -230,7 +299,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
             frameRates = listOf(30) + if (rates.any { it.lower == 60 && it.upper == 60 }) listOf(60) else emptyList(),
             steadyVideo = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON in
                 get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)?.toSet().orEmpty(),
-            gyroscope = gyro,
+            gyroscope = gyro, longLens = long,
         )
     }
 
@@ -244,7 +313,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         val view = LocalView.current
         val turned = LocalConfiguration.current
         LaunchedEffect(turned, now) {
-            view.display?.rotation?.let { preview?.targetRotation = it; analysis?.targetRotation = it }
+            view.display?.rotation?.let { preview?.targetRotation = it; analysis?.targetRotation = it; capture?.targetRotation = it }
         }
         CameraXViewfinder(now, modifier, coordinateTransformer = transformer, contentScale = ContentScale.Crop)
     }
@@ -270,18 +339,52 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         val size = request?.resolution ?: return
         val p = with(transformer) { at.transform() }
         val point = SurfaceOrientedMeteringPointFactory(size.width.toFloat(), size.height.toFloat()).createPoint(p.x, p.y)
+        val cam = camera ?: return
+        val turn = ++focusTurn
+        // Let go of the old brightness first, or it could not settle on the new place.
+        holdLight(false)
         val action = FocusMeteringAction.Builder(point).apply { if (lock) disableAutoCancel() }.build()
-        camera?.cameraControl?.startFocusAndMetering(action)
+        val focuses = cam.cameraInfo.isFocusMeteringSupported(FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF).build())
+        val done = cam.cameraControl.startFocusAndMetering(action)
+        if (lock) done.addListener({
+            // Another tap, a release or another camera came in between.
+            if (turn != focusTurn || camera !== cam) return@addListener
+            val worked = runCatching { done.get() }.isSuccess
+            held = Held(focus = focuses && worked)
+            // Brightness needs a moment more to settle on the place. Only then can it be held there.
+            if (canHoldLight) later.postDelayed({
+                if (turn == focusTurn && camera === cam) holdLight(true)?.let { set ->
+                    set.addListener({ if (turn == focusTurn && camera === cam && runCatching { set.get() }.isSuccess) held = held.copy(brightness = true) }, main)
+                }
+            }, 400)
+        }, main)
     }
 
-    override fun release() { camera?.cameraControl?.cancelFocusAndMetering() }
+    override fun release() {
+        focusTurn++
+        holdLight(false)
+        camera?.cameraControl?.cancelFocusAndMetering()
+    }
+
+    private fun holdLight(on: Boolean): ListenableFuture<Void?>? {
+        if (!on) held = Held()
+        if (lightHeld == on) return null
+        lightHeld = on
+        return apply()
+    }
+
     override fun exposure(step: Int) { camera?.cameraControl?.setExposureCompensationIndex(step) }
     override fun torch(on: Boolean) { if (camera?.cameraInfo?.hasFlashUnit() == true) camera?.cameraControl?.enableTorch(on) }
     override fun nightBoost(on: Boolean) { if (camera?.cameraInfo?.isLowLightBoostSupported == true) camera?.cameraControl?.enableLowLightBoostAsync(on) }
 
-    override fun manual(values: Manual) {
-        val control = camera?.cameraControl ?: return
+    override fun manual(values: Manual) { manual = values; apply() }
+
+    /** Every setting that goes to the camera directly, together: each call replaces the one before. */
+    private fun apply(): ListenableFuture<Void?>? {
+        val control = camera?.cameraControl ?: return null
+        val values = manual
         val o = CaptureRequestOptions.Builder()
+        if (lightHeld && !values.exposure) o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
         if (values.exposure) {
             // Switching automatic exposure off needs both numbers. The one still on Auto keeps its last measured value.
             o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
@@ -304,7 +407,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         )
         if (values.frameRate == 60) o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(60, 60))
         if (values.steady) o.setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
-        Camera2CameraControl.from(control).setCaptureRequestOptions(o.build())
+        return Camera2CameraControl.from(control).setCaptureRequestOptions(o.build())
     }
 }
 

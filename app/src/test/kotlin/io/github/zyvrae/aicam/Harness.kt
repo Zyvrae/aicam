@@ -2,6 +2,10 @@ package io.github.zyvrae.aicam
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
+import android.os.SystemClock
+import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -20,11 +24,20 @@ import io.github.zyvrae.aicam.engine.CameraStatus
 import io.github.zyvrae.aicam.engine.CoachEngine
 import io.github.zyvrae.aicam.engine.DeviceCapabilities
 import io.github.zyvrae.aicam.engine.LumaGrid
+import io.github.zyvrae.aicam.engine.Film
+import io.github.zyvrae.aicam.engine.Glimpse
+import io.github.zyvrae.aicam.engine.Held
 import io.github.zyvrae.aicam.engine.Manual
+import io.github.zyvrae.aicam.engine.Memory
+import io.github.zyvrae.aicam.engine.PhotoStore
+import io.github.zyvrae.aicam.engine.Saved
+import io.github.zyvrae.aicam.engine.live.develop
 import io.github.zyvrae.aicam.engine.fake.SampleScene
 import io.github.zyvrae.aicam.screen.finder.FinderScreen
 import io.github.zyvrae.aicam.screen.finder.FinderState
 import org.robolectric.RuntimeEnvironment
+import java.io.ByteArrayOutputStream
+import kotlin.math.roundToInt
 
 /** Stands in for the real camera: one of our drawings as the live picture, and a note of everything it was told. */
 class StillCamera(scene: SampleScene = SampleScene.Market, override var capabilities: DeviceCapabilities = DeviceCapabilities.Everything) : CameraEngine {
@@ -36,7 +49,7 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
 
     private val picture: Bitmap = BitmapFactory.decodeResource(RuntimeEnvironment.getApplication().resources, scene.image)
         .let { Bitmap.createBitmap(it, it.width / 5, it.height / 5, it.width * 3 / 5, it.height * 3 / 5) }
-    var lastZoom = 0f
+    var lastZoom = 1f
     var lastManual = Manual()
     var lastExposure = 0
     var lastFocus: Pair<Offset, Boolean>? = null
@@ -48,21 +61,50 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
     override fun flip() { front = !front }
     override fun retry() { retries++ }
     override fun zoom(ratio: Float) { lastZoom = ratio }
-    override fun focus(at: Offset, lock: Boolean) { lastFocus = at to lock }
-    override fun release() { lastFocus = null }
+    override var held by mutableStateOf(Held())
+    /** What this pretend phone can hold. */
+    var holds = Held(true, true)
+    override fun focus(at: Offset, lock: Boolean) { lastFocus = at to lock; held = if (lock) holds else Held() }
+    override fun release() { lastFocus = null; held = Held() }
     override fun exposure(step: Int) { lastExposure = step }
     override fun torch(on: Boolean) { torch = on }
     override fun nightBoost(on: Boolean) { boost = on }
     override fun manual(values: Manual) { lastManual = values }
-    override suspend fun grab(): Bitmap? = picture.takeIf { status == CameraStatus.Running }
+    override val photo = Size(4000, 3000)
+    override suspend fun grab(): Glimpse? = Glimpse(picture, SystemClock.elapsedRealtimeNanos() - 1).takeIf { status == CameraStatus.Running }
+
+    /** Turns of the sensor, as on a real phone. */
+    var turn = 90
+    var broken = false
+    var shots = 0
+    /** Like a real camera: sideways, unmirrored, and zoomed in as told. */
+    override suspend fun shoot(): Film? {
+        shots++
+        if (broken) return null
+        val w = (picture.width / lastZoom).roundToInt()
+        val h = (picture.height / lastZoom).roundToInt()
+        val raw = Bitmap.createBitmap(picture, (picture.width - w) / 2, (picture.height - h) / 2, w, h, Matrix().apply { postRotate(-turn.toFloat()) }, false)
+        return Film(ByteArrayOutputStream().also { raw.compress(Bitmap.CompressFormat.JPEG, 98, it) }.toByteArray(), turn, front)
+    }
+}
+
+/** A gallery in memory, which develops photos the real way. */
+class StillStore : PhotoStore {
+    val photos = linkedMapOf<Saved, Bitmap>()
+    var full = false
+    override suspend fun save(film: Film, aspect: Float): Saved? =
+        if (full) null else Saved(Uri.parse("content://test/${photos.size}")).also { photos[it] = develop(film, aspect)!! }
+    override suspend fun latest() = photos.keys.lastOrNull()
+    override suspend fun open(photo: Saved, side: Int) = photos[photo]
+    override suspend fun delete(photo: Saved) = photos.remove(photo) != null
 }
 
 @Composable
 fun Finder(
     scene: SampleScene = SampleScene.Dusk, engine: CoachEngine? = null, camera: CameraEngine? = null,
-    now: () -> Long = { 0 }, onTurnOn: (() -> Unit)? = null, onState: (FinderState) -> Unit,
+    now: () -> Long = { 0 }, onTurnOn: (() -> Unit)? = null, store: PhotoStore? = StillStore(), memory: Memory = Memory.Short(), onState: (FinderState) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val state = remember { FinderState(scope, Haptics { }, scene, engine, camera, now).also(onState) }
+    val state = remember { FinderState(scope, Haptics { }, scene, engine, camera, now, store, memory).also(onState) }
     FinderScreen(state, onTurnOn, onDebug = {})
 }

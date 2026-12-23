@@ -80,10 +80,11 @@ Sentence case everywhere.
 - **Sample label:** a small dark pill inside the view. It goes away with the live camera.
 - Both take the size of the final crop when guiding starts, so they can truly coincide.
 - As they approach, the dots close up and the corners lean towards each other. Pull starts within 48 and is strongest within 16.
-- Merge: dots lock into one closed white line, one firm haptic, then the view zooms to the crop in about 420 ms.
+- Merge: dots lock into one closed white line, one firm haptic, then the view zooms to exactly the crop in about 420 ms. The closed line then sits 8 inside the edge of the view.
+- **Another idea:** a dark pill at the foot of the view, only while there is more than one.
 
 ## Ring
-Horizontal dotted scale. Inertia, snap at real stops, light haptic per detent, firm at natural stops (1x, 0 EV, Auto). Double tap resets to auto. Lens stops are printed on the scale and tappable. While the coach guides, the scale shows how far the two frames are apart.
+Horizontal dotted scale. Inertia, snap at real stops, light haptic per detent, firm at natural stops (1x, 0 EV, Auto). Double tap resets to auto. Lens stops are printed on the scale and tappable. While the coach guides, the scale shows how far the two frames are apart. In Ready the zoom ring returns under the tip.
 
 ## Viewfinder layout
 Tall phone (412x915): status, top line 48, live view 396 wide at the photo's ratio, gap 8, control card 212, mode strip.

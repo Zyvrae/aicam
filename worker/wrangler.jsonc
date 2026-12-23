@@ -26,7 +26,7 @@
     "WORKERS_AI_MODEL": "@cf/qwen/qwen3.8-27b",
     // Milliseconds. The app gives up at 8000, upload included.
     "GROQ_TIMEOUT_MS": 4000,
-    "TOTAL_TIMEOUT_MS": 6500
+    "TOTAL_TIMEOUT_MS": 7000
   },
   // The only secret is GROQ_API_KEY. It is set in the Cloudflare dashboard, never here.
 

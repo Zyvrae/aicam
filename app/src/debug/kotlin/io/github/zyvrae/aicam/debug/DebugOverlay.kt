@@ -63,7 +63,13 @@ private fun heat(context: android.content.Context): String {
 
 fun fullReport(finder: FinderState, context: android.content.Context) =
     "AI Cam ${context.packageManager.getPackageInfo(context.packageName, 0).versionName}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n" +
-        ScreenFrames.report(finder, heat(context)) + "\n" + finder.capabilities.toString()
+        ScreenFrames.report(finder, heat(context)) + "\nLast scan: " + scanReport(finder) + "\nPhoto: ${finder.camera?.photo ?: "unknown"}\n" + finder.capabilities.toString()
+
+fun scanReport(finder: FinderState): String {
+    val s = finder.lastScan ?: return "No scan yet"
+    val server = s.serverMs?.let { ", $it ms of it in the Worker" }.orEmpty()
+    return "${s.answer}\n${s.provider ?: "No AI answered"}, ${s.ms} ms$server\nPicture ${s.picture}" + if (s.errors.isEmpty()) "" else "\nErrors: ${s.errors}"
+}
 
 /** Frame rate and dropped frames over the finder. Turned on in the debug tools. */
 @Composable

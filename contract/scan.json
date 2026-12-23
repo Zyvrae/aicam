@@ -1,0 +1,111 @@
+{
+  "result": "found",
+  "ideas": [
+    {
+      "subject": "Red cabin",
+      "tip": "Step left for softer light",
+      "tip_kind": "light",
+      "crop": {
+        "x": 0.3567,
+        "y": 0.075,
+        "width": 0.5,
+        "height": 0.5
+      },
+      "zoom": 2,
+      "megapixels": 3,
+      "already_good": false
+    },
+    {
+      "subject": "Snowy hills",
+      "tip": "Straighten the horizon",
+      "tip_kind": "level",
+      "crop": {
+        "x": 0,
+        "y": 0,
+        "width": 1,
+        "height": 1
+      },
+      "zoom": 1,
+      "megapixels": 12,
+      "already_good": true
+    },
+    {
+      "subject": "Pine tree",
+      "tip": "",
+      "tip_kind": "none",
+      "crop": {
+        "x": 0,
+        "y": 0.43,
+        "width": 0.5,
+        "height": 0.5
+      },
+      "zoom": 2,
+      "megapixels": 3,
+      "already_good": false
+    }
+  ],
+  "look": "Chalk",
+  "strength": 50,
+  "adjust": {
+    "exposure": 5,
+    "contrast": 0,
+    "highlights": -10,
+    "shadows": 10,
+    "warmth": 5,
+    "saturation": 0
+  },
+  "provider": "workers_ai",
+  "ms": 0,
+  "test": {
+    "scene": "Low sun on snow",
+    "errors": [
+      "groq:no_key"
+    ],
+    "tokens": null,
+    "ai_ms": 0,
+    "ideas": [
+      {
+        "kind": "thing",
+        "box": [
+          620,
+          250,
+          760,
+          400
+        ],
+        "placement": "right_third",
+        "space": "medium",
+        "facing": "none",
+        "wanted_zoom": 3.3333,
+        "dropped_tip": ""
+      },
+      {
+        "kind": "place",
+        "box": [
+          0,
+          300,
+          950,
+          700
+        ],
+        "placement": "right_third",
+        "space": "wide",
+        "facing": "none",
+        "wanted_zoom": 1,
+        "dropped_tip": ""
+      },
+      {
+        "kind": "thing",
+        "box": [
+          100,
+          560,
+          210,
+          800
+        ],
+        "placement": "right_third",
+        "space": "medium",
+        "facing": "none",
+        "wanted_zoom": 2.0833,
+        "dropped_tip": ""
+      }
+    ]
+  }
+}

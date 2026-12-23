@@ -1,6 +1,7 @@
 package io.github.zyvrae.aicam.engine
 
 import android.graphics.Bitmap
+import android.util.Size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -29,7 +30,15 @@ data class Manual(
 /** For the debug overlay. */
 data class CameraStats(val fps: Float = 0f, val frames: Int = 0, val dropped: Int = 0, val size: String = "")
 
-/** The camera. This phase has a real preview; a "photo" is only a copy of a preview frame, kept in memory. */
+/** A preview frame, upright and unmirrored. [at] is when it was taken, on the clock of `SystemClock.elapsedRealtimeNanos`. */
+class Glimpse(val picture: Bitmap, val at: Long)
+
+/** A full photo as it came from the camera. It stands upright after turning it clockwise by [turn] degrees; [mirror] is for selfies. */
+class Film(val jpeg: ByteArray, val turn: Int, val mirror: Boolean)
+
+/** What a lock really holds on this phone. */
+data class Held(val focus: Boolean = false, val brightness: Boolean = false)
+
 interface CameraEngine {
     val status: CameraStatus
     val capabilities: DeviceCapabilities?
@@ -44,15 +53,21 @@ interface CameraEngine {
     fun flip()
     fun retry()
     fun zoom(ratio: Float)
-    /** [at] is in pixels of the viewfinder. A [lock] holds focus and brightness until [release]. */
+    /** Size of a full photo, long side first. Null until known. */
+    val photo: Size?
+    /** What is locked right now. */
+    val held: Held
+    /** [at] is in pixels of the viewfinder. A [lock] keeps what it can until [release]; [held] says what that is. */
     fun focus(at: Offset, lock: Boolean)
     fun release()
     fun exposure(step: Int)
     fun torch(on: Boolean)
     fun nightBoost(on: Boolean)
     fun manual(values: Manual)
-    /** The next preview frame, upright and unmirrored, or null if none came. */
-    suspend fun grab(): Bitmap?
+    /** The next preview frame, or null if none came. */
+    suspend fun grab(): Glimpse?
+    /** Takes a full photo now, at the zoom that is set. Null if the camera could not. */
+    suspend fun shoot(): Film?
     /** Called off the main thread with the brightness of each frame, while set. The grid is reused: read it at once. */
     var watcher: ((LumaGrid) -> Unit)?
 }

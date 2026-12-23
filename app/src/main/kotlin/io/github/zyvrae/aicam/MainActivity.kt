@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -28,12 +29,20 @@ import io.github.zyvrae.aicam.debug.DebugTools
 import io.github.zyvrae.aicam.debug.HasDebugTools
 import io.github.zyvrae.aicam.design.LocalHaptics
 import io.github.zyvrae.aicam.design.PhoneHaptics
+import io.github.zyvrae.aicam.engine.PhoneMemory
+import io.github.zyvrae.aicam.engine.live.Gallery
 import io.github.zyvrae.aicam.engine.live.LiveCamera
+import io.github.zyvrae.aicam.engine.live.RemoteCoach
 import io.github.zyvrae.aicam.screen.finder.FinderScreen
 import io.github.zyvrae.aicam.screen.finder.FinderState
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val camera by lazy { LiveCamera(this, this) }
+    private val memory by lazy { PhoneMemory(applicationContext) }
+    private val coach by lazy { RemoteCoach(BuildConfig.COACH_ADDRESS, { memory.install }) }
+    /** Android 8 and 9 also need this to save photos to the gallery. */
+    private val wanted = if (Build.VERSION.SDK_INT <= 28) arrayOf(Manifest.permission.CAMERA, Manifest.permission.WRITE_EXTERNAL_STORAGE) else arrayOf(Manifest.permission.CAMERA)
 
     private fun allowed() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
@@ -44,27 +53,30 @@ class MainActivity : ComponentActivity() {
         setContent {
             val haptics = remember { PhoneHaptics(this) }
             val scope = rememberCoroutineScope()
-            val finder = remember { FinderState(scope, haptics, camera = camera) }
+            val finder = remember { FinderState(scope, haptics, coachEngine = coach, camera = camera, store = Gallery(applicationContext), memory = memory) }
             var tools by remember { mutableStateOf(false) }
             var allowed by remember { mutableStateOf(allowed()) }
             var asked by rememberSaveable { mutableStateOf(false) }
-            val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { yes ->
+            val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+                val yes = allowed()
                 allowed = yes
                 if (yes) camera.start()
                 // Android no longer shows its question after two refusals. Only settings can help then.
                 else if (asked && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) openSettings()
                 asked = true
             }
-            LaunchedEffect(Unit) { if (!allowed && !asked) ask.launch(Manifest.permission.CAMERA) }
+            LaunchedEffect(Unit) { if (!allowed && !asked) ask.launch(wanted) }
             // Runs on every return, so a permission given in settings is noticed.
             LifecycleStartEffect(finder) {
                 allowed = allowed()
                 if (allowed) camera.start()
+                // A photo deleted in another app must not stay on the button.
+                scope.launch { finder.recall() }
                 onStopOrDispose { finder.away() }
             }
             CompositionLocalProvider(LocalHaptics provides haptics) {
                 Box {
-                    FinderScreen(finder, if (allowed) null else ({ ask.launch(Manifest.permission.CAMERA) }), if (HasDebugTools) ({ tools = true }) else null)
+                    FinderScreen(finder, if (allowed) null else ({ ask.launch(wanted) }), if (HasDebugTools) ({ tools = true }) else null)
                     DebugOverlay(finder)
                     // On top, not instead: a camera view that leaves the screen would have to start again.
                     if (tools) {

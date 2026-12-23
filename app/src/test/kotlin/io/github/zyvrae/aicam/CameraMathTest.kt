@@ -23,9 +23,8 @@ class CameraMathTest {
         assertEquals("a long lens zoom cannot reach is not shown", listOf(1f), detectLenses(1f, 4f, listOf(5f)))
     }
 
-    @Test fun `one lens gets a 2x mark and the coach stops there`() {
+    @Test fun `one lens gets a 2x mark`() {
         assertEquals(listOf(1f, 2f), DeviceCapabilities.Budget.zoomMarks)
-        assertEquals(2f, DeviceCapabilities.Budget.coachZoom)
         assertEquals(listOf(.6f, 1f, 2f), DeviceCapabilities.ThreeLenses.zoomMarks)
     }
 

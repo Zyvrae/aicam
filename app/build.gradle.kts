@@ -17,6 +17,7 @@ android {
         targetSdk = 37
         versionCode = providers.gradleProperty("aicam.versionCode").get().toInt().coerceAtLeast(1)
         versionName = "0.1.$versionCode"
+        buildConfigField("String", "COACH_ADDRESS", "\"${providers.gradleProperty("aicam.coachAddress").get()}\"")
     }
     signingConfigs {
         getByName("debug") {
@@ -32,7 +33,7 @@ android {
         debug { applicationIdSuffix = ".debug" }
         release { isMinifyEnabled = true; isShrinkResources = true }
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
