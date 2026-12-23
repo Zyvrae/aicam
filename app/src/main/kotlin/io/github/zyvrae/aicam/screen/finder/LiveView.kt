@@ -147,7 +147,7 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
             state.said != null -> state.said
             state.recording -> if (small) "Not saved" else "Video is not saved yet"
             state.mode == Mode.Portrait -> "Blur comes later"
-            state.mode == Mode.Night -> if (state.capabilities.nightBoost) "Brightened for the dark" else "Night photos come later"
+            state.mode == Mode.Night -> if (state.camera?.enhanced != null) "Your phone's night mode is on" else "Merges several photos. Hold still"
             else -> null
             // One hint at a time. With a frame on screen the words are in the card below.
         } ?: if (live && shown && !state.coach.active) state.hint ?: if (!state.autoArmed) null else if (state.filling && state.goodShot) "Good shot, hold still" else state.missing?.fix else null

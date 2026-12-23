@@ -16,6 +16,7 @@ Camera app for a small group of friends who are bad at photography. It finds the
 |---|---|---|
 | AndroidX Compose (ui, foundation, animation), activity-compose, lifecycle | The UI | app |
 | CameraX (core, camera2, lifecycle, compose) | Live preview | app |
+| CameraX Extensions (Google, Apache-2.0, 1.7.0). No permission. Adds a query for the maker's own camera service and an optional system library | The phone's own HDR, Auto and Night processing | app |
 | YuNet face model, `faces.bin` (Shiqi Yu, BSD-3). 212 KB of numbers, no code, no permissions, sends nothing. Run by our `engine/face`. Made by `scripts/face-weights.py` | Finds faces on the phone | app |
 | JUnit, Robolectric, Roborazzi | Unit and JVM screenshot tests | test only |
 | Wrangler 4.177.0 (Cloudflare, MIT or Apache-2.0) | Builds and deploys the Worker; its Miniflare 5 (MIT) runs the Worker in tests | worker, build only |
@@ -26,7 +27,7 @@ The Worker ships no third-party code. `npm audit` found nothing on 2026-12-23.
 
 Newest stable versions on Google Maven, Maven Central and gradle.org, read 2026-12-23: Compose BOM 2026.12.00, activity-compose 1.13.1, lifecycle 2.11.1, CameraX 1.7.0, Android Gradle Plugin 9.5.3, Kotlin 2.5.0, Gradle 9.9.4, Robolectric 4.18.1, Roborazzi 1.82.0. JUnit 4.13.2. **Proven together** by an empty app that built an APK on 2026-12-23. compileSdk 37.2, targetSdk 37.
 
-Advisories checked against the OSV database on 2026-12-23: the one hit that ships in the app is Guava 33.2.1 (GHSA-xxph-c9ww-hj94, unsafe deserialisation), pulled in by AndroidX. The app deserialises nothing. Update when AndroidX does. The other hits are in build tools only.
+Advisories checked against the OSV database on 2026-12-23: the one hit that ships in the app is Guava 33.2.1 (GHSA-xxph-c9ww-hj94, unsafe deserialisation), pulled in by AndroidX. The app deserialises nothing. Update when AndroidX does. CameraX Extensions 1.7.0 checked the same day: nothing known. The other hits are in build tools only.
 
 Material components are not used: every control is ours.
 
@@ -74,7 +75,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 ## Interim
 - Sample scenes appear only without camera access. There the flip button steps through them, and tapping the Look name steps through rough colour changes. The real Looks and their carousel come with PR 3.
 - Photos from the camera wait in the app until the user saves them to `Pictures/AI Cam`, or go there at once if the setting says so. Their untouched originals and notes stay in the app's own storage (`Roll`). Photos of a sample scene stay in memory and say so. The gallery shows that album: swipe, share, delete, open in the phone's gallery.
-- Portrait and Night show the live picture and say what is missing. Night brightens the preview where the phone has low light boost.
+- Portrait shows the live picture and says what is missing. Night uses the phone's own night mode if it leaves the rest working, else merges several photos.
 - Coach distances and hold time are tuned in the debug tools; defaults live in `CoachTuning`.
 
 ## Performance (target: 4 to 6 GB RAM, mid-range chip)

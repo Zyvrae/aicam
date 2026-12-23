@@ -787,11 +787,12 @@ class FinderState(
         if (coached) { job?.cancel(); send(CoachEvent.Shot) }
         val shape = aspect
         val real = live
+        if (real && mode == Mode.Night) say("Hold still", 1_800)
         val edit = Edit(look = look ?: suggested?.first, strength = if (look != null) .8f else suggested?.second ?: .6f)
         scope.launch { try {
             // First of all: this is the moment the user chose.
             var rows = 1
-            val film = if (real) async(start = CoroutineStart.UNDISPATCHED) { if (people.isNotEmpty()) burst { rows = it } else if (grainy) several() else camera?.shoot() } else null
+            val film = if (real) async(start = CoroutineStart.UNDISPATCHED) { if (camera?.enhanced != null) camera.shoot() else if (people.isNotEmpty()) burst { rows = it } else if (grainy) several() else camera?.shoot() } else null
             launch { blink.animateTo(1f, tween(55, easing = LinearEasing)); blink.animateTo(0f, tween(65, easing = LinearEasing)) }
             val seen = visible()
             val taken = seen?.let { Shot((shot?.number ?: 0) + 1, it.picture.asImageBitmap(), look.takeIf { !real }, if (real) Kept.Finishing else Kept.Sample) }
@@ -807,7 +808,7 @@ class FinderState(
     }
 
     /** Little light means grain. Several photos laid over each other have much less of it. */
-    private val grainy get() = camera?.dim == true && mode.coached && !torch
+    private val grainy get() = mode == Mode.Night || camera?.dim == true && mode.coached && !torch
 
     /** The first one is the moment the user chose. The others only clean it. */
     private suspend fun several(): Film? {

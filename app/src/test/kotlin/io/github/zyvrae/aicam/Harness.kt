@@ -60,7 +60,7 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
     override var compareFaces = false
     override var dim by mutableStateOf(false)
     override var quick = false
-    override val way get() = if (quick) "Fast mode, for people who move" else "Best quality"
+    override val way get() = enhanced ?: if (quick) "Fast mode, for people who move" else "Best quality"
     var followed: List<androidx.compose.ui.geometry.Rect> = emptyList()
     override fun follow(places: List<androidx.compose.ui.geometry.Rect>) { followed = places }
 
@@ -72,6 +72,10 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
     var lastFocus: Pair<Offset, Boolean>? = null
     var torch = false
     var boost = false
+    override var enhanced by mutableStateOf<String?>(null)
+    var kind = io.github.zyvrae.aicam.engine.Enhance.None
+    override fun enhance(kind: io.github.zyvrae.aicam.engine.Enhance) { this.kind = kind }
+    override var session by mutableStateOf(0)
     var retries = 0
 
     @Composable override fun Viewfinder(modifier: Modifier) = Image(picture.asImageBitmap(), null, modifier, contentScale = ContentScale.Crop)

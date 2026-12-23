@@ -107,4 +107,13 @@ class CameraMathTest {
         assertEquals(30f, stats.fps, .1f)
         assertEquals(0, stats.dropped)
     }
+
+    @Test fun `the phone's own mode is used only if it takes nothing away`() {
+        val had = .6f..10f
+        fun lost(zoom: ClosedFloatingPointRange<Float>? = had, exposure: Boolean = true, pixels: Long = 12_000_000) = io.github.zyvrae.aicam.engine.live.whatIsLost(zoom, had, exposure, true, pixels, 12_000_000)
+        assertEquals(null, lost())
+        assertEquals("the wide lens is gone", "zoom", lost(1f..10f))
+        assertEquals("zoom", lost(.6f..1f)); assertEquals("zoom", lost(null))
+        assertEquals("exposure", lost(exposure = false)); assertEquals("photo size", lost(pixels = 3_000_000))
+    }
 }

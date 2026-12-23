@@ -596,6 +596,28 @@ class FinderTest {
         assertFalse("nobody in it", asked.single().people)
     }
 
+    // ---- The phone's own processing ----
+
+    @Test fun `with the phone's own processing one photo is enough, without it several are merged`() {
+        val camera = StillCamera(); val store = StillStore()
+        open(camera = camera, store = store)
+        assertEquals(io.github.zyvrae.aicam.engine.Enhance.Photo, camera.kind)
+        compose.runOnIdle { camera.dim = true }; tap("Take photo"); pass(600)
+        assertTrue("merged, ${camera.shots}", camera.shots > 1)
+        compose.runOnIdle { camera.shots = 0; camera.enhanced = "HDR by the phone" }; compose.waitForIdle()
+        tap("Take photo"); pass(600)
+        assertEquals(1, camera.shots)
+        assertEquals("said in Why this photo", "HDR by the phone", store.kept.values.last().note.way)
+        pass(5_000); compose.runOnIdle { state.choose(Mode.Night) }; compose.waitForIdle()
+        assertEquals(io.github.zyvrae.aicam.engine.Enhance.Night, camera.kind); says("Your phone's night mode is on")
+        compose.runOnIdle { state.choose(Mode.Pro) }; compose.waitForIdle()
+        assertEquals("never over the user's own settings", io.github.zyvrae.aicam.engine.Enhance.None, camera.kind)
+        // The camera started again: everything is set once more.
+        compose.runOnIdle { state.choose(Mode.Photo); state.pinch(2f) }; compose.waitForIdle()
+        compose.runOnIdle { camera.lastZoom = 1f; camera.session++ }; compose.waitForIdle()
+        assertEquals(2f, camera.lastZoom, .05f)
+    }
+
     // ---- Saying what you want ----
 
     @Test fun `the mic tells once where the voice goes, asks on first use, and the words can be corrected`() {

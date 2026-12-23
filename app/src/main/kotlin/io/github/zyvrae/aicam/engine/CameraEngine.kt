@@ -46,6 +46,9 @@ class Film(
 /** What a lock really holds on this phone. */
 data class Held(val focus: Boolean = false, val brightness: Boolean = false)
 
+/** The phone's own processing, by what it is for. */
+enum class Enhance { None, Photo, Night }
+
 interface CameraEngine {
     val status: CameraStatus
     val capabilities: DeviceCapabilities?
@@ -60,6 +63,12 @@ interface CameraEngine {
     var quick: Boolean
     /** How photos are taken now, in words. Null if nothing is known. */
     val way: String? get() = null
+    /** The phone's own processing that is on now, in words, or null. One photo then holds what a burst would. */
+    val enhanced: String? get() = null
+    /** Goes up each time the camera starts again. Everything set before has to be set once more. */
+    val session: Int get() = 0
+    /** Which of the phone's own processing to use, if it has any that leaves the rest working. */
+    fun enhance(kind: Enhance) = Unit
     /** What the phone says about each of its cameras, one line each. For the phone report. */
     fun facts(): List<String> = emptyList()
     /** The last thing that went wrong, as a short code. */

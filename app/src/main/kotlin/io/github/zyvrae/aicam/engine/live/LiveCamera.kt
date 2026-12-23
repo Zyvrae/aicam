@@ -42,11 +42,14 @@ import androidx.camera.core.SurfaceRequest
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.extensions.ExtensionMode
+import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.viewfinder.compose.MutableCoordinateTransformer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -61,6 +64,7 @@ import io.github.zyvrae.aicam.engine.CameraEngine
 import io.github.zyvrae.aicam.engine.CameraStats
 import io.github.zyvrae.aicam.engine.CameraStatus
 import io.github.zyvrae.aicam.engine.DeviceCapabilities
+import io.github.zyvrae.aicam.engine.Enhance
 import io.github.zyvrae.aicam.engine.FaceFrame
 import io.github.zyvrae.aicam.engine.Film
 import io.github.zyvrae.aicam.engine.face.CameraPicture
@@ -76,6 +80,7 @@ import io.github.zyvrae.aicam.engine.WhiteBalance
 import io.github.zyvrae.aicam.engine.detectLenses
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executors
@@ -115,9 +120,44 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     @Volatile override var faceWatcher: ((FaceFrame) -> Unit)? = null
     override var dim by mutableStateOf(false); private set
     override var quick = false
-        set(on) { if (field != on) { field = on; if (camera != null) swapStill() } }
+        set(on) { if (field != on) { field = on; if (camera != null && mode == null) swapStill() } }
     override var compareFaces = false
         set(on) { if (field != on) { field = on; theirs = null; apply() } }
+
+    // ---- The phone's own processing (CameraX Extensions) ----
+
+    /** What the finder would like, what is on, and what turned out not to work here, by camera. */
+    private var kind = Enhance.None
+    private var mode by mutableStateOf<Int?>(null)
+    private val broken = HashSet<Pair<Boolean, Int>>()
+    private var own: ExtensionsManager? = null
+    @Volatile private var seenFrame = false
+    override var session by mutableIntStateOf(0); private set
+    override val enhanced get() = when (mode) {
+        ExtensionMode.AUTO -> "Auto processing by the phone"
+        ExtensionMode.HDR -> "HDR by the phone"
+        ExtensionMode.NIGHT -> "Night mode by the phone"
+        else -> null
+    }
+
+    override fun enhance(kind: Enhance) {
+        if (this.kind == kind) return
+        this.kind = kind
+        if (camera != null && pick() != mode) bind()
+    }
+
+    /** Only a mode that lets us go on looking for faces. */
+    private fun pick(): Int? = own?.let { m ->
+        enhanceModes(kind).firstOrNull { (front to it) !in broken && runCatching { m.isExtensionAvailable(selector(), it) && m.isImageAnalysisSupported(selector(), it) }.getOrDefault(false) }
+    }
+
+    /** Back to the plain camera, and not tried again until the app starts anew. */
+    private fun giveUp(why: String) {
+        val m = mode ?: return
+        broken += front to m
+        lastError = "own processing $m: $why"
+        bind()
+    }
 
     private var request by mutableStateOf<SurfaceRequest?>(null)
     private val transformer = MutableCoordinateTransformer()
@@ -161,7 +201,10 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     /** The kind only. A message could hold anything. */
     private fun failed(doing: String, e: Throwable) { lastError = "$doing: ${e.javaClass.simpleName}" }
 
-    private val stateObserver = Observer<CameraState> { s -> status = cameraStatus(s.type, s.error?.code); s.error?.let { lastError = "camera: code ${it.code}" } }
+    private val stateObserver = Observer<CameraState> { s ->
+        status = cameraStatus(s.type, s.error?.code)
+        s.error?.let { lastError = "camera: code ${it.code}"; if (mode != null && it.code == CameraState.ERROR_STREAM_CONFIG) later.post { giveUp("streams") } }
+    }
 
     /** Starts once permission is there. Safe to call again. */
     fun start() {
@@ -170,8 +213,14 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
-                provider = future.get()
-                bind()
+                val p = future.get()
+                provider = p
+                var begun = false
+                fun go() { if (!begun) { begun = true; bind() } else if (camera != null && pick() != mode) bind() }
+                // The live picture never waits long for the maker's part.
+                later.postDelayed({ if (!begun) go() }, 800)
+                val extra = ExtensionsManager.getInstanceAsync(context, p)
+                extra.addListener({ own = runCatching { extra.get() }.getOrNull(); go() }, main)
             } catch (e: Exception) { status = CameraStatus.Failed; failed("start", e) }
         }, main)
     }
@@ -192,6 +241,10 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         watched?.cameraState?.removeObserver(stateObserver)
         p.unbindAll()
         counter.reset()
+        val extra = pick()
+        mode = extra
+        seenFrame = false
+        session++
 
         val shape = AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO)
         fun size(w: Int, h: Int) = ResolutionSelector.Builder().setAspectRatioStrategy(shape).setResolutionStrategy(
@@ -219,20 +272,39 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         val mirrored = front
         eye.setAnalyzer(worker) { look(it, mirrored) }
         try {
-            val cam = p.bindToLifecycle(owner, selector(), pre, eye, still)
+            val cam = p.bindToLifecycle(owner, if (extra == null) selector() else own!!.getExtensionEnabledCameraSelector(selector(), extra), pre, eye, still)
+            val plain = if (extra == null) cam.cameraInfo else p.getCameraInfo(selector())
+            if (extra != null) {
+                missing(cam, plain, still)?.let { giveUp(it); return }
+                // Some say yes to everything and then send no pictures.
+                val turn = session
+                later.postDelayed({ if (session == turn && status == CameraStatus.Running && !seenFrame) giveUp("no frames") }, 4_000)
+            }
             camera = cam; preview = pre; analysis = eye; capture = still
             lightHeld = false; held = Held(); manual = Manual(); places = emptyList()
             photo = still.resolutionInfo?.resolution?.let { Size(maxOf(it.width, it.height), minOf(it.width, it.height)) }
-            capabilities = read(cam.cameraInfo, back, selfie)
+            capabilities = read(plain, back, selfie)
             watched = cam.cameraInfo
             cam.cameraInfo.cameraState.observe(owner, stateObserver)
-        } catch (e: Exception) { camera = null; status = CameraStatus.Failed; failed("open", e) }
+        } catch (e: Exception) { if (extra != null) giveUp(e.javaClass.simpleName) else { camera = null; status = CameraStatus.Failed; failed("open", e) } }
+    }
+
+    /** What the finder needs and the phone's own mode would take away, or null if all is there. */
+    private fun missing(cam: Camera, plain: CameraInfo, still: ImageCapture): String? {
+        val got = cam.cameraInfo.zoomState.value; val had = plain.zoomState.value
+        val size = still.resolutionInfo?.resolution
+        val full = Camera2CameraInfo.from(plain).getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(android.graphics.ImageFormat.JPEG)?.maxOfOrNull { it.width.toLong() * it.height }
+        return whatIsLost(
+            got?.let { it.minZoomRatio..it.maxZoomRatio }, had?.let { it.minZoomRatio..it.maxZoomRatio },
+            cam.cameraInfo.exposureState.isExposureCompensationSupported, plain.exposureState.isExposureCompensationSupported,
+            size?.let { it.width.toLong() * it.height }, full,
+        )
     }
 
     private fun selector() = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
 
     /** Photos: the largest size the camera takes at its normal speed, with its best quality. Only bursts put speed first. */
-    override val way get() = if (quick) "Fast mode, for people who move" else "Best quality"
+    override val way get() = enhanced ?: if (quick) "Fast mode, for people who move" else "Best quality"
 
     private fun still(): ImageCapture {
         val builder = ImageCapture.Builder().setJpegQuality(97)
@@ -242,6 +314,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
                     .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY).build(),
             )
         // The phone knows its own sensor's grain best. Sharpening is left as it is: ours comes last, after a look at the photo.
+        if (mode != null) return builder.build()
         val modes = runCatching {
             provider?.getCameraInfo(selector())?.let { Camera2CameraInfo.from(it).getCameraCharacteristic(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) }
         }.getOrNull()
@@ -273,11 +346,23 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     }
     private var dimSeen = false
 
+    /** With the phone's own processing nobody says how hard the camera works. A picture that stays dark anyway says enough. */
+    private fun noticeLight(image: ImageProxy) {
+        val plane = image.planes[0]; val data = plane.buffer
+        var sum = 0L; var n = 0
+        for (y in 0 until image.height step 32) for (x in 0 until image.width step 32) { sum += data.get(y * plane.rowStride + x * plane.pixelStride).toInt() and 255; n++ }
+        val mean = sum / n
+        val now = if (dimSeen) mean < 65 else mean < 45
+        if (now != dimSeen) { dimSeen = now; main.execute { dim = now } }
+    }
+
     private var portrait: LumaGrid? = null
     private var landscape: LumaGrid? = null
 
     private fun look(image: ImageProxy, mirrored: Boolean) = image.use {
         val turn = it.imageInfo.rotationDegrees
+        seenFrame = true
+        if (mode != null) { counter.frame(it.imageInfo.timestamp, 0); noticeLight(it) }
         wanted.getAndSet(null)?.let { ask ->
             ask.complete(runCatching {
                 val raw = it.toBitmap()
@@ -333,10 +418,21 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     }
 
     override suspend fun shoot(): Film? {
+        val extra = mode
+        take()?.let { return it }
+        if (extra == null || mode != extra) return null
+        // The phone's own mode let us down. Better a plain photo now than none.
+        giveUp("no photo")
+        withTimeoutOrNull(3_000) { while (status != CameraStatus.Running) delay(50) }
+        return take()
+    }
+
+    private suspend fun take(): Film? {
         val still = capture ?: return null
         if (status != CameraStatus.Running) return null
         val mirror = front
-        return withTimeoutOrNull(10_000) {
+        // A phone's own night mode collects light for seconds.
+        return withTimeoutOrNull(if (mode == null) 10_000 else 20_000) {
             suspendCancellableCoroutine { wait ->
                 still.takePicture(worker, object : ImageCapture.OnImageCapturedCallback() {
                     override fun onCaptureSuccess(image: ImageProxy) {
@@ -369,7 +465,12 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         // Every change is a new request to the camera. Small ones are not worth it.
         if (next.size == before.size && next.zip(before).all { (a, b) -> maxOf(abs(a.x + a.width / 2 - b.x - b.width / 2), abs(a.y + a.height / 2 - b.y - b.height / 2)) < b.width / 3 }) return
         this.places = next
-        apply()
+        if (mode == null) { apply(); return }
+        val cam = camera ?: return
+        if (places.isEmpty()) { cam.cameraControl.cancelFocusAndMetering(); return }
+        val points = places.take(s.focusPlaces).map { val a = placeOnSensor(it, lastTurn, front); SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(a.center.x, a.center.y, maxOf(a.width, a.height).coerceIn(.02f, 1f)) }
+        val action = FocusMeteringAction.Builder(points[0], FocusMeteringAction.FLAG_AF).apply { points.drop(1).forEach { addPoint(it, FocusMeteringAction.FLAG_AF) } }.disableAutoCancel().build()
+        if (cam.cameraInfo.isFocusMeteringSupported(action)) cam.cameraControl.startFocusAndMetering(action)
     }
 
     /** From a share of the upright picture to the sensor's own pixels. */
@@ -510,7 +611,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
             val worked = runCatching { done.get() }.isSuccess
             held = Held(focus = focuses && worked)
             // Brightness needs a moment more to settle on the place. Only then can it be held there.
-            if (canHoldLight) later.postDelayed({
+            if (canHoldLight && mode == null) later.postDelayed({
                 if (turn == focusTurn && camera === cam) holdLight(true)?.let { set ->
                     set.addListener({ if (turn == focusTurn && camera === cam && runCatching { set.get() }.isSuccess) held = held.copy(brightness = true) }, main)
                 }
@@ -533,13 +634,15 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
 
     override fun exposure(step: Int) { camera?.cameraControl?.setExposureCompensationIndex(step) }
     override fun torch(on: Boolean) { if (camera?.cameraInfo?.hasFlashUnit() == true) camera?.cameraControl?.enableTorch(on) }
-    override fun nightBoost(on: Boolean) { if (camera?.cameraInfo?.isLowLightBoostSupported == true) camera?.cameraControl?.enableLowLightBoostAsync(on) }
+    override fun nightBoost(on: Boolean) { if (mode == null && camera?.cameraInfo?.isLowLightBoostSupported == true) camera?.cameraControl?.enableLowLightBoostAsync(on) }
 
     override fun manual(values: Manual) { manual = values; apply() }
 
     /** Every setting that goes to the camera directly, together: each call replaces the one before. */
     private fun apply(): ListenableFuture<Void?>? {
         val control = camera?.cameraControl ?: return null
+        // The phone's own processing sets all of this itself.
+        if (mode != null) return null
         val values = manual
         val o = CaptureRequestOptions.Builder()
         if (lightHeld && !values.exposure) o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
@@ -571,6 +674,21 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         if (values.steady) o.setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
         return Camera2CameraControl.from(control).setCaptureRequestOptions(o.build())
     }
+}
+
+/** Which of the phone's own modes suit, best first. */
+internal fun enhanceModes(kind: Enhance): List<Int> = when (kind) {
+    Enhance.None -> emptyList()
+    Enhance.Photo -> listOf(ExtensionMode.AUTO, ExtensionMode.HDR)
+    Enhance.Night -> listOf(ExtensionMode.NIGHT)
+}
+
+/** Why a mode is not worth it: it takes away a lens, zoom, the exposure slider or a good part of the photo's size. Null if all is there. */
+internal fun whatIsLost(zoom: ClosedFloatingPointRange<Float>?, had: ClosedFloatingPointRange<Float>?, exposure: Boolean, hadExposure: Boolean, pixels: Long?, full: Long?): String? = when {
+    had != null && (zoom == null || zoom.start > had.start * 1.05f || zoom.endInclusive < minOf(had.endInclusive, 10f) * .8f) -> "zoom"
+    hadExposure && !exposure -> "exposure"
+    pixels != null && full != null && pixels < full * .6f -> "photo size"
+    else -> null
 }
 
 /** Turns a place in the upright picture, seen as on screen, into the same place in the sensor's own picture. */

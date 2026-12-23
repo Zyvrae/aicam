@@ -95,6 +95,7 @@ import io.github.zyvrae.aicam.design.Type
 import io.github.zyvrae.aicam.design.Words
 import io.github.zyvrae.aicam.design.dotGrid
 import io.github.zyvrae.aicam.engine.CameraStatus
+import io.github.zyvrae.aicam.engine.Enhance
 import io.github.zyvrae.aicam.engine.fake.SampleLooks
 import io.github.zyvrae.aicam.screen.gallery.GalleryScreen
 import io.github.zyvrae.aicam.screen.settings.SettingsScreen
@@ -153,7 +154,7 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
                 }
             } else {
                 val low = h < 760.dp
-                val ch = (if (low) 184.dp else 212.dp) + if (big) 72.dp else if (state.mode == Mode.Pro) 48.dp else 0.dp
+                val ch = (if (low) 184.dp else 212.dp) + if (big) 72.dp else if (w - Gap * 2 < 330.dp || state.mode == Mode.Pro) 48.dp else 0.dp
                 val room = h - ch - Strip - Gap * 2
                 // Beside the view only where all six options fit under each other.
                 val aside = (room - 48.dp) * .75f < w * .86f && room >= 48.dp * 6
@@ -217,8 +218,9 @@ private fun CameraSettings(state: FinderState) {
         // Losing the picture mid-way leaves the coach nothing to follow.
         if (state.live && camera.status != CameraStatus.Running) { if (state.coach.active) state.cancelCoach(); state.unfocus() }
     }
+    LaunchedEffect(camera) { snapshotFlow { when (state.mode) { Mode.Photo -> Enhance.Photo; Mode.Night -> Enhance.Night; else -> Enhance.None } }.collect(camera::enhance) }
     if (camera.status != CameraStatus.Running) return
-    LaunchedEffect(camera, camera.front) {
+    LaunchedEffect(camera, camera.front, camera.session) {
         launch { snapshotFlow { state.zoom.value * state.coachZoom.value }.collect(camera::zoom) }
         launch { snapshotFlow { state.manual }.collect(camera::manual) }
         launch { snapshotFlow { state.exposureStep }.collect(camera::exposure) }
