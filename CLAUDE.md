@@ -20,6 +20,8 @@ Camera app for a small group of friends who are bad at photography. It finds the
 
 Newest stable versions on Google Maven, Maven Central and gradle.org, read 2026-12-23: Compose BOM 2026.12.00, activity-compose 1.13.1, lifecycle 2.11.1, CameraX 1.7.0, Android Gradle Plugin 9.5.3, Kotlin 2.5.0, Gradle 9.9.4, Robolectric 4.18.1, Roborazzi 1.82.0. JUnit 4.13.2. **Proven together** by an empty app that built an APK on 2026-12-23. compileSdk 37.2, targetSdk 37.
 
+Advisories checked against the OSV database on 2026-12-23: the one hit that ships in the app is Guava 33.2.1 (GHSA-xxph-c9ww-hj94, unsafe deserialisation), pulled in by AndroidX. The app deserialises nothing. Update when AndroidX does. The other hits are in build tools only.
+
 Material components are not used: every control is ours.
 
 ## Layout
@@ -46,6 +48,11 @@ design/study/   drawn reference for the viewfinder. Not app code
 - The user can shoot in every coach state. Nothing blocks the shutter.
 - Sample photos are drawn by us. No copyrighted pictures in the repo, including design references.
 
+## Interim, replace at checkpoint 2
+- The finder shows sample scenes only. The flip button steps through them.
+- Tapping the Look name steps through rough colour changes. The real picker is a carousel.
+- The options button opens the debug tools, and is absent in release builds.
+
 ## Performance (target: 4 to 6 GB RAM, mid-range chip)
 - Animate in `graphicsLayer` or draw phase. Never recompose the viewfinder per frame; read animated values inside draw lambdas.
 - No live blur and no `RenderEffect` beside the preview. Glows are cached bitmaps.
@@ -54,6 +61,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 
 ## Checking work
 - Screenshot every screen at 360x640, 412x915 and landscape, over bright, dark and busy scenes, and at 200% text.
+- `./gradlew testDebugUnitTest -Proborazzi.test.record=true` runs all tests and writes the images to `app/build/shots`.
 - **Open the images.** List what is weak, fix it, at least two rounds per screen. Then remove one thing.
 - Copy: sentence case, plain words, coach tips 3 to 7 words with one instruction.
 

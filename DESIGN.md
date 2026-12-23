@@ -42,8 +42,9 @@ colour = core + (rim - core)*(1-e)^1.5 + (turn - core)*(1-e)*e*1.5   + about 1 l
 | Graphite | 78,78,84 | 36,36,40 | 9,9,10 |
 | Orchid | 216,90,158 | 104,34,112 | 20,5,17 |
 | Ember | 240,83,45 | 128,34,20 | 22,6,4 |
-
-Indigo and Sand are tuned at checkpoint 1. Render once per size and colour into a small bitmap, scale up, clip to the squircle. A card changes colour by cross-fading two bitmaps over 240 ms. A flat gradient or a coloured outline is wrong.
+| Indigo | 143,140,224 | 58,63,184 | 7,8,24 |
+| Sand | 233,196,138 | 122,78,40 | 18,12,7 |
+ Render once per size and colour into a small bitmap, scale up, clip to the squircle. A card changes colour by cross-fading two bitmaps over 240 ms. A flat gradient or a coloured outline is wrong.
 
 ## Dots
 - **Digits:** 5x7 grid, dot radius 0.41 of the pitch. Pitch 4 for ring values, 6 for the recording clock, up to 24 for the countdown. Set: `0-9 . : x + - / s`.
@@ -69,8 +70,9 @@ Sentence case everywhere.
 
 ## Frames
 - **Fixed frame:** white corners, 2.2 stroke, radius 16, soft dark edge. Idle: 1.6 and 60%.
-- **Ghost frame:** three layers, so it reads on warm clouds, snow and night. An orchid line; a thin dark outline around it; a fine light line on its inner edge. The orchid layer is dotted while far away and closes to solid as the frames approach.
+- **Ghost frame:** three layers, so it reads on warm clouds, snow and night. An orchid line; a thin dark outline around it; a fine light line on its inner edge. The orchid layer is dotted while far away and closes to solid as the frames approach. Widths: outline 6.6 at 82%, orchid 4.4, light edge 1.1 set 2.9 inwards.
 - Test it on bright, dark, busy and pink/orange scenes. The outline carries it on snow, the light edge at night, both on orange.
+- **Sample label:** a small dark pill inside the view. It goes away with the live camera.
 - Both take the size of the final crop when guiding starts, so they can truly coincide.
 - As they approach, the dots close up and the corners lean towards each other. Pull starts within 48 and is strongest within 16.
 - Merge: dots lock into one closed white line, one firm haptic, then the view zooms to the crop in about 420 ms.
@@ -81,6 +83,7 @@ Horizontal dotted scale. Inertia, snap at real stops, light haptic per detent, f
 ## Viewfinder layout
 Tall phone (412x915): status, top line 48, live view 396 wide at the photo's ratio, gap 8, control card 212, mode strip.
 Short phone (360x640): the top line becomes a column beside the live view. Otherwise a 3:4 picture leaves no room for controls.
+At text sizes above 130%, and on cards under 330 wide, the coach button takes its own full-width row above the shutter.
 Landscape: card on the thumb side, live view fills the height. Left-handed layout mirrors it.
 
 | Control card | When |

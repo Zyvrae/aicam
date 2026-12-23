@@ -1,0 +1,7 @@
+<!-- The coach's frame sliding into yours. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#D85A9E" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M53 36H64A8 8 0 0 1 72 44V60A8 8 0 0 1 64 68H53A8 8 0 0 1 45 60V44A8 8 0 0 1 53 36Z" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M44 41H55A8 8 0 0 1 63 49V65A8 8 0 0 1 55 73H44A8 8 0 0 1 36 65V49A8 8 0 0 1 44 41Z" />
+</vector>
