@@ -123,7 +123,7 @@ async function run(file, { shape, zoom, think, front }, card, title) {
   });
   if (answer.look) {
     const changes = Object.entries(answer.adjust).filter(([, v]) => v).map(([k, v]) => k + " " + (v > 0 ? "+" : "") + v);
-    card.append(make("p", "facts", "Look: " + (answer.look === "none" ? "none" : answer.look + " " + answer.strength) + (changes.length ? " · " + changes.join(", ") : "")));
+    card.append(make("p", "facts", "Look: " + (answer.look === "none" ? "none" : answer.look + " " + answer.strength) + (changes.length ? " · " + changes.join(", ") : "") + ". Not shown in these pictures yet"));
   }
   const facts = [
     (took / 1000).toFixed(1) + " s in all",
@@ -151,6 +151,7 @@ async function prepare(file, shape) {
   const size = Math.round(w) + "x" + Math.round(h);
   const scale = Math.min(1, 1024 / Math.max(w, h));
   const canvas = document.createElement("canvas");
+  // Exactly the finder's shape, so nothing is squeezed.
   canvas.width = Math.round(w * scale);
   canvas.height = Math.round(h * scale);
   canvas.getContext("2d").drawImage(photo, (photo.width - w) / 2, (photo.height - h) / 2, w, h, 0, 0, canvas.width, canvas.height);

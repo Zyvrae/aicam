@@ -112,10 +112,11 @@ function different(all: { idea: Idea; shot: Shot }[]) {
 function readReach(q: URLSearchParams): Reach | null {
   const limit = q.has("zoom") ? number(q.get("zoom"), 1, 20) : undefined;
   const photo = q.has("photo") ? pixels(q.get("photo")!) : undefined;
+  const most = q.has("most") ? number(q.get("most"), 1, 200) : undefined;
   const lens = q.has("lens") ? number(q.get("lens"), 1, 20) : undefined;
   const lensPhoto = q.has("lens_photo") ? pixels(q.get("lens_photo")!) : undefined;
-  if (limit === null || photo === null || lens === null || lensPhoto === null || (lens === undefined) !== (lensPhoto === undefined)) return null;
-  return { limit: limit ?? null, photo: photo ?? null, lens: lens && lensPhoto ? { zoom: lens, pixels: lensPhoto } : null };
+  if (limit === null || photo === null || most === null || lens === null || lensPhoto === null || (lens === undefined) !== (lensPhoto === undefined)) return null;
+  return { limit: limit ?? null, photo: photo ?? null, most: most ?? null, lens: lens && lensPhoto ? { zoom: lens, pixels: lensPhoto } : null };
 }
 
 /** "3024x4032" as a number of pixels. */

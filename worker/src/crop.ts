@@ -32,6 +32,8 @@ export interface Reach {
   limit: number | null;
   /** Pixels of the photo that would be saved from exactly the sent view. */
   photo: number | null;
+  /** As far as this camera zooms at all. */
+  most?: number | null;
   /** A real longer lens: the zoom it starts at, and its pixels there. */
   lens: { zoom: number; pixels: number } | null;
 }
@@ -52,11 +54,15 @@ const headRoom = 0.08;
 const lead = 0.07;
 /** A box this close to the foot of the picture is cut off by it. */
 const foot = 0.985;
-/** How far the crop's middle may lie outside the picture. */
+/** The crop stays inside the picture: nobody has seen what is beyond. Only without any zoom, where turning the
+ * phone is all that is left, may its middle lie this far outside. */
 const outside = 0.1;
 /** Less zoom than this is not worth it: the subject already fills enough. */
 const leastZoom = 1.25;
 const nearShift = 0.06;
+/** A subject this far from its place is worth a small zoom of its own. */
+const misplaced = 0.12;
+const placingZoom = 1.35;
 /** The saved photo keeps at least this many pixels. */
 export const leastPixels = 3_000_000;
 /** The limit when the app says nothing about the camera, and the most we ever ask for. */
@@ -80,13 +86,24 @@ export function findCrop(subject: Subject, picture: number, finder: number, reac
   // A wide view of a place is the view itself.
   const wanted = subject.kind === "place" && subject.space === "wide" ? 1 : fill[subject.kind][subject.space] / filled;
   const possible = closest(wanted, reach);
-  const zoom = possible < leastZoom ? 1 : possible;
+  let zoom = possible < leastZoom ? 1 : possible;
+  const seatX = across(subject);
+  const seatY = down(subject);
+  // Where the subject sits now, in the finder.
+  const nowX = ((x1 + x2) / 2 - 0.5) / viewW + 0.5;
+  const nowY = ((y1 + y2) / 2 - 0.5) / viewH + 0.5;
+  if (zoom === 1 && !(subject.kind === "place" && subject.space === "wide") && Math.max(Math.abs(nowX - seatX), Math.abs(nowY - seatY)) > misplaced) {
+    // Room to move the frame inside the picture, as long as the subject still fits well.
+    const small = Math.min(closest(placingZoom, reach), 0.8 / filled);
+    if (small >= 1.1) zoom = small;
+  }
   const width = viewW / zoom;
   const height = viewH / zoom;
+  const beyond = reach.limit === 1 ? null : 0;
 
   const cutAtFoot = y2 >= foot;
-  const x = middle((x1 + x2) / 2, (x2 - x1) / 2, width, across(subject), sideRoom, sideRoom, 0.5);
-  let y = middle((y1 + y2) / 2, (y2 - y1) / 2, height, down(subject), headRoom, cutAtFoot ? 0 : sideRoom, 1);
+  const x = middle((x1 + x2) / 2, (x2 - x1) / 2, width, seatX, sideRoom, sideRoom, 0.5, beyond);
+  let y = middle((y1 + y2) / 2, (y2 - y1) / 2, height, seatY, headRoom, cutAtFoot ? 0 : sideRoom, 1, beyond);
   // Someone seen from the waist up stays so: do not tilt down into the unseen.
   if (cutAtFoot) y = Math.min(y, 1 - height / 2);
 
@@ -109,8 +126,8 @@ function pixelsAt(zoom: number, { photo, lens }: Reach): number | null {
 
 /** As near [wanted] as the camera goes with a photo of a good size. Between two lenses it stays wider. */
 function closest(wanted: number, reach: Reach): number {
-  const { limit, photo, lens } = reach;
-  const top = Math.min(wanted, mostZoom, limit ?? Infinity);
+  const { limit, photo, lens, most } = reach;
+  const top = Math.min(wanted, mostZoom, limit ?? Infinity, most ?? Infinity);
   if (limit !== null) return Math.max(1, top);
   if (lens && top >= lens.zoom && lens.pixels >= leastPixels) return Math.min(top, lens.zoom * Math.sqrt(lens.pixels / leastPixels));
   return Math.max(1, Math.min(top, photo === null ? unknownReach : Math.sqrt(photo / leastPixels)));
@@ -140,10 +157,11 @@ function down({ placement }: Subject): number {
  * The crop's middle on one axis, with the subject as near [wanted] as it goes without being cut.
  * [spare] is where any leftover room goes when the clear space does not fit: 0.5 both sides, 1 all before.
  */
-function middle(at: number, half: number, size: number, wanted: number, before: number, after: number, spare: number): number {
+function middle(at: number, half: number, size: number, wanted: number, before: number, after: number, spare: number, beyond: number | null): number {
   const h = half / size;
   const lo = h + before;
   const hi = 1 - h - after;
   const place = lo <= hi ? clamp(wanted, lo, hi) : h >= 0.5 ? 0.5 : h + (1 - 2 * h) * spare;
-  return clamp(at + (0.5 - place) * size, -outside, 1 + outside);
+  const m = at + (0.5 - place) * size;
+  return beyond === null ? clamp(m, -outside, 1 + outside) : clamp(m, size / 2, 1 - size / 2);
 }
