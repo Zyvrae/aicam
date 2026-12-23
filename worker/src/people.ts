@@ -28,10 +28,12 @@ export function keepsAll(c: Crop, faces: Face[]): boolean {
 }
 
 /** Puts what the user cares about first: what they tapped, else the people. Builds that idea if the AI had none. */
-export function subjectFirst(all: Pick[], seen: Seen, picture: number, finder: number, reach: Reach): Pick[] {
+export function subjectFirst(all: Pick[], seen: Seen, picture: number, finder: number, reach: Reach, wished = false): Pick[] {
   const { tap } = seen;
   const faces = mainFaces(seen);
   if (!tap && !faces.length) return all;
+  // The user said in words what it should be about. That stands, as long as it cuts through nobody.
+  if (wished && !tap && all.length && (!isPeople(all[0]!) || keepsAll(all[0]!.shot.crop, faces))) return all;
   const right = faces.length
     ? ({ shot }: Pick) => keepsAll(shot.crop, faces)
     : ({ idea, shot }: Pick) => {
@@ -64,4 +66,4 @@ const ofPoint = ([x, y]: [number, number], picture: number, finder: number, reac
   make({ kind: "thing", box: [x - 0.12, y - 0.12, x + 0.12, y + 0.12].map((v) => Math.round(clamp(v) * 1000)) as Face, placement: "centre", space: "medium", facing: "none" }, "Your subject", picture, finder, reach);
 
 const make = (subject: Idea["subject"], name: string, picture: number, finder: number, reach: Reach): Pick =>
-  ({ idea: { name, subject, tip: "", tipKind: "none" }, shot: findCrop(subject, picture, finder, reach) });
+  ({ idea: { name, subject, tip: "", reason: "", tipKind: "none" }, shot: findCrop(subject, picture, finder, reach) });

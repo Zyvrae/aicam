@@ -5,6 +5,7 @@
       "subject": "Red cabin",
       "tip": "Step left for softer light",
       "tip_kind": "light",
+      "reason": "The red stands out from the snow",
       "crop": {
         "x": 0.3567,
         "y": 0.075,
@@ -19,6 +20,7 @@
       "subject": "Snowy hills",
       "tip": "Straighten the horizon",
       "tip_kind": "level",
+      "reason": "The red stands out from the snow",
       "crop": {
         "x": 0,
         "y": 0,
@@ -33,6 +35,7 @@
       "subject": "Pine tree",
       "tip": "",
       "tip_kind": "none",
+      "reason": "The red stands out from the snow",
       "crop": {
         "x": 0,
         "y": 0.43,
