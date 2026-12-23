@@ -1,7 +1,40 @@
 import { Buffer } from "node:buffer";
-import { type Answer, instructions, mostIdeas, readAnswer, schema, shape } from "./answer.ts";
+import { type Answer, instructions, readAnswer, schema, shape } from "./answer.ts";
+import { type Board, type Event, outUntil } from "./board.ts";
+import type { Seen } from "./people.ts";
 
-export type Provider = "groq" | "workers_ai";
+/** One AI service, as listed in wrangler.jsonc. Adding one needs only an entry there and its secret. */
+export interface Provider {
+  id: string;
+  name: string;
+  model: string;
+  /** "openai": a chat address that speaks OpenAI's form. "workers_ai": Cloudflare's own binding. */
+  address: "openai" | "workers_ai";
+  url?: string;
+  /** The name of its secret in Cloudflare. Never the secret. */
+  secret?: string;
+  /** 1 is best. Speed counts too. */
+  priority: number;
+  limits: { perMinute?: number; perDay?: number };
+  /** Whether it may learn from pictures. Everything but "no" counts as training. */
+  trains: "yes" | "no" | "unknown";
+  /** When its terms were read. */
+  checked: string;
+  on: boolean;
+  timeoutMs: number;
+  /** Its usual time, until we have measured it. */
+  usualMs: number;
+  ideas: number;
+  maxTokens: number;
+  tokensName: "max_tokens" | "max_completion_tokens";
+  /** How the answer's form is asked for. */
+  form: "schema" | "json";
+  /** What it measures boxes against. */
+  boxes: "each_side" | "longer_side";
+  extra?: Record<string, unknown>;
+  note?: string;
+}
+
 /** [kind] is safe to show and log: a status and a short code, never a message. [again] is set when the quota is used up. */
 export class ProviderError extends Error {
   readonly kind: string;
@@ -13,71 +46,118 @@ export interface AskOptions {
   now: () => number;
   fetch: typeof fetch;
   ai: { run(model: string, input: object, options: { signal: AbortSignal }): Promise<unknown> };
-  groqKey: string | undefined;
-  groqModel: string;
-  workersAiModel: string;
-  groqTimeoutMs: number;
-  /** "none" or "low": how long Groq's model may think first. */
-  groqThinking: string;
-  /** "schema" or "json": how the answer's form is enforced on Groq. */
-  groqFormat: string;
-  /** "longer_side" or "each_side": what Groq's boxes are measured against. */
-  groqBoxes: string;
+  providers: Provider[];
+  secret(name: string): string | undefined;
+  board(): Promise<Board>;
+  note(id: string, e: Event): void;
+}
+export interface Question {
+  picture: Uint8Array;
+  /** The picture's width / height. */
+  shape: number;
+  front: boolean;
+  seen: Seen;
+  /** Only services that do not train on pictures. */
+  privately: boolean;
+  /** One service by its id, for the test page. */
+  only: string | null;
+  think: string | null;
 }
 export type Outcome =
-  | { answer: Answer; provider: Provider; errors: string[]; tokens: number | null; aiMs: number }
+  | { answer: Answer; provider: string; errors: string[]; tokens: number | null; aiMs: number }
   | { answer: null; again: number | null; errors: string[] };
 
-/** Groq once, then Workers AI once. Never a retry. [pictureShape] is the picture's width / height, [deadline] a time in ms. */
-export async function ask(picture: Uint8Array, pictureShape: number, front: boolean, deadline: number, o: AskOptions): Promise<Outcome> {
-  const url = `data:image/jpeg;base64,${Buffer.from(picture.buffer, picture.byteOffset, picture.byteLength).toString("base64")}`;
-  const body = (ideas: number, tokens: number, plainJson = false) => ({
-    messages: [
-      { role: "system", content: instructions(ideas) + (plainJson ? `\n${shape}` : "") },
-      {
-        role: "user",
-        content: [
-          { type: "text", text: front ? "Front camera view. Find the photo." : "Find the photo." },
-          { type: "image_url", image_url: { url } },
-        ],
-      },
-    ],
-    temperature: 0.2,
-    max_completion_tokens: tokens,
-    response_format: plainJson ? { type: "json_object" } : { type: "json_schema", json_schema: { name: "shot", strict: true, schema } },
-  });
+/** Time kept for the next service, and too little to start one with. */
+const spare = 2600;
+const tooLate = 1200;
 
-  const tries: [Provider, number, (signal: AbortSignal) => Promise<unknown>][] = [
-    ["groq", o.groqTimeoutMs, (signal) => askGroq(body(mostIdeas, o.groqThinking === "none" ? 800 : 1600, o.groqFormat === "json"), signal, o)],
-    // Slower, and often with only the time Groq left. One idea arrives in time where three may not.
-    ["workers_ai", Infinity, (signal) => askWorkersAi(body(1, 450), signal, o)],
-  ];
+export const isPrivate = (p: Provider) => p.trains === "no";
+export const usable = (p: Provider, privately: boolean) => p.on && (isPrivate(p) || !privately);
+
+/** Each service at most once, best first, until one answers or the time is up. [deadline] is a time in ms. */
+export async function ask(q: Question, deadline: number, o: AskOptions, board: Board): Promise<Outcome> {
   const errors: string[] = [];
   const agains: (number | null)[] = [];
-  for (const [provider, most, call] of tries) {
+  const ready: Provider[] = [];
+  for (const p of o.providers) {
+    if (!usable(p, q.privately) || (q.only && p.id !== q.only)) continue;
+    if (p.address === "openai" && !o.secret(p.secret ?? "")) {
+      // Quiet, except where someone asks about this one.
+      if (q.only) errors.push(`${p.id}:no_key`);
+      continue;
+    }
+    const again = q.only ? null : outUntil(board[p.id], p.limits, o.now());
+    if (again !== null) { agains.push(again); errors.push(`${p.id}:resting`); } else ready.push(p);
+  }
+  // Lower is better: its usual time, plus 1.5 s for each step in priority, and last if it just had trouble.
+  const score = (p: Provider) => (board[p.id]?.ms || p.usualMs) + p.priority * 1500 + ((board[p.id]?.until ?? 0) > o.now() ? 60_000 : 0);
+  ready.sort((a, b) => score(a) - score(b));
+
+  const url = ready.length ? `data:image/jpeg;base64,${Buffer.from(q.picture.buffer, q.picture.byteOffset, q.picture.byteLength).toString("base64")}` : "";
+  for (const [n, p] of ready.entries()) {
     const start = o.now();
+    const left = deadline - start;
+    if (n > 0 && left < Math.min(tooLate, p.timeoutMs / 2)) { agains.push(null); break; }
+    const next = n < ready.length - 1 ? Math.min(spare, left / 2) : 0;
+    o.note(p.id, { asked: true });
     try {
-      const reply = read(await within(Math.min(most, deadline - start), call));
-      const answer = readAnswer(reply.content, provider === "groq" && o.groqBoxes === "longer_side" ? pictureShape : null);
+      const reply = read(await within(Math.min(p.timeoutMs, left - next), (signal) => (p.address === "openai" ? askOpenAi : askWorkersAi)(p, body(p, url, q), signal, o)));
+      const answer = readAnswer(reply.content, p.boxes === "longer_side" ? q.shape : null, q.seen.faces.length > 0);
       if (!answer) throw new ProviderError(reply.cutOff ? "cut_off" : "invalid");
-      return { answer, provider, errors, tokens: reply.tokens, aiMs: o.now() - start };
+      const aiMs = o.now() - start;
+      o.note(p.id, { ms: aiMs });
+      return { answer, provider: p.id, errors, tokens: reply.tokens, aiMs };
     } catch (e) {
       const error = e instanceof ProviderError ? e : new ProviderError("network");
-      errors.push(`${provider}:${error.kind}`);
-      // With no key set, Groq was never an option, so it does not count against "all out".
-      if (error.kind !== "no_key") agains.push(error.again);
+      errors.push(`${p.id}:${error.kind}`);
+      agains.push(error.again);
+      if (error.again !== null) o.note(p.id, { until: error.again, out: true });
+      // Trouble with the key or the account does not pass in a minute.
+      else if (!/^(invalid|cut_off)/.test(error.kind)) o.note(p.id, { until: o.now() + (/^http_40[1-4]/.test(error.kind) ? 3_600_000 : 60_000), out: false });
     }
   }
   const allOut = agains.length > 0 && agains.every((a) => a !== null);
   return { answer: null, again: allOut ? Math.min(...(agains as number[])) : null, errors };
 }
 
-async function askGroq(body: object, signal: AbortSignal, o: AskOptions): Promise<unknown> {
-  if (!o.groqKey) throw new ProviderError("no_key");
-  const res = await o.fetch("https://api.groq.com/openai/v1/chat/completions", {
+function body(p: Provider, url: string, q: Question) {
+  const extra: Record<string, unknown> = { ...p.extra };
+  if (q.think && "reasoning_effort" in extra) extra.reasoning_effort = q.think;
+  // Whatever the list says: through OpenRouter only to services that keep nothing and learn nothing.
+  if (p.url?.startsWith("https://openrouter.ai/")) extra.provider = { ...(extra.provider as object), zdr: true, data_collection: "deny" };
+  return {
+    messages: [
+      { role: "system", content: instructions(p.ideas) + (p.form === "json" ? `\n${shape}` : "") },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: `${q.front ? "Front camera view. " : ""}Find the photo.${about(q, p.boxes === "longer_side" ? q.shape : 1)}` },
+          { type: "image_url", image_url: { url } },
+        ],
+      },
+    ],
+    temperature: 0.2,
+    [p.tokensName]: extra.reasoning_effort === "low" ? p.maxTokens * 2 : p.maxTokens,
+    response_format: p.form === "json" ? { type: "json_object" } : { type: "json_schema", json_schema: { name: "shot", strict: true, schema } },
+    ...extra,
+  };
+}
+
+/** What the phone and the user already know, in the way this service measures boxes. */
+function about({ seen: { faces, tap } }: Question, shape: number): string {
+  const kx = 1000 * Math.min(1, shape), ky = 1000 * Math.min(1, 1 / shape);
+  const at = (x: number, y: number) => `${Math.round(x * kx)}, ${Math.round(y * ky)}`;
+  const boxes = faces.map(([x1, y1, x2, y2]) => `[${at(x1, y1)}, ${at(x2, y2)}]`).join(" ");
+  return (boxes ? ` Faces are at ${boxes}.` : "")
+    + (tap ? ` The user tapped their subject at [${at(...tap)}]. The first idea must be about exactly what is there.`
+      : boxes ? " The first idea must be about these people, all of them, nobody cut off. The other ideas may be about the scene." : "");
+}
+
+async function askOpenAi(p: Provider, body: object, signal: AbortSignal, o: AskOptions): Promise<unknown> {
+  const res = await o.fetch(p.url!, {
     method: "POST",
-    headers: { authorization: `Bearer ${o.groqKey}`, "content-type": "application/json" },
-    body: JSON.stringify({ ...body, model: o.groqModel, reasoning_effort: o.groqThinking }),
+    headers: { authorization: `Bearer ${o.secret(p.secret!)}`, "content-type": "application/json" },
+    body: JSON.stringify({ ...body, model: p.model }),
     signal,
   });
   if (!res.ok) {
@@ -92,10 +172,9 @@ async function askGroq(body: object, signal: AbortSignal, o: AskOptions): Promis
   return res.json().catch(() => null);
 }
 
-async function askWorkersAi(body: object, signal: AbortSignal, o: AskOptions): Promise<unknown> {
+async function askWorkersAi(p: Provider, body: object, signal: AbortSignal, o: AskOptions): Promise<unknown> {
   try {
-    const input = { ...body, chat_template_kwargs: { enable_thinking: false } };
-    const out = await o.ai.run(o.workersAiModel, input, { signal });
+    const out = await o.ai.run(p.model, body, { signal });
     // The binding hands over the raw body when the reply's type is not exactly application/json.
     return out instanceof ReadableStream ? await new Response(out).json().catch(() => null) : out;
   } catch (e) {
@@ -107,7 +186,7 @@ async function askWorkersAi(body: object, signal: AbortSignal, o: AskOptions): P
   }
 }
 
-/** The model's words and their cost, from either API's reply. */
+/** The model's words and their cost, from any service's reply. */
 function read(reply: unknown) {
   const r = reply as { choices?: { message?: { content?: unknown }; finish_reason?: unknown }[]; response?: unknown; usage?: { total_tokens?: unknown } } | null;
   const first = r?.choices?.[0];

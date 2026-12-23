@@ -54,6 +54,8 @@ data class CoachState(
     val closeSince: Long? = null,
     /** The AI's advice when it found nothing, or when a used up limit is back. */
     val note: String? = null,
+    /** From the people rules on this phone, not from a scan. */
+    val local: Boolean = false,
 ) {
     val target get() = ideas.getOrNull(index)
     val active get() = phase != CoachPhase.Idle
@@ -69,12 +71,14 @@ sealed interface CoachEvent {
     /** Sent steadily while tracking. [inView] is whether the middle of the subject is on screen. */
     data class Distance(val dp: Float, val atMs: Long, val inView: Boolean = true) : CoachEvent
     data object Zoomed : CoachEvent
+    /** The phone found a better photo of the people in view, or measured the one it shows again. Never disturbs a scan. */
+    data class People(val ideas: List<CoachTarget>, val index: Int = 0) : CoachEvent
     data object Shot : CoachEvent
 }
 
 /** The whole coach. Pure, so it can be tested without a phone. An event that makes no sense in a state changes nothing. */
 fun CoachState.on(event: CoachEvent, tuning: CoachTuning = CoachTuning()): CoachState = when (event) {
-    CoachEvent.Find -> if (phase == CoachPhase.Idle || phase == CoachPhase.Ready || phase.message) CoachState(CoachPhase.Scanning) else this
+    CoachEvent.Find -> if (phase == CoachPhase.Idle || phase == CoachPhase.Ready || phase.message || local) CoachState(CoachPhase.Scanning) else this
     CoachEvent.Cancel, CoachEvent.Shot -> if (active) CoachState() else this
     is CoachEvent.Answered -> if (phase != CoachPhase.Scanning) this else when (val r = event.result) {
         is CoachResult.Found -> if (r.ideas.isEmpty()) CoachState(CoachPhase.Failed) else CoachState(CoachPhase.Gathering, r.ideas)
@@ -88,8 +92,15 @@ fun CoachState.on(event: CoachEvent, tuning: CoachTuning = CoachTuning()): Coach
     }
     // A view that is already good needs no guiding.
     CoachEvent.Gathered -> if (phase == CoachPhase.Gathering) copy(phase = if (target?.good == true) CoachPhase.Merged else CoachPhase.Guiding) else this
-    CoachEvent.Next -> if (phase.tracking && ideas.size > 1) CoachState(CoachPhase.Guiding, ideas, (index + 1) % ideas.size) else this
+    CoachEvent.Next -> if (phase.tracking && ideas.size > 1) CoachState(CoachPhase.Guiding, ideas, (index + 1) % ideas.size, local = local) else this
     is CoachEvent.Distance -> moved(event, tuning)
+    is CoachEvent.People -> when {
+        event.ideas.isEmpty() -> this
+        // After a scan without an answer, the phone's own framing is better than nothing.
+        phase == CoachPhase.Idle || phase.message || local && phase.merged -> CoachState(CoachPhase.Guiding, event.ideas, event.index, local = true)
+        local -> copy(ideas = event.ideas, index = event.index.coerceIn(event.ideas.indices))
+        else -> this
+    }
     CoachEvent.Zoomed -> if (phase == CoachPhase.Merged) copy(phase = CoachPhase.Ready) else this
 }
 

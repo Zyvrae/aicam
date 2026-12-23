@@ -22,11 +22,19 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import io.github.zyvrae.aicam.coach.CoachEvent
+import io.github.zyvrae.aicam.coach.AutoMoment
+import io.github.zyvrae.aicam.coach.AutoShutter
 import io.github.zyvrae.aicam.coach.CoachPhase
 import io.github.zyvrae.aicam.coach.CoachResult
 import io.github.zyvrae.aicam.coach.CoachState
 import io.github.zyvrae.aicam.coach.CoachTarget
 import io.github.zyvrae.aicam.coach.CoachTuning
+import io.github.zyvrae.aicam.coach.Face
+import io.github.zyvrae.aicam.coach.FaceTracker
+import io.github.zyvrae.aicam.coach.PeopleFraming
+import io.github.zyvrae.aicam.coach.PeopleLight
+import io.github.zyvrae.aicam.coach.PeoplePlan
+import io.github.zyvrae.aicam.coach.peopleTip
 import io.github.zyvrae.aicam.coach.directionWords
 import io.github.zyvrae.aicam.coach.on
 import io.github.zyvrae.aicam.control.RingSpec
@@ -40,10 +48,14 @@ import io.github.zyvrae.aicam.engine.CoachEngine
 import io.github.zyvrae.aicam.engine.CoachFrame
 import io.github.zyvrae.aicam.engine.CoachTimeoutMs
 import io.github.zyvrae.aicam.engine.DeviceCapabilities
+import io.github.zyvrae.aicam.engine.FaceEngine
+import io.github.zyvrae.aicam.engine.FaceFrame
+import io.github.zyvrae.aicam.engine.Film
 import io.github.zyvrae.aicam.engine.Glimpse
 import io.github.zyvrae.aicam.engine.LongLens
 import io.github.zyvrae.aicam.engine.Manual
 import io.github.zyvrae.aicam.engine.Memory
+import io.github.zyvrae.aicam.engine.NotSaved
 import io.github.zyvrae.aicam.engine.PhotoStore
 import io.github.zyvrae.aicam.engine.Saved
 import io.github.zyvrae.aicam.engine.fake.SampleScene
@@ -66,6 +78,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 enum class Mode(val title: String) {
     Night("Night"), Portrait("Portrait"), Photo("Photo"), Video("Video"), Pro("Pro");
@@ -89,6 +102,9 @@ class Shot(val number: Int, val picture: ImageBitmap, val look: String?, kept: K
     var saved by mutableStateOf<Saved?>(null)
 }
 
+/** A photo that is not saved yet, and why. [film] is kept so that trying again saves this very photo. */
+class Trouble(val reason: NotSaved, val film: Film?, val aspect: Float, val shot: Shot?)
+
 /** Where the user tapped, in pixels of the view, and how many exposure steps they have added there. */
 data class FocusPoint(val at: Offset, val locked: Boolean, val step: Int = 0)
 
@@ -102,12 +118,18 @@ private const val ViewShort = 396f
 private const val ViewLong = 528f
 private const val MessageMs = 7_000L
 private const val FocusMs = 5_000L
+/** A better frame must be there this long before it is shown, and a worse one this long before it counts. */
+private const val AppearMs = 500L
+private const val WorseMs = 900L
+private const val GoneMs = 1_200L
+private const val SpotMs = 10_000L
 
 @Stable
 class FinderState(
     private val scope: CoroutineScope, private val haptics: Haptics, scene: SampleScene = SampleScene.Dusk,
     private val coachEngine: CoachEngine? = null, val camera: CameraEngine? = null, private val now: () -> Long = SystemClock::uptimeMillis,
     private val store: PhotoStore? = null, private val memory: Memory = Memory.Short(),
+    private val faceEngine: FaceEngine? = null,
 ) {
     var scene by mutableStateOf(scene); private set
     /** A pretend phone from the debug tools. */
@@ -131,14 +153,23 @@ class FinderState(
     var seconds by mutableIntStateOf(0); private set
     var countdown by mutableIntStateOf(0); private set
     var shot by mutableStateOf<Shot?>(null); private set
-    /** The last photo is open. */
+    /** The gallery is open. */
     var viewing by mutableStateOf(false)
+    var settings by mutableStateOf(false)
+    /** Everything in our album, newest first. */
+    var photos by mutableStateOf<List<Saved>>(emptyList()); private set
     var focus by mutableStateOf<FocusPoint?>(null); private set
-    /** A photo could not be saved. Said for a few seconds. */
-    var lost by mutableStateOf(false); private set
+    /** A photo could not be saved. Stays until the user tries again or lets it go. */
+    var trouble by mutableStateOf<Trouble?>(null); private set
+    /** Good news, for a few seconds. */
+    var said by mutableStateOf<String?>(null); private set
     /** Waiting for the user to agree that a scan sends a picture. */
     var asking by mutableStateOf(false); private set
     var autoZoom by mutableStateOf(memory.autoZoom); private set
+    var autoShutter by mutableStateOf(memory.autoShutter); private set
+    var privateOnly by mutableStateOf(memory.privateOnly); private set
+    /** Scans left today, or null before the first scan of the day. */
+    var scansLeft by mutableStateOf(memory.left.takeIf { memory.leftDay == today() }); private set
 
     var tray by mutableStateOf(false)
     var grid by mutableStateOf(false)
@@ -146,6 +177,8 @@ class FinderState(
     var histogram by mutableStateOf(false)
     var sixty by mutableStateOf(false)
     var steady by mutableStateOf(false)
+    /** The moving lens, for photos. */
+    var steadyLens by mutableStateOf(true)
     /** Text of a QR code in view. Only the debug tools set it. */
     var qr by mutableStateOf<String?>(null)
     var overlay by mutableStateOf(false)
@@ -182,6 +215,49 @@ class FinderState(
     private var seen = Size(ViewShort, ViewLong)
     /** Where the coach left the ring. If it is somewhere else now, the user turned it, and their zoom wins. */
     private var leftAt by mutableFloatStateOf(1f)
+    /** The zoom before the coach came, which it leaves behind when it goes. */
+    private var baseZoom = 1f
+
+    // People. Found on this phone, kept only while they are in view.
+    /** The faces followed now, as shares of the view. Changes several times a second: read it while drawing. */
+    var faces by mutableStateOf<List<Face>>(emptyList()); private set
+    val anyone by derivedStateOf { faces.isNotEmpty() }
+    private var facesPan = Offset.Zero
+    private var facesZoom = 1f
+    private val tracker = FaceTracker()
+    private var light = PeopleLight(capabilities.manual.exposureStep)
+    private var lift by mutableIntStateOf(0)
+    private var subject: Int? = null
+    /** What the user tapped that is not a face, in scene units. */
+    private var spot by mutableStateOf<Offset?>(null)
+    private var spotSince = 0L
+    private var plan = PeoplePlan.None
+    private var drifting by mutableStateOf<List<CoachTarget>>(emptyList())
+    private var planAt = -10_000L
+    private var wantSince = -1L
+    private var worseSince = -1L
+    private var goneSince = -1L
+    private var otherSince = -1L
+    private var lastSeen = -10_000L
+    /** How things were when the user said no, or took the photo. The coach is quiet until that changes. */
+    private var quiet: Framing? = null
+    private class Framing(val pan: Offset, val people: List<Offset>, val width: Float)
+    /** The one thing to do now, when no frame is shown. */
+    var hint by mutableStateOf<String?>(null); private set
+    private var framedWell by mutableStateOf(false)
+    /** The people stand well as they are, and coming closer would be a second good photo. */
+    var closer by mutableStateOf(false); private set
+    /** For the debug display. */
+    var lastFaces by mutableStateOf<FaceFrame?>(null); private set
+
+    private val auto = AutoShutter()
+    private var taking by mutableIntStateOf(0)
+    /** The ring around the shutter, 0 to 1. Read while drawing. */
+    var autoFill by mutableFloatStateOf(0f); private set
+    val filling by derivedStateOf { autoFill > 0f }
+    private var speed = 0f
+    private var lean: Float? = null
+    private var rise: Float? = null
     private val trail = Trail()
     private var job: Job? = null
     private var timerJob: Job? = null
@@ -213,9 +289,19 @@ class FinderState(
     val manual: Manual get() = when (mode) {
         Mode.Pro -> pro.manual
         Mode.Video -> Manual(frameRate = if (sixty && 60 in capabilities.frameRates) 60 else 30, steady = steady && capabilities.steadyVideo)
-        else -> Manual()
+        else -> Manual(steadyPhoto = steadyLens.takeIf { capabilities.steadyPhoto })
     }
-    val exposureStep: Int get() = focus?.step ?: if (mode == Mode.Pro) pro.exposureStep else 0
+    val exposureStep: Int get() = focus?.step ?: if (mode == Mode.Pro) pro.exposureStep else lift
+
+    /** Faces matter in these modes, while the camera is what the user looks at. */
+    val seesPeople by derivedStateOf { live && camera?.status == CameraStatus.Running && (mode.coached || mode == Mode.Portrait) && !viewing && !settings }
+    /** The phone's movement counts: something in the scene is being followed. */
+    val watching by derivedStateOf { coach.active && !coach.phase.message || live && (anyone || spot != null) }
+    /** The photo may be taken by itself as soon as the phone is held still. */
+    val autoArmed by derivedStateOf {
+        autoShutter && seesPeople && mode.coached && timer == 0 && !tray && !asking && taking == 0 && trouble == null &&
+            (coach.phase == CoachPhase.Ready || coach.phase == CoachPhase.Idle && framedWell)
+    }
 
     private fun zoomRing() = RingState(RingSpec.zoom(capabilities.zoomMarks, capabilities.maxZoom))
 
@@ -225,6 +311,7 @@ class FinderState(
         fitted = capabilities
         zoom = zoomRing()
         pro = ProDials(capabilities.manual)
+        light = PeopleLight(capabilities.manual.exposureStep); lift = 0
         dial = pro.offered.firstOrNull() ?: Dial.Iso
         if (!capabilities.hasFlash) torch = false
         if (mode !in modes) choose(Mode.Photo)
@@ -246,21 +333,24 @@ class FinderState(
     /** The user turned the ring or pinched since the coach last touched it. */
     val ownZoom get() = abs(zoom.value / leftAt - 1) > .01f
 
+    /** The idea on screen. For people it is measured again several times a second, which is read only while drawing. */
+    private val aimed: CoachTarget? get() = coach.target?.let { t -> if (coach.local) drifting.firstOrNull { it.subject == t.subject } ?: t else t }
+
     /** The coach's crop in scene units. It has the shape of the finder. */
-    fun crop(): Size = coach.target?.let { seen * (seenZoom / wantedZoom(it)) } ?: seen
+    fun crop(): Size = aimed?.let { seen * (seenZoom / wantedZoom(it)) } ?: seen
 
     /** The middle of the coach's crop, in the same units as [pan]. */
     private fun aim(t: CoachTarget) = seenAt + Offset((t.x - .5f) * seen.width, (t.y - .5f) * seen.height)
 
     /** From the fixed frame to the ghost, in pixels. */
-    fun gap(size: Size = viewSize): Offset = coach.target?.let { (aim(it) - pan) * scale(size) } ?: Offset.Zero
+    fun gap(size: Size = viewSize): Offset = aimed?.let { (aim(it) - pan) * scale(size) } ?: Offset.Zero
 
     /**
      * How far off the phone points, measured in the view the coach saw, so zooming does not change it. A close shot
      * counts more, because the same slip moves it further in the photo.
      */
     fun distanceDp(): Float {
-        val t = coach.target ?: return 0f
+        val t = aimed ?: return 0f
         return gap().getDistance() / density * seenZoom / (zoom.value * coachZoom.value) * sqrt(wantedZoom(t) / seenZoom)
     }
 
@@ -324,7 +414,7 @@ class FinderState(
     fun chooseAutoZoom(on: Boolean) {
         autoZoom = on
         memory.autoZoom = on
-        val t = coach.target ?: return
+        val t = aimed ?: return
         if (coach.phase == CoachPhase.Ready && !ownZoom) { job?.cancel(); job = scope.launch { glide(wantedZoom(t)) } }
     }
 
@@ -343,12 +433,23 @@ class FinderState(
 
     private val aspect get() = if (viewSize.height > 0) viewSize.width / viewSize.height else .75f
 
+    /** Pixels of a photo that shows [shape] cut from a full one. */
+    private fun cutTo(shape: Float, long: Float, short: Float) =
+        if (shape < 1) min(short, long * shape) to min(long, short / shape) else min(long, short * shape) to min(short, long / shape)
+
+    /** How much closer the people rules may go: never past what leaves a good photo, nor over a zoom the user chose. */
+    private fun reach(): Float {
+        if (!autoZoom || ownZoom) return 1f
+        val sharp = camera?.photo?.let { p -> cutTo(aspect, p.width.toFloat(), p.height.toFloat()).let { (w, h) -> sqrt(w * h / 3e6f) } } ?: 2f
+        return min(sharp, capabilities.maxZoom) / zoom.value
+    }
+
     /** What the coach needs to know about the camera, for a picture of [shape] taken at the zoom that is set. */
-    private fun frame(picture: Bitmap): CoachFrame {
-        if (!live) return CoachFrame(picture, false, autoZoom = autoZoom, most = capabilities.maxZoom / zoom.value)
+    private fun frame(picture: Bitmap, faces: List<Face>, people: Boolean, tap: Offset?): CoachFrame {
+        if (!live) return CoachFrame(picture, false, autoZoom = autoZoom, most = capabilities.maxZoom / zoom.value, people = people, privateOnly = privateOnly)
         val shape = picture.width.toFloat() / picture.height
         // Photos are 4:3 and lose what the finder does not show, then what the zoom cuts away.
-        fun left(long: Float, short: Float) = if (shape < 1) min(short, long * shape) to min(long, short / shape) else min(long, short * shape) to min(short, long / shape)
+        fun left(long: Float, short: Float) = cutTo(shape, long, short)
         val z = zoom.value
         val size = camera?.photo?.let { left(it.width.toFloat(), it.height.toFloat()) }
         val lens = capabilities.longLens?.takeIf { it.zoom > z * 1.05f && camera?.front != true }?.let {
@@ -359,7 +460,7 @@ class FinderState(
         return CoachFrame(
             picture, true, camera?.front == true, autoZoom,
             size?.let { (w, h) -> android.util.Size((w / z).roundToInt().coerceIn(10, 99999), (h / z).roundToInt().coerceIn(10, 99999)) },
-            (capabilities.maxZoom / z).coerceAtLeast(1f), lens,
+            (capabilities.maxZoom / z).coerceAtLeast(1f), lens, faces, tap, people, privateOnly,
         )
     }
 
@@ -382,10 +483,13 @@ class FinderState(
     }
 
     fun find() {
-        if (coach.active && coach.phase != CoachPhase.Ready && !coach.phase.message) return
+        if (coach.active && coach.phase != CoachPhase.Ready && !coach.phase.message && !coach.local) return
         if (!memory.told && !scripting) { asking = true; return }
         tray = false
+        // What the user tapped stays the subject, wherever the phone points by then.
+        val tapped = spot ?: faces.firstOrNull { it.id == subject }?.let { facesPan + inScene(it.x, it.y, shown()) }
         unfocus()
+        hint = null
         send(CoachEvent.Find)
         job?.cancel()
         job = scope.launch {
@@ -404,12 +508,24 @@ class FinderState(
             }
             leftAt = zoom.value
             seenZoom = zoom.value
+            baseZoom = seenZoom
             seen = shown()
             val glimpse = visible()
+            val tap = tapped?.takeIf { live && glimpse != null }?.let { it - trail.place(glimpse!!.at, pan) }
+                ?.let { Offset(it.x / seen.width + .5f, it.y / seen.height + .5f) }?.takeIf { it.x in 0f..1f && it.y in 0f..1f }
             // The answer will be about this moment. Movement counts from here, also what came while the picture was on its way.
             if (glimpse != null && live) pan -= trail.start(glimpse.at, pan)
             seenAt = if (live) Offset.Zero else pan
-            send(CoachEvent.Answered(ask(glimpse?.let { frame(it.picture) })))
+            val asked = glimpse?.let {
+                // Anyone at all in it? If the phone cannot say, the answer is yes.
+                val found = if (live) lookFor(it.picture) else null
+                frame(it.picture, found.orEmpty().filter { f -> f.score >= FaceEngine.Sure }, found == null || found.isNotEmpty() || now() - lastSeen < 2_000, tap)
+            }
+            val answer = ask(asked)
+            spot = null
+            coachEngine?.last?.left?.takeIf { !scripting }?.let { memory.left = it; memory.leftDay = today(); scansLeft = it }
+            send(CoachEvent.Answered(answer))
+            if (coach.phase.message && standIn(answer)) return@launch
             if (coach.phase.message) {
                 launch { scan.animateTo(0f, tween(260)) }
                 delay(MessageMs)
@@ -466,7 +582,7 @@ class FinderState(
         haptics.play(Feel.Merged)
         job?.cancel()
         job = scope.launch {
-            val t = coach.target ?: return@launch
+            val t = aimed ?: return@launch
             launch { framed.animateTo(1f, tween(120)) }
             launch { ghost.animateTo(0f, tween(180)) }
             launch { closed.animateTo(1f, tween(180)) }
@@ -496,6 +612,9 @@ class FinderState(
 
     fun cancelCoach() { send(CoachEvent.Cancel); relax() }
 
+    /** The user does not want this frame. Quiet until the people or the view change. */
+    fun hideFrame() { hush(); cancelCoach() }
+
     private fun relax() {
         job?.cancel()
         job = scope.launch {
@@ -503,15 +622,18 @@ class FinderState(
             launch { ghost.animateTo(0f, tween(160)) }
             launch { closed.animateTo(0f, tween(200)) }
             launch { framed.animateTo(0f, spring(1f, 380f)) }
-            if (!ownZoom) glide(seenZoom, 300)
-            pan = if (live) Offset.Zero else clamp(pan)
+            if (!ownZoom) glide(baseZoom, 300)
+            if (!live) pan = clamp(pan)
         }
     }
 
     /** Tap to focus and set brightness there; hold to keep both. */
     fun focusAt(at: Offset, lock: Boolean) {
         if (!live || camera?.status != CameraStatus.Running) return
-        focus = FocusPoint(at, lock)
+        // The sun handle keeps its place when only the lock changes.
+        focus = FocusPoint(at, lock, focus?.takeIf { it.at == at }?.step ?: 0)
+        auto.rest(now()); autoFill = 0f
+        point(at)
         camera.focus(at, lock)
         if (lock) haptics.play(Feel.Stop)
         holdFocus()
@@ -525,6 +647,22 @@ class FinderState(
     fun unfocus() {
         focusJob?.cancel()
         if (focus != null) { focus = null; camera?.release() }
+    }
+
+    /** Tap on the small lock: hold what is set here, or let go. */
+    fun toggleLock() { val f = focus ?: return; if (f.locked) unfocus() else focusAt(f.at, true) }
+
+    /** "This is my subject": the face at [at], or whatever else is there. */
+    private fun point(at: Offset) {
+        if (!mode.coached || viewSize.minDimension <= 0f) return
+        val x = at.x / viewSize.width; val y = at.y / viewSize.height
+        val hit = faces.filter { x in it.left - it.width * .4f..it.right + it.width * .4f && y in it.top - it.height * .6f..it.bottom + it.height * 2f }.minByOrNull { abs(it.x - x) + abs(it.y - y) }
+        subject = hit?.id
+        quiet = null
+        spot = if (hit != null) null else pan + (at - Offset(viewSize.width / 2, viewSize.height / 2)) / scale()
+        spotSince = now()
+        framedWell = false
+        if (coach.local) cancelCoach()
     }
 
     private var dragged = 0f
@@ -554,15 +692,20 @@ class FinderState(
         }
     }
 
-    fun take() {
+    fun take(byItself: Boolean = false) {
         val coached = coach.active
+        val people = if (byItself) PeopleFraming.main(faces, subject) else emptyList()
+        hush()
+        auto.rest(now()); autoFill = 0f
+        taking++
+        said = null
         asking = false
         if (coached) { job?.cancel(); send(CoachEvent.Shot) }
         val shape = aspect
         val real = live
-        scope.launch {
+        scope.launch { try {
             // First of all: this is the moment the user chose.
-            val film = if (real) async(start = CoroutineStart.UNDISPATCHED) { camera?.shoot() } else null
+            val film = if (real) async(start = CoroutineStart.UNDISPATCHED) { if (people.isEmpty()) camera?.shoot() else burst() } else null
             launch { blink.animateTo(1f, tween(55, easing = LinearEasing)); blink.animateTo(0f, tween(65, easing = LinearEasing)) }
             val seen = visible()
             val taken = seen?.let { Shot((shot?.number ?: 0) + 1, it.picture.asImageBitmap(), look.takeIf { !real }, if (real) Kept.Saving else Kept.Sample) }
@@ -573,26 +716,254 @@ class FinderState(
             val got = film?.await()
             // Only now: letting go earlier would zoom out before the picture is taken.
             if (coached && !coach.active) relax()
-            if (real) {
-                val saved = got?.let { store?.save(it, shape) }
-                taken?.saved = saved
-                taken?.kept = if (saved != null) Kept.Saved else Kept.Failed
-                if (saved == null) tellLost()
+            if (real) keep(got, shape, taken)
+        } finally { taking-- } }
+    }
+
+    /** A few photos quickly, and the best of them: open eyes, sharp faces. */
+    private suspend fun burst(): Film? {
+        val films = ArrayList<Film>()
+        val start = SystemClock.elapsedRealtime()
+        // On a slow camera fewer, so nobody has to stand still for long.
+        while (films.size < 5 && (films.size < 3 || SystemClock.elapsedRealtime() - start < 1_200)) films += camera?.shoot() ?: break
+        if (films.size < 2) return films.firstOrNull()
+        val best = try { faceEngine?.best(films) ?: 0 } catch (e: Exception) { currentCoroutineContext().ensureActive(); 0 }
+        return films.getOrNull(best) ?: films[0]
+    }
+
+    private suspend fun keep(film: Film?, shape: Float, shot: Shot?) {
+        when (val result = if (film == null) NotSaved.NoPicture else store?.save(film, shape) ?: NotSaved.Other) {
+            is Saved -> {
+                shot?.saved = result
+                shot?.kept = Kept.Saved
+                photos = listOf(result) + photos
+                if (memory.album) say("Saved", 1_600) else { memory.album = true; say("Saved in your gallery, in the AI Cam album", 6_000) }
             }
+            is NotSaved -> { shot?.kept = Kept.Failed; trouble = Trouble(result, film, shape, shot) }
         }
     }
 
-    private fun tellLost() {
+    /** Saves the photo that failed, or takes a new one if the camera gave none. */
+    fun tryAgain() {
+        val t = trouble ?: return
+        trouble = null
+        if (t.film == null) { take(); return }
+        t.shot?.kept = Kept.Saving
+        scope.launch { keep(t.film, t.aspect, t.shot) }
+    }
+
+    fun letGo() { trouble = null }
+
+    private fun say(text: String, ms: Long) {
         noteJob?.cancel()
-        noteJob = scope.launch { lost = true; delay(5_000); lost = false }
+        noteJob = scope.launch { said = text; delay(ms); said = null }
+    }
+
+    private fun today() = Math.floorDiv(System.currentTimeMillis(), 86_400_000L).toInt()
+
+    fun chooseAutoShutter(on: Boolean) { autoShutter = on; memory.autoShutter = on }
+    fun choosePrivateOnly(on: Boolean) { privateOnly = on; memory.privateOnly = on }
+
+    // ---- People ----
+
+    private fun inScene(x: Float, y: Float, size: Size) = Offset((x - .5f) * size.width, (y - .5f) * size.height)
+
+    /** The finder shows the middle of the camera's picture. [back] turns a share of the finder into one of the picture. */
+    private fun visibleShare(shape: Float): Size = aspect.let { a -> Size(min(1f, a / shape), min(1f, shape / a)) }
+
+    /** Everything the phone does about people starts here, several times a second. */
+    fun sees(frame: FaceFrame) {
+        if (!seesPeople || viewSize.minDimension <= 0f) return
+        lastFaces = frame
+        // While the zoom moves, the picture and its measures do not belong together.
+        if (coachZoom.value != 1f || coachZoom.isRunning) return
+        val t = now()
+        val size = shown()
+        val at = trail.place(frame.at, pan)
+        val part = visibleShare(frame.shape)
+        val found = frame.faces.map {
+            fun x(v: Float) = (v - .5f) / part.width + .5f
+            fun y(v: Float) = (v - .5f) / part.height + .5f
+            it.copy(left = x(it.left), right = x(it.right), top = y(it.top), bottom = y(it.bottom), eyes = y(it.eyes))
+        }
+        if (abs(zoom.value / facesZoom - 1) > .02f) tracker.clear()
+        val moved = facesPan - at
+        // Someone outside the finder counts only while part of the face is still in it.
+        val all = tracker.update(found, t, moved.x / size.width, moved.y / size.height).filter { it.right > 0 && it.left < 1 && it.bottom > 0 && it.top < 1 }
+        facesPan = at; facesZoom = zoom.value
+        faces = all
+        if (all.isNotEmpty()) lastSeen = t
+        if (subject != null && all.none { it.id == subject }) subject = null
+        if (spot != null && t - spotSince > SpotMs) spot = null
+
+        val main = PeopleFraming.main(all, subject)
+        fun back(f: Face) = Rect((f.left - .5f) * part.width + .5f, (f.top - .5f) * part.height + .5f, (f.right - .5f) * part.width + .5f, (f.bottom - .5f) * part.height + .5f)
+        val (around, burnt) = frame.grid.around(main.map(::back))
+        lift = light.update(main, around, burnt, t).coerceIn(-capabilities.manual.exposureSteps, capabilities.manual.exposureSteps)
+        if (focus == null) camera?.follow(main.sortedByDescending { it.height }.map(::back))
+
+        val settled = framedWell || coach.local && coach.phase.merged
+        plan = if (spot != null || !mode.coached) PeoplePlan.None else PeopleFraming.plan(all, aspect, reach(), subject, frame.grid.busier(), settled)
+        planAt = t
+        guide(main, frame, at, size, t)
+    }
+
+    private fun guide(main: List<Face>, frame: FaceFrame, at: Offset, size: Size, t: Long) {
+        fun since(was: Long) = if (was < 0) t else was
+        if (main.isEmpty()) {
+            hint = null; framedWell = false; closer = false; wantSince = -1; worseSince = -1
+            goneSince = since(goneSince)
+            if (t - goneSince > GoneMs && coach.local && coach.phase != CoachPhase.Merged) cancelCoach()
+            if (t - goneSince > 2_000) quiet = null
+            return
+        }
+        goneSince = -1
+        val still = quiet?.let { same(it, main, at, size) } == true
+        // Someone may be missed for a moment. Only a lasting change counts.
+        if (still || quiet == null) otherSince = -1 else { otherSince = since(otherSince); if (t - otherSince > 800) quiet = null }
+        val tip = peopleTip(main, lean.takeIf { mode.coached }, horizon(frame, size), light.steps > 0 && light.steps * capabilities.manual.exposureStep >= 1f)
+        val idle = coach.phase == CoachPhase.Idle
+        hint = if (idle) (plan.hint ?: tip).takeIf { quiet == null } else if (coach.phase == CoachPhase.Ready) tip else null
+        framedWell = idle && plan.good && quiet == null
+        closer = idle && plan.good && plan.ideas.size > 1
+        when {
+            idle -> {
+                if (plan.ideas.isEmpty() || plan.good || quiet != null) { wantSince = -1; return }
+                wantSince = since(wantSince)
+                if (t - wantSince < AppearMs) return
+                baseZoom = zoom.value
+                show(plan.ideas, 0, at, size)
+            }
+            !coach.local || coach.phase == CoachPhase.Merged -> Unit
+            coach.phase == CoachPhase.Ready -> {
+                if (plan.good || job?.isActive == true) { worseSince = -1; return }
+                worseSince = since(worseSince)
+                if (t - worseSince < WorseMs) return
+                worseSince = -1
+                if (plan.ideas.isEmpty()) cancelCoach() else show(plan.ideas, 0, at, size)
+            }
+            plan.ideas.isEmpty() -> cancelCoach()
+            else -> renew(at, size, t)
+        }
+    }
+
+    /** The same people in the same view as when the coach fell silent. */
+    private fun same(f: Framing, main: List<Face>, at: Offset, size: Size): Boolean {
+        val now = main.map { at + inScene(it.x, it.y, size) }
+        return now.size == f.people.size && (at - f.pan).getDistance() < f.width * .3f &&
+            now.all { p -> f.people.any { (it - p).getDistance() < f.width * .25f } }
+    }
+
+    private fun hush() {
+        val size = shown()
+        quiet = if (faces.isEmpty()) null else Framing(facesPan, PeopleFraming.main(faces, subject).map { facesPan + inScene(it.x, it.y, size) }, size.width)
+        framedWell = false; hint = null; wantSince = -1
+    }
+
+    /** Puts the phone's own idea on screen. */
+    private fun show(ideas: List<CoachTarget>, index: Int, at: Offset, size: Size) {
+        seenAt = at; seen = size; seenZoom = zoom.value
+        hint = null; framedWell = false; closer = false; wantSince = -1; worseSince = -1
+        drifting = ideas
+        send(CoachEvent.People(ideas, index))
+        job?.cancel()
+        job = scope.launch {
+            launch { scan.animateTo(0f, tween(260)) }
+            launch { closed.animateTo(0f, tween(160)) }
+            launch { ghost.animateTo(1f, tween(260)) }
+            framed.animateTo(1f, spring(1f, 380f))
+        }
+    }
+
+    fun goCloser() {
+        if (!closer || plan.ideas.size < 2 || now() - planAt > 1_000) return
+        quiet = null
+        baseZoom = zoom.value
+        auto.rest(now()); autoFill = 0f
+        show(plan.ideas, 1, facesPan, shown())
+    }
+
+    /** People move, so the ghost follows them, softly. */
+    private fun renew(at: Offset, size: Size, t: Long) {
+        val old = aimed ?: return
+        var index = plan.ideas.indexOfFirst { it.subject == old.subject }
+        if (index < 0) {
+            // Rules change their mind near a border. Wait a moment before following.
+            worseSince = if (worseSince < 0) t else worseSince
+            if (t - worseSince < 600) return
+            index = 0
+        }
+        worseSince = -1
+        val was = aim(old)
+        val wasZoom = seenZoom * old.zoom
+        val kept = old.subject == plan.ideas[index].subject
+        seenAt = at; seen = size; seenZoom = zoom.value
+        val ideas = plan.ideas.toMutableList()
+        if (kept) {
+            val new = ideas[index]
+            val to = was + (aim(new) - was) * .35f
+            val z = (wasZoom + (seenZoom * new.zoom - wasZoom) * .35f) / seenZoom
+            ideas[index] = new.copy(x = .5f + (to.x - at.x) / size.width, y = .5f + (to.y - at.y) / size.height, zoom = max(1f, z))
+        }
+        drifting = ideas
+        if (!kept) send(CoachEvent.People(ideas, index))
+    }
+
+    /** No answer from a scan, but people in view: the phone frames them itself. True if it did. */
+    private fun standIn(answer: CoachResult): Boolean {
+        if (now() - planAt > 1_000 || plan.ideas.isEmpty()) return false
+        val why = when (answer) {
+            is CoachResult.LimitReached -> "No scans left. Framed on the phone"
+            CoachResult.Offline -> "No connection. Framed on the phone"
+            is CoachResult.NothingFound -> null
+            else -> "No answer. Framed on the phone"
+        }
+        if (why != null) say(why, 4_000)
+        quiet = null
+        if (plan.good) cancelCoach() else show(plan.ideas, 0, facesPan, shown())
+        return true
+    }
+
+    private suspend fun lookFor(picture: Bitmap): List<Face>? = try { faceEngine?.find(picture, FaceEngine.Perhaps) } catch (e: Exception) { currentCoroutineContext().ensureActive(); null }
+
+    /** The row where the horizon runs through the view, if the phone looks that way and a long level edge is really there. */
+    private fun horizon(frame: FaceFrame, size: Size): Float? {
+        val up = rise ?: return null
+        if (camera?.front == true || abs(up) > .5f || abs(lean ?: 90f) > 4f) return null
+        val row = .5f + tan(up) * (camera?.focal ?: 1f) * ViewLong / size.height
+        val part = visibleShare(frame.shape).height
+        return if (row !in .05f.. .95f) null else frame.grid.edgeNear((row - .5f) * part + .5f)?.let { (it - .5f) / part + .5f }
+    }
+
+    /** How the phone is held: [lean] to one side in degrees, [rise] upwards in radians. Null when it lies flat. */
+    fun leaned(lean: Float?, rise: Float?) { this.lean = lean; this.rise = rise }
+
+    /** How fast the phone turns, in radians a second. Falls slowly, so one still moment between two shakes does not count. */
+    fun shaken(by: Float) { speed = max(by, speed * .85f) }
+
+    /** Called steadily while [autoArmed]. */
+    fun tickAuto() {
+        val go = auto.update(AutoMoment(autoArmed && hint == null, speed, PeopleFraming.main(faces, subject)), now())
+        autoFill = auto.progress
+        if (go) { haptics.play(Feel.Shutter); take(byItself = true) }
+    }
+
+    /** Nobody is looked for any more. */
+    fun blind() {
+        tracker.clear(); light.reset()
+        faces = emptyList(); lift = 0; subject = null; spot = null; quiet = null; hint = null; framedWell = false; closer = false; lastFaces = null
+        plan = PeoplePlan.None; wantSince = -1; worseSince = -1; goneSince = -1
+        camera?.follow(emptyList())
+        if (coach.local) cancelCoach()
     }
 
     /** Shows the newest photo in the gallery on the small button, also one from before the app was opened. */
     suspend fun recall() {
         val from = store ?: return
         val now = shot
+        photos = from.all()
         if (now?.kept == Kept.Saving || now?.kept == Kept.Sample) return
-        val newest = from.latest()
+        val newest = photos.firstOrNull()
         if (newest == now?.saved) return
         val picture = newest?.let { from.open(it, 480) }
         // A photo taken in the meantime is newer.
@@ -601,13 +972,15 @@ class FinderState(
         if (shot == null) viewing = false
     }
 
+    /** Large enough to fill the screen. */
     suspend fun open(photo: Saved): Bitmap? = store?.open(photo, 1080)
 
     /** False if the phone would not let go of it. */
-    suspend fun delete(old: Shot): Boolean {
-        val file = old.saved
-        if (file != null && store?.delete(file) != true) return false
-        if (shot === old) { shot = null; viewing = false; recall() }
+    suspend fun delete(old: Saved): Boolean {
+        if (store?.delete(old) != true) return false
+        photos = photos - old
+        if (shot?.saved == old) { shot = null; recall() }
+        if (photos.isEmpty() && shot == null) viewing = false
         return true
     }
 
@@ -617,6 +990,7 @@ class FinderState(
 
     fun choose(next: Mode) {
         if (next == mode) return
+        auto.rest(now()); autoFill = 0f; blind()
         timerJob?.cancel(); countdown = 0
         if (coach.active) cancelCoach()
         stopRecording()
@@ -635,10 +1009,12 @@ class FinderState(
         stopRecording()
         torch = false
         unfocus()
+        blind()
         if (coach.active) cancelCoach()
     }
 
     fun flip() {
+        blind()
         if (coach.active) cancelCoach()
         unfocus()
         if (live) { torch = false; camera?.flip() } else nextScene()
@@ -651,11 +1027,12 @@ class FinderState(
     /** Puts the finder straight into a state, with nothing left to animate. For the debug tools and screenshot tests. */
     suspend fun show(preset: Preset) = coroutineScope {
         job?.cancel(); timerJob?.cancel(); noteJob?.cancel()
-        recording = false; paused = false; countdown = 0; coach = CoachState(); mode = Mode.Photo; pan = Offset.Zero; lost = false; asking = false
+        recording = false; paused = false; countdown = 0; coach = CoachState(); mode = Mode.Photo; pan = Offset.Zero; said = null; trouble = null; asking = false; settings = false
+        blind()
         zoom.jumpTo(zoom.spec.home)
         listOf(framed, ghost, closed, scan, gather, blink).forEach { it.snapTo(0f) }
         coachZoom.snapTo(1f); flight.snapTo(1f)
-        seenAt = Offset.Zero; seenZoom = zoom.value; leftAt = zoom.value; seen = shown()
+        seenAt = Offset.Zero; seenZoom = zoom.value; baseZoom = zoom.value; leftAt = zoom.value; seen = shown()
         // Over a real picture a made-up answer names nothing.
         val ideas = scene.ideas(sampleView()).map { if (live) it.copy(subject = null, tip = null) else it }
         val aim = aim(ideas[0])

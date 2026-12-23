@@ -5,6 +5,7 @@ import android.util.Size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 
 enum class CameraStatus {
     /** Not asked for yet, refused, or not there: the finder shows the sample scene. */
@@ -23,6 +24,8 @@ enum class WhiteBalance(val title: String) { Auto("Auto"), Lamp("Lamp"), Tube("T
 data class Manual(
     val iso: Int? = null, val shutterNs: Long? = null, val focus: Float? = null, val whiteBalance: WhiteBalance = WhiteBalance.Auto,
     val frameRate: Int = 30, val steady: Boolean = false,
+    /** The moving lens for photos. Null where the phone has none. */
+    val steadyPhoto: Boolean? = null,
 ) {
     val exposure get() = iso != null || shutterNs != null
 }
@@ -68,6 +71,12 @@ interface CameraEngine {
     suspend fun grab(): Glimpse?
     /** Takes a full photo now, at the zoom that is set. Null if the camera could not. */
     suspend fun shoot(): Film?
+    /** Keeps the focus on these places, as shares of the whole upright picture. Empty leaves it to the camera. A tap ends it. */
+    fun follow(places: List<Rect>)
+    /** Also asks the phone's own face finder, to compare. For the debug display. */
+    var compareFaces: Boolean
+    /** Called off the main thread with the faces of a frame, several times a second, while set. */
+    var faceWatcher: ((FaceFrame) -> Unit)?
     /** Called off the main thread with the brightness of each frame, while set. The grid is reused: read it at once. */
     var watcher: ((LumaGrid) -> Unit)?
 }

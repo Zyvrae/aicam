@@ -5,7 +5,9 @@ A Cloudflare Worker named `aicam`. It takes one small picture, asks an AI what i
 ## Files
 - `src/index.ts`: addresses, limits and the daily counter
 - `src/scan.ts`: checks a request, in order, and writes the reply
-- `src/providers.ts`: Groq, then Workers AI. One try each
+- `src/providers.ts`: the AI services from the list, best one ready first. One try each
+- `src/board.ts`: what is remembered about each service: quota, speed, trouble
+- `src/people.ts`: people and taps come first, whatever the AI says
 - `src/answer.ts`: the instructions for the model, and the checks on its answer
 - `src/crop.ts`: from box to crop and zoom. Pure maths
 - `src/look.ts`: the ten Looks, and the bounds on the automatic one
@@ -19,6 +21,11 @@ A Cloudflare Worker named `aicam`. It takes one small picture, asks an AI what i
 - `lens` and `lens_photo`: a real longer lens, as the zoom it starts at (from the sent view) and its photo's pixels there, such as `lens=3&lens_photo=3024x4032`
 - `most`: how far this camera zooms, from the sent view. No crop asks for more
 - `zoom`: only if the user set a limit, 1 to 20. It then replaces the 3 megapixel rule. `zoom=1` keeps the view as close as it is
+- `private`: 1 for "Private AI only", 0 if the user allows more services. Missing counts as 1
+- `people`: 0 if the phone sees nobody, else 1. Missing counts as 1. With people, only private services are asked, whatever `private` says
+- `faces`: faces found on the phone, as `x1,y1,x2,y2;...` from 0 to 1000 in the sent picture, 12 at most
+- `tap`: the subject the user tapped, as `x,y` from 0 to 1000. It wins over everything
+- `provider`: one service by its `id`, for `/try` only
 - `think`: `none` or `low`, for `/try` only
 - Headers: `content-type: image/jpeg` and `x-install-id` (16 to 64 letters, digits or dashes)
 - Body: the JPEG itself, upright, 600,000 bytes at most
@@ -27,13 +34,17 @@ The reply is always JSON with a `result`:
 
 | `result` | Status | Also has |
 |---|---|---|
-| `found`, `already_good` | 200 | `ideas`, `look`, `strength`, `adjust`, `provider`, `ms`, `test` |
-| `nothing_found` | 200 | `tip`, `provider`, `ms`, `test` |
+| `found`, `already_good` | 200 | `ideas`, `look`, `strength`, `adjust`, `provider`, `private`, `ms`, `left`, `test` |
+| `nothing_found` | 200 | `tip`, `provider`, `private`, `ms`, `left`, `test` |
 | `slow_down` | 429 | `again`: too many in a minute |
 | `limit_reached` | 429 | `again`: out for this install, or for everyone |
 | `switched_off` | 503 | |
 | `failed` | 502 | `test` |
 | `bad_request` | 400, 413, 415 | `why` |
+
+`left` is how many scans this install has left today.
+
+With `faces`, the first idea always holds every main face, whole. A main face is at least half as tall as the largest. If the AI has no such idea, the Worker builds one from the faces. With `tap`, the first idea is what was tapped.
 
 `ideas` holds one to three different photos, best first. Each has `subject`, `tip` (can be empty), `tip_kind`, `crop`, `zoom`, `megapixels` (null if `photo` was not sent) and `already_good`. `result` follows the first.
 
@@ -43,16 +54,17 @@ The reply is always JSON with a `result`:
 
 `test` is for tuning and never shown in the finder. `test.errors` lists what each AI answered when it failed, as a status and short code.
 
-## When Groq does not answer
-`/try` shows the errors, and "Groq key: found" or "missing" at the top.
+## When a service does not answer
+`/try` shows the errors, and each service with "ready" or "no key" at the top. The first part is the service's `id`.
 
 | Error | Meaning |
 |---|---|
-| `groq:no_key` | The running Worker has no key. See below |
+| `groq:no_key` | The running Worker has no key. See below. Shown only when that service was asked for by name |
+| `groq:resting` | Out of quota, so it was not asked |
 | `groq:http_401` | Groq refuses the key |
-| `groq:http_400` with a code | Groq refuses the request. If the code is about the schema, set `GROQ_FORMAT` to `json` |
+| `groq:http_400` with a code | Groq refuses the request. If the code is about the schema, set its `form` to `json` |
 | `groq:http_429` | The shared free limit is used up for now |
-| `groq:timeout` | No answer within `GROQ_TIMEOUT_MS` |
+| `groq:timeout` | No answer within its `timeoutMs` |
 | `groq:cut_off`, `groq:invalid` | An answer we could not use |
 
 **Where the key goes:** Settings, Variables and Secrets, type **Secret**, name `GROQ_API_KEY`. Not under Build: variables there exist only while the Worker is being built. A plain **Text** variable would work only because of `keep_vars`, and anyone with access to the dashboard could read it.
@@ -61,19 +73,35 @@ The reply is always JSON with a `result`:
 Change `wrangler.jsonc` and merge. `keep_vars` keeps variables added in the dashboard, but the ones in this file win at every deploy.
 - Stop scanning for everyone: `SCANNING` to `off`
 - Daily scans per install: `DAILY_SCANS`
-- What Groq's boxes are measured against: `GROQ_BOXES`
-- How long Groq's model thinks first: `GROQ_THINKING`
+- The AI services: `PROVIDERS`
 
-The only secret is `GROQ_API_KEY`. Without it, Workers AI answers alone, with one idea instead of three because it is slower.
+## The AI services
+| Service | Trains on pictures | State |
+|---|---|---|
+| Groq | no | on, needs `GROQ_API_KEY` |
+| Cloudflare Workers AI | no | on, needs nothing. One idea instead of three because it is slower |
+| SambaNova | no | on once `SAMBANOVA_API_KEY` is set. 20 scans a day for everyone together |
+| Z.ai | unknown | on once `ZAI_API_KEY` is set. Only with "Private AI only" off and nobody in the picture |
+| OpenRouter, Mistral, Google Gemini | see their notes | off |
+
+Terms were read on 2026-12-23. Each entry in `wrangler.jsonc` says what was found. Read them again before changing `trains`.
+
+**To add one:** an entry in `PROVIDERS` and its secret in the dashboard. Without the secret it is skipped quietly. Then compare it on `/try` with a picture whose answer you know, above all where its boxes sit.
+
+**Which one is asked:** its usual time plus 1.5 seconds per step of `priority`, lowest first. One that is out of quota is left alone until it resets. One that had trouble goes last for a minute, or for an hour if its key was refused. Each gets `timeoutMs` at most and leaves time for the next, so a scan ends within `TOTAL_TIMEOUT_MS`.
+
+**Use one account per service.** Several accounts to get round a limit break their rules.
+
+**What the privacy rule cannot do:** the phone says whether it sees a face. Someone it misses, such as a person far away or from behind, is not known before the picture is sent. With "Private AI only" on, as it is from the start, this makes no difference.
 
 ## What was measured
 On 2026-12-23, with a cabin at a known place in tall, wide and in-between pictures. Overlap is shared area over total area.
 - **Padding pictures to a square** was tried and dropped. Workers AI got 85 to 90% overlap without it (4 of 4 answers) and 81% with it, and 2 of its 4 padded tries ran out of time, because a square costs a third more tokens. Groq was no better with it: 79% against 89% on the wide picture, 12% against 82% on the tall one. Few scans, but nothing spoke for padding.
-- **Groq's boxes** are measured against the longer side both ways, so they are corrected. If a new model stops doing that, set `GROQ_BOXES` to `each_side`.
+- **Groq's boxes** are measured against the longer side both ways, so they are corrected. If a new model stops doing that, set its `boxes` to `each_side`.
 - **Thinking stays off.** On low, a scan took about 3.4 s instead of 1.3 to 2.5 s, close to the 4 s limit, and 3,300 tokens instead of 2,300, so a third fewer scans fit in the shared free limit. The boxes were the same. It missed the same odd detail.
 
 ## Privacy
-Nothing about a scan is stored except a count per install, under a hash of its ID, deleted at 00:00 UTC. Logs hold provider, time, result and error type. Cloudflare's own invocation logs are off, because they would record addresses.
+Nothing about a scan is stored except a count per install, under a hash of its ID, deleted at 00:00 UTC. For each AI service we keep how often it was asked, its speed and when it has quota again, and nothing about who asked. Logs hold provider, time, result and error type. Cloudflare's own invocation logs are off, because they would record addresses.
 
 ## Work on it
 `npm ci`, then `npm test`: type check, build, and all tests. The tests run the built Worker in Cloudflare's runtime with made-up AI answers.

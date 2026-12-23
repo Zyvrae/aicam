@@ -1,11 +1,8 @@
 package io.github.zyvrae.aicam.screen.finder
 
-import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -37,10 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,14 +47,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -85,7 +76,6 @@ import io.github.zyvrae.aicam.control.Shutter
 import io.github.zyvrae.aicam.control.ShutterLook
 import io.github.zyvrae.aicam.design.DotBatch
 import io.github.zyvrae.aicam.design.DotNumber
-import io.github.zyvrae.aicam.design.Glow
 import io.github.zyvrae.aicam.design.GlowCard
 import io.github.zyvrae.aicam.design.Glyph
 import io.github.zyvrae.aicam.design.Icon
@@ -96,9 +86,12 @@ import io.github.zyvrae.aicam.design.Words
 import io.github.zyvrae.aicam.design.dotGrid
 import io.github.zyvrae.aicam.engine.CameraStatus
 import io.github.zyvrae.aicam.engine.fake.SampleLooks
+import io.github.zyvrae.aicam.screen.gallery.GalleryScreen
+import io.github.zyvrae.aicam.screen.settings.SettingsScreen
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 private val Gap = 8.dp
@@ -121,7 +114,7 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
 
     Clocks(state)
     CameraSettings(state)
-    BackHandler(state.coach.active) { state.cancelCoach() }
+    BackHandler(state.coach.active) { if (state.coach.local) state.hideFrame() else state.cancelCoach() }
     BackHandler(state.tray) { state.tray = false }
     BackHandler(state.asking) { state.agree(false) }
     Box(modifier.fillMaxSize().background(Ink.Black).onGloballyPositioned { rootAt = it.boundsInRoot().topLeft; rootSize = it.size }) {
@@ -176,7 +169,8 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
             OverFoot({ viewAt.translate(-rootAt.x, -rootAt.y).let { if (broad && rootSize.height > rootSize.width) Rect(0f, it.top, rootSize.width.toFloat(), it.bottom) else it } }) { FirstUse(state::agree, Modifier.fillMaxWidth()) }
         }
         Flight(state, { viewAt.translate(-rootAt.x, -rootAt.y) }, { thumbAt.translate(-rootAt.x, -rootAt.y) })
-        if (state.viewing) state.shot?.let { LastPhoto(it, state) }
+        if (state.viewing) GalleryScreen(state)
+        if (state.settings) SettingsScreen(state)
     }
 }
 
@@ -205,6 +199,12 @@ private fun CameraSettings(state: FinderState) {
         launch { snapshotFlow { state.zoom.value * state.coachZoom.value }.collect(camera::zoom) }
         launch { snapshotFlow { state.manual }.collect(camera::manual) }
         launch { snapshotFlow { state.exposureStep }.collect(camera::exposure) }
+        launch {
+            // Faces are looked for only while someone needs them.
+            snapshotFlow { state.seesPeople }.distinctUntilChanged().collect { on ->
+                if (on) camera.faceWatcher = { frame -> launch { state.sees(frame) } } else { camera.faceWatcher = null; state.blind() }
+            }
+        }
         launch { snapshotFlow { state.torch }.collect(camera::torch) }
         launch { snapshotFlow { state.mode == Mode.Night }.collect(camera::nightBoost) }
     }
@@ -264,6 +264,7 @@ private fun Tray(state: FinderState, onDebug: (() -> Unit)?) = FlowRow(
     Modifier.fillMaxWidth().background(Color(0xF0000000), Squircle(28.dp)).verticalScroll(rememberScrollState()).padding(14.dp),
     Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Arrangement.spacedBy(8.dp),
 ) {
+    if (state.mode.coached) Chip("Auto shutter", state.autoShutter, { state.chooseAutoShutter(!state.autoShutter) })
     if (state.mode.coached) Chip("Auto zoom", state.autoZoom, { state.chooseAutoZoom(!state.autoZoom) })
     Chip("Grid", state.grid, { state.grid = !state.grid })
     Chip("Level", state.levelOn, { state.levelOn = !state.levelOn })
@@ -272,6 +273,8 @@ private fun Tray(state: FinderState, onDebug: (() -> Unit)?) = FlowRow(
         if (60 in state.capabilities.frameRates) Chip("60 frames a second", state.sixty, { state.sixty = !state.sixty })
         if (state.capabilities.steadyVideo) Chip("Steady", state.steady, { state.steady = !state.steady })
     }
+    if (state.live && state.mode != Mode.Video && state.mode != Mode.Pro && state.capabilities.steadyPhoto) Chip("Steady", state.steadyLens, { state.steadyLens = !state.steadyLens })
+    Chip("Settings", false, { state.tray = false; state.settings = true })
     if (onDebug != null) Chip("Preview build", false, { state.tray = false; onDebug() })
 }
 
@@ -302,8 +305,8 @@ private fun ControlCard(
                 val phase = state.coach.phase
                 if (state.mode.coached && (!state.live || state.camera?.status == CameraStatus.Running)) when {
                     phase == CoachPhase.LimitReached || phase == CoachPhase.SwitchedOff -> Pill("Close", icon(Icon.Close), state::cancelCoach, m, stacked)
-                    phase == CoachPhase.Ready || phase.message -> Pill("Scan again", icon(Icon.Frames), state::find, m, stacked)
-                    phase != CoachPhase.Idle -> Pill("Cancel", icon(Icon.Close), state::cancelCoach, m, stacked)
+                    (phase == CoachPhase.Ready || phase.message) && !state.coach.local -> Pill("Scan again", icon(Icon.Frames), state::find, m, stacked)
+                    phase != CoachPhase.Idle && !state.coach.local -> Pill("Cancel", icon(Icon.Close), state::cancelCoach, m, stacked)
                     else -> Pill("Find the shot", icon(Icon.Frames), state::find, m, stacked)
                 }
             }
@@ -320,14 +323,14 @@ private fun ControlCard(
                     Row(Modifier.align(Alignment.Center), Arrangement.spacedBy(shutter + if (stacked) 28.dp else 56.dp)) {
                         val fill = Color(0xFF2A1916)
                         RoundButton(if (state.paused) Icon.Resume else Icon.Pause, if (state.paused) "Resume" else "Pause", { state.paused = !state.paused }, fill = fill)
-                        RoundButton(Icon.Photo, "Take a photo while recording", state::take, fill = fill)
+                        RoundButton(Icon.Photo, "Take a photo while recording", { state.take() }, fill = fill)
                     }
                 } else Row(Modifier.align(Alignment.CenterStart), Arrangement.spacedBy(if (narrow) 4.dp else 10.dp)) {
                     Thumbnail(state, onThumb)
                     if (!stacked) FlipButton(state)
                 }
                 if (stacked && !state.recording) FlipButton(state, Modifier.align(Alignment.CenterEnd))
-                Shutter(look, state::press, Modifier.align(Alignment.Center), shutter)
+                Shutter(look, state::press, Modifier.align(Alignment.Center), shutter, if (state.autoArmed) ({ state.autoFill }) else null)
                 if (!stacked && !state.recording) coachButton(Modifier.align(Alignment.CenterEnd).width(if (narrow) 114.dp else 140.dp))
             }
         }
@@ -356,22 +359,30 @@ private fun ProInfo(state: FinderState) = Column(horizontalAlignment = Alignment
         else Row(verticalAlignment = Alignment.Bottom) {
             Spacer(Modifier.width(20.dp))
             DotNumber(text, "$text ${ring.spec.unit}", instant = { ring.moving })
-            Words(ring.spec.unit, Type.Label, Modifier.width(20.dp), Ink.Muted, maxLines = 1)
+            // "EV" already stands below as the name of the ring.
+            Words(ring.spec.unit.takeIf { it != dial.title }.orEmpty(), Type.Label, Modifier.width(20.dp), Ink.Muted, maxLines = 1)
         }
     }
     key(dial) { Ring(ring, Modifier.padding(top = 4.dp)) }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val each = max(48.dp, maxWidth / offered.size)
+        // In two lines all names fit side by side. Large text has no height for that, and scrolls.
+        val fold = LocalDensity.current.fontScale <= 1.3f
         val names: @Composable () -> Unit = {
             offered.forEach { d ->
                 Press(d.title, { state.dial = d }, Modifier.widthIn(min = each).semantics { selected = d == dial }) {
-                    Words(d.title, if (d == dial) Type.Selected else Type.Label, Modifier.padding(horizontal = 5.dp), color = if (d == dial) Ink.White else Color(0xFFB9B9C6), maxLines = 1)
+                    Words(if (fold) d.title.replace(' ', '\n') else d.title, if (d == dial) Type.Selected else Type.Label, Modifier.padding(horizontal = 5.dp), color = if (d == dial) Ink.White else Color(0xFFB9B9C6), maxLines = if (fold) 2 else 1)
                 }
             }
         }
         // The landscape card is narrow but tall: two rows beat a name scrolled out of sight.
         if (state.viewSize.width > state.viewSize.height) FlowRow(horizontalArrangement = Arrangement.Center) { names() }
-        else Row(Modifier.horizontalScroll(rememberScrollState())) { names() }
+        else {
+            val scroll = rememberScrollState()
+            // The one in use is never cut off at the edge.
+            LaunchedEffect(dial, scroll.maxValue) { scroll.animateScrollTo(scroll.maxValue * offered.indexOf(dial) / (offered.size - 1).coerceAtLeast(1)) }
+            Row(Modifier.horizontalScroll(scroll)) { names() }
+        }
     }
 }
 
@@ -480,55 +491,5 @@ private fun Flight(state: FinderState, from: () -> Rect, to: () -> Rect) {
         val t = state.flight.value
         val shot = state.shot
         if (t > 0f && t < 1f && shot != null) drawShot(shot, lerp(from(), to(), t), filter)
-    }
-}
-
-/** The last photo, large. The gallery with everything else comes at checkpoint 4. */
-@Composable
-@OptIn(ExperimentalLayoutApi::class)
-private fun LastPhoto(shot: Shot, state: FinderState) {
-    val filter = rememberLook(shot.look)
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val saved = shot.saved
-    // The small copy stands in until the real file is read.
-    val full by produceState<ImageBitmap?>(null, saved) { value = saved?.let { state.open(it) }?.asImageBitmap() }
-    var sure by remember(shot) { mutableStateOf(false) }
-    var stuck by remember(shot) { mutableStateOf(false) }
-    BackHandler { state.viewing = false }
-    Column(
-        // Takes every touch, so nothing behind it can be pressed.
-        Modifier.fillMaxSize().background(Ink.Black).pointerInput(Unit) { detectTapGestures { } }
-            .windowInsetsPadding(WindowInsets.safeDrawing).padding(Gap),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            RoundButton(Icon.Back, "Back to the camera", { state.viewing = false })
-            Words("Last photo", Type.Label, Modifier.weight(1f).padding(end = 48.dp))
-        }
-        Image(
-            full ?: shot.picture, "Last photo", Modifier.weight(1f).fillMaxWidth().padding(vertical = Gap), contentScale = ContentScale.Fit, colorFilter = filter,
-        )
-        val note = when {
-            stuck -> "The phone would not delete it. Try in your gallery app."
-            sure -> "Delete this photo from your phone?"
-            shot.kept == Kept.Sample -> "A sample, not saved"
-            shot.kept == Kept.Saving -> "Saving"
-            shot.kept == Kept.Failed -> "Not saved. The phone may be full."
-            else -> null
-        }
-        if (note != null) Words(note, Type.Body, Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite }, Ink.Muted)
-        if (saved != null) FlowRow(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-            if (sure) {
-                Chip("Keep", false, { sure = false })
-                Chip("Delete", true, { scope.launch { stuck = !state.delete(shot); sure = false } })
-            } else {
-                Chip("Share", false, {
-                    val send = Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, saved.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    context.startActivity(Intent.createChooser(send, null))
-                })
-                Chip("Delete", false, { sure = true })
-            }
-        }
     }
 }

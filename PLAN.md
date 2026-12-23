@@ -71,11 +71,34 @@ Hidden in this phase, not dropped: **Panorama, Slow motion, Time lapse, Document
 - **Turning the phone or changing the picture shape ends the coach:** its crop was for the old shape.
 - **We do not train a model.** Better answers come from what we ask, from checking the answer, and from trying real photos on `/try`.
 
-## Checkpoints
-1. **Foundation and first look:** tokens, type, icons, ring, shutter, frames, haptics, component gallery, and the viewfinder in five states (idle, scanning, guiding, ready, recording) on sample scenes
-2. **Viewfinder and coach:** live preview, all modes, all coach states
-3. **The real coach, saved photos and automatic Looks**
-4. **The full editor and gallery**
-5. **First run, settings, extras, accessibility, polish**
+## Stages from here on
+These replace the earlier order (2026-12-23, after build 3 was tried on a phone). One PR each. Stop after each with an APK, screenshots and what to test.
 
-The five states move into checkpoint 1 because the design update asks for them before anything else is styled.
+1. **People first, and a list of AI providers.** Faces found on the phone, framing for people without the internet, auto shutter with a burst, "Saved" and a simple gallery, White balance, lock and Steady fixed. In the Worker: a provider list with a privacy switch, and people first in every scan.
+2. **Auto photos.** A mode that watches on the phone and takes photos when something happens. A review sheet afterwards.
+3. **Automatic finishing.** Our ten Looks as real LUTs, live and saved alike. Auto finish on every photo. The original is always kept.
+4. **Video.** Real recording with sound, steady, face following, gentle hints, highlights.
+5. **Pro with help.** "Set it for me", each ring on Auto by itself, warnings in plain words.
+
+Later: the full editor, first run, the rest of settings, accessibility and polish.
+
+**Always**
+- The online scan is a bonus. Framing people, auto shutter, Auto photos and finishing work in airplane mode.
+- Nothing may slow the live view.
+- If the phone cannot do something, say so. Never fake it.
+- One helper speaks at a time, and never more than one hint is on the screen.
+
+### Decided at stage 1
+- **Face finder:** YuNet, a tiny open model (212 KB, BSD-3), run by our own code. Google's ML Kit was dropped because it brings a part that uploads usage data. The phone's own face finder gives no eyes and no direction and can't be tried on stored pictures, so it only shows its count in the debug display, to compare.
+- **Without a scan:** in Photo, a ghost frame appears after half a second if a clearly better framing exists. The cross on the picture sends it away until the people or the view change. "Find the shot" stays one tap away.
+- **Faces far away** mean the view matters: "Family and view" first, "Closer" as the other idea. If they already stand well no frame appears, only a "Closer" button.
+- **Auto shutter:** calm for 0.3 s, then one second of the ring. Once per framing. With people 3 to 5 photos, and the best is kept. A press of the shutter is always one immediate photo. Off while the timer is on.
+- **Open eyes** are judged against the same face a moment ago. After 4 s it stops waiting: dark glasses must not block the photo.
+- **Light:** only faces in shadow with bright surroundings are lifted, by at most 1.7 EV. Nobody is brightened for having dark skin.
+- **Hints in this order:** someone cut off, tilted, horizon through heads, faces too dark.
+- **A failed scan** with people in view falls back to the phone's own framing, and says why.
+- **Private AI only** is on. Today Z.ai is the only service it holds back. A picture counts as having people when in doubt.
+- **Steady** for photos appears only if the lens itself can move. Most cheap phones have none.
+
+### Done before
+1. Foundation and first look. 2. Viewfinder and coach. 3. The Worker, and the real coach in the app with saved photos.

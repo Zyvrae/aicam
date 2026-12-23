@@ -47,7 +47,11 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import io.github.zyvrae.aicam.design.Glyph
+import io.github.zyvrae.aicam.design.Icon
 import io.github.zyvrae.aicam.design.DotBatch
 import io.github.zyvrae.aicam.design.Feel
 import io.github.zyvrae.aicam.design.Ink
@@ -60,6 +64,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.log2
+import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -69,7 +74,12 @@ class RingSpec(
     /** Printed under the scale and tappable. The ring leans towards these when it settles. */
     val stops: Map<Int, String>,
     val format: (Float) -> String, val valueAt: (Float) -> Float,
+    /** One small picture per detent, for things that are not numbers. */
+    val icons: List<Icon>? = null,
 ) {
+    /** The fewest detents between two printed stops. */
+    internal val spacing = stops.keys.sorted().zipWithNext { a, b -> b - a }.minOrNull() ?: 5
+
     companion object {
         /** Ten detents per doubling, passing exactly through every real lens. */
         fun zoom(lenses: List<Float>, max: Float): RingSpec {
@@ -98,11 +108,11 @@ class RingSpec(
         }
 
         /** Auto first, then one detent per entry of [labels]. Every [printed]th one is written under the scale. */
-        fun choices(name: String, unit: String, labels: List<String>, printed: Int): RingSpec {
+        fun choices(name: String, unit: String, labels: List<String>, printed: Int, icons: List<Icon>? = null): RingSpec {
             val all = listOf(Auto) + labels
             return RingSpec(
                 name, unit, 0..labels.size, 0, all.indices.filter { it == 0 || (it - 1) % printed == 0 && it > 2 || printed == 1 }.associateWith { all[it] },
-                { p -> all[p.roundToInt().coerceIn(all.indices)] }, { it },
+                { p -> all[p.roundToInt().coerceIn(all.indices)] }, { it }, icons,
             )
         }
 
@@ -150,7 +160,14 @@ fun Ring(state: RingState, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHaptics.current
     val fontScale = LocalDensity.current.fontScale
-    val pitch = with(LocalDensity.current) { Pitch.toPx() }
+    val density = LocalDensity.current
+    val measure = rememberTextMeasurer()
+    // Every printed stop needs room for its word and for a thumb, also in large text.
+    val pitch = remember(spec, density) {
+        val word = spec.stops.values.maxOfOrNull { measure.measure(it, Type.Button, maxLines = 1).size.width } ?: 0
+        with(density) { max(Pitch.toPx(), max(word + 10.dp.toPx(), 48.dp.toPx()) / spec.spacing) }
+    }
+    val extra = if (spec.icons != null) 14.dp else 0.dp
     val decay = remember { exponentialDecay<Float>(frictionMultiplier = 1.6f) }
     val small = remember { DotBatch(64) }
     val large = remember { DotBatch(24) }
@@ -163,7 +180,7 @@ fun Ring(state: RingState, modifier: Modifier = Modifier) {
         }
     }
     Box(
-        modifier.fillMaxWidth().height(RingHeight + (18 * (fontScale - 1).coerceAtLeast(0f)).dp)
+        modifier.fillMaxWidth().height(RingHeight + extra + (18 * (fontScale - 1).coerceAtLeast(0f)).dp)
             .semantics {
                 contentDescription = spec.name
                 stateDescription = "${state.text} ${spec.unit}"
@@ -191,7 +208,9 @@ fun Ring(state: RingState, modifier: Modifier = Modifier) {
         Canvas(Modifier.fillMaxSize()) {
             val at = state.position.value
             val centre = size.width / 2
-            val y = 12.dp.toPx()
+            val y = (if (spec.icons != null) 5 else 12).dp.toPx()
+            // Far apart, some more dots between two choices keep it a ring.
+            val between = (pitch / Pitch.toPx()).toInt().let { if (it < 3) 1 else it }
             val reach = centre / pitch
             // Dots fade towards both ends in four steps, one draw call per step and size.
             drawIntoCanvas { canvas ->
@@ -200,28 +219,32 @@ fun Ring(state: RingState, modifier: Modifier = Modifier) {
                         if (i !in spec.detents) continue
                         val far = abs(i - at) / reach
                         if ((far * 4).toInt().coerceAtMost(3) != band) continue
-                        (if (i % 5 == 0) large else small).add(centre + (i - at) * pitch, y)
+                        (if (i % 5 == 0 || between > 1) large else small).add(centre + (i - at) * pitch, y)
+                        if (between > 1 && i < spec.detents.last) for (k in 1 until between) small.add(centre + (i + k.toFloat() / between - at) * pitch, y)
                     }
                     val alpha = 1f - band * .24f
                     small.draw(canvas.nativeCanvas, 1.3.dp.toPx(), Ink.White, alpha * .8f)
                     large.draw(canvas.nativeCanvas, 2.1.dp.toPx(), Ink.White, alpha)
                 }
             }
-            drawLine(Ink.Lime, Offset(centre, y - 9.dp.toPx()), Offset(centre, y + 9.dp.toPx()), 2.6.dp.toPx(), StrokeCap.Round)
+            drawLine(Ink.Lime, Offset(centre, y - (if (spec.icons != null) 4 else 9).dp.toPx()), Offset(centre, y + (if (spec.icons != null) 4 else 9).dp.toPx()), 2.6.dp.toPx(), StrokeCap.Round)
         }
         spec.stops.forEach { (detent, label) ->
             val chosen by remember(state) { derivedStateOf { abs(state.position.value - detent) < .5f } }
             Box(
-                Modifier.fillMaxHeight().width(48.dp)
+                Modifier.fillMaxHeight().width(with(density) { (pitch * spec.spacing).toDp() }.coerceIn(48.dp, 96.dp))
                     .graphicsLayer {
                         val x = (detent - state.position.value) * pitch
                         translationX = x
-                        alpha = (1.6f - abs(x) / (120.dp.toPx())).coerceIn(0f, 1f)
+                        alpha = (1.6f - abs(x) / max(120.dp.toPx(), pitch * 1.5f)).coerceIn(0f, 1f)
                     }
                     .clickable(null, null) { scope.launch { state.turnTo(detent) } }
                     .semantics { contentDescription = "${spec.name} $label"; role = Role.Button; selected = chosen },
                 contentAlignment = Alignment.BottomCenter,
-            ) { Words(label, Type.Button, Modifier.wrapContentWidth(unbounded = true), color = if (chosen) Ink.White else Ink.Muted, maxLines = 1) }
+            ) {
+                spec.icons?.getOrNull(detent)?.let { Glyph(it, Modifier.align(Alignment.TopCenter).padding(top = 15.dp), if (chosen) Ink.White else Ink.Muted, 22.dp) }
+                Words(label, Type.Button, Modifier.wrapContentWidth(unbounded = true), color = if (chosen) Ink.White else Ink.Muted, maxLines = 1)
+            }
         }
     }
 }

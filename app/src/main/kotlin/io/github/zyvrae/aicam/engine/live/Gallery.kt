@@ -13,7 +13,9 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.MediaStore.Images.Media
 import io.github.zyvrae.aicam.engine.Film
+import io.github.zyvrae.aicam.engine.NotSaved
 import io.github.zyvrae.aicam.engine.PhotoStore
+import io.github.zyvrae.aicam.engine.SaveResult
 import io.github.zyvrae.aicam.engine.Saved
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -32,7 +34,7 @@ class Gallery(private val context: Context, private val io: CoroutineDispatcher 
     private val modern = Build.VERSION.SDK_INT >= 29
     private val shelf: Uri = if (modern) Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else Media.EXTERNAL_CONTENT_URI
 
-    override suspend fun save(film: Film, aspect: Float): Saved? {
+    override suspend fun save(film: Film, aspect: Float): SaveResult {
         val taken = System.currentTimeMillis()
         val clock = LocalDateTime.now()
         return withContext(io + NonCancellable) {
@@ -40,7 +42,7 @@ class Gallery(private val context: Context, private val io: CoroutineDispatcher 
             // Finished here first, so the gallery never holds half a photo.
             val draft = File(context.cacheDir, "photo.jpg")
             try {
-                val picture = develop(film, aspect) ?: return@withContext null
+                val picture = develop(film, aspect) ?: return@withContext NotSaved.NoPicture
                 val values = ContentValues().apply {
                     val name = "AICam_" + clock.format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS")) + ".jpg"
                     put(Media.DISPLAY_NAME, name)
@@ -59,16 +61,23 @@ class Gallery(private val context: Context, private val io: CoroutineDispatcher 
                 // Missing details are no reason to lose the photo. A failed try may have spoiled the file, so write it again.
                 if (runCatching { describe(draft, film.jpeg, clock) }.isFailure) write()
                 picture.recycle()
-                uri = files.insert(shelf, values) ?: return@withContext null
+                uri = files.insert(shelf, values) ?: throw IOException("no place given")
                 files.openOutputStream(uri)?.use { to -> draft.inputStream().use { it.copyTo(to) } } ?: throw IOException("not opened")
                 if (modern) files.update(uri, ContentValues().apply { put(Media.IS_PENDING, 0) }, null, null)
                 Saved(uri)
             } catch (e: Exception) {
-                // No room, no permission, or no card. Leave nothing half written.
+                // Leave nothing half written.
                 uri?.let { runCatching { files.delete(it, null, null) } }
-                null
+                why(e)
             } finally { draft.delete() }
         }
+    }
+
+    private fun why(e: Exception): NotSaved {
+        val allowed = modern || context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        // A full phone says so in different ways, so also look how much room there is.
+        val full = generateSequence<Throwable>(e) { it.cause }.any { "ENOSPC" in it.message.orEmpty() } || context.cacheDir.usableSpace < 20_000_000
+        return if (full) NotSaved.NoRoom else if (!allowed || e is SecurityException) NotSaved.NotAllowed else NotSaved.Other
     }
 
     /** Time and camera settings, copied by name, so a place can never come along. */
@@ -83,14 +92,14 @@ class Gallery(private val context: Context, private val io: CoroutineDispatcher 
         to.saveAttributes()
     }
 
-    override suspend fun latest(): Saved? = withContext(io) {
+    override suspend fun all(): List<Saved> = withContext(io) {
         val (where, what) = if (modern) "${Media.RELATIVE_PATH} = ?" to "${Environment.DIRECTORY_PICTURES}/$Folder/"
         else @Suppress("DEPRECATION") ("${Media.DATA} LIKE ?" to "%/${Environment.DIRECTORY_PICTURES}/$Folder/%")
         // Without permission on old phones this throws; there is then nothing to show.
         runCatching {
             files.query(shelf, arrayOf(Media._ID), where, arrayOf(what), "${Media.DATE_TAKEN} DESC, ${Media._ID} DESC")
-                ?.use { if (it.moveToFirst()) Saved(ContentUris.withAppendedId(shelf, it.getLong(0))) else null }
-        }.getOrNull()
+                ?.use { buildList { while (it.moveToNext()) add(Saved(ContentUris.withAppendedId(shelf, it.getLong(0)))) } }
+        }.getOrNull().orEmpty()
     }
 
     override suspend fun open(photo: Saved, side: Int): Bitmap? = withContext(io) {

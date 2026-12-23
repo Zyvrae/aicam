@@ -65,9 +65,10 @@ export const schema = object({
 
 /**
  * Checks a model's answer. Null if it cannot be trusted. Takes JSON text or a parsed object.
+ * @param facesSeen the phone found faces, whatever the model says
  * @param longerSide the picture's width / height, if this AI measures boxes against its longer side both ways
  */
-export function readAnswer(raw: unknown, longerSide: number | null = null): Answer | null {
+export function readAnswer(raw: unknown, longerSide: number | null = null, facesSeen = false): Answer | null {
   let v = raw;
   if (typeof v === "string") {
     // Some models wrap the JSON in thoughts or a code block.
@@ -87,7 +88,7 @@ export function readAnswer(raw: unknown, longerSide: number | null = null): Answ
   // If that is all there is, the subject fills the view, and the view is kept.
   const ideas = useful.length ? useful : good.slice(0, 1);
   if (!ideas.length) return null;
-  const people = a.people === true || good.some((i) => i.subject.kind === "person" || i.subject.kind === "group");
+  const people = facesSeen || a.people === true || good.some((i) => i.subject.kind === "person" || i.subject.kind === "group");
   return { found: true, scene, people, ideas, look: readLook(a, people) };
 }
 

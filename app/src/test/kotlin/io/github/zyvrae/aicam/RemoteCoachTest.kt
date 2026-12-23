@@ -69,7 +69,8 @@ class RemoteCoachTest {
 
     private val now = ZonedDateTime.of(2026, 12, 23, 20, 0, 0, 0, ZoneId.of("Asia/Kolkata"))
     private val coach = RemoteCoach("http://127.0.0.1:${server.localPort}", { "0f8fad5b-d9cb-469f-a165-70867728950e" }, { now })
-    private val frame = CoachFrame(Bitmap.createBitmap(1200, 1600, Bitmap.Config.ARGB_8888), true, true, true, Size(3000, 4000), 8f, LongLens(3f, 12_000_000))
+    private val frame = CoachFrame(Bitmap.createBitmap(1200, 1600, Bitmap.Config.ARGB_8888), true, true, true, Size(3000, 4000), 8f, LongLens(3f, 12_000_000),
+        listOf(io.github.zyvrae.aicam.coach.Face(.25f, .1f, .5f, .4f), io.github.zyvrae.aicam.coach.Face(-.1f, -.2f, .1f, 1.1f)), androidx.compose.ui.geometry.Offset(.3f, .2f))
     private fun find(status: String, body: String, f: CoachFrame = frame): CoachResult { answer = Triple(status, "", body); return runBlocking { coach.find(f) } }
 
     @Test fun `the picture is small, upright and bare, and one request carries what the worker needs`() {
@@ -77,7 +78,7 @@ class RemoteCoachTest {
         assertEquals(listOf("Red cabin", "Snowy hills", "Pine tree"), found.ideas.map { it.subject })
         assertNull("an empty tip is no tip", found.ideas[2].tip)
         val ask = asks.poll(1, TimeUnit.SECONDS)!!
-        assertEquals("POST /v1/scan?shape=0.7500&front=1&photo=3000x4000&most=8.0000&lens=3.0000&lens_photo=12000x1000 HTTP/1.1", ask.line)
+        assertEquals("POST /v1/scan?shape=0.7500&front=1&photo=3000x4000&most=8.0000&lens=3.0000&lens_photo=12000x1000&private=1&people=1&faces=0,0,100,1000;250,100,500,400&tap=300,200 HTTP/1.1", ask.line)
         assertEquals("image/jpeg", ask.headers["content-type"])
         assertEquals("0f8fad5b-d9cb-469f-a165-70867728950e", ask.headers["x-install-id"])
         assertEquals("nothing about the phone", "AI Cam", ask.headers["user-agent"])
@@ -86,9 +87,10 @@ class RemoteCoachTest {
         assertFalse("no metadata", String(ask.body, Charsets.ISO_8859_1).contains("Exif"))
         assertTrue(asks.isEmpty())
         assertEquals("workers_ai", coach.last?.provider)
+        assertEquals(24, coach.last?.left)
         assertTrue(coach.last!!.picture.startsWith("768 x 1024"))
-        find("200 OK", """{"result":"nothing_found"}""", CoachFrame(frame.picture, true, autoZoom = false))
-        assertTrue(asks.poll(1, TimeUnit.SECONDS)!!.line.contains("shape=0.7500&front=0&zoom=1 "))
+        find("200 OK", """{"result":"nothing_found"}""", CoachFrame(frame.picture, true, autoZoom = false, people = false, privateOnly = false))
+        assertTrue(asks.poll(1, TimeUnit.SECONDS)!!.line.contains("shape=0.7500&front=0&zoom=1&private=0&people=0 "))
     }
 
     @Test fun `every answer and every refusal has its own meaning`() {

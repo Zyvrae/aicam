@@ -55,6 +55,7 @@ class RemoteCoach(private val address: String, private val install: () -> String
             last = ScanReport(
                 answer, reply?.optString("provider")?.ifEmpty { null }, SystemClock.elapsedRealtime() - start, reply?.optLong("ms", -1)?.takeIf { it >= 0 }, sent,
                 test?.optJSONArray("errors")?.let { e -> (0 until e.length()).joinToString { e.optString(it) } }.orEmpty(),
+                reply?.optInt("left", -1)?.takeIf { it >= 0 },
             )
         }
         try {
@@ -139,6 +140,13 @@ internal fun query(frame: CoachFrame, shape: Float): String {
         // The Worker takes a width and a height. Only their product counts.
         frame.lens?.takeIf { it.zoom in 1f..20f }?.let { l -> add("lens=${n(l.zoom)}"); add("lens_photo=${(l.pixels / 1000).coerceIn(10, 99999)}x1000") }
         if (!frame.autoZoom) add("zoom=1")
+        fun k(v: Float) = (v * 1000).roundToInt().coerceIn(0, 1000)
+        add("private=${if (frame.privateOnly) 1 else 0}")
+        add("people=${if (frame.people) 1 else 0}")
+        // Positions only: where someone is, not who. The largest first, as many as the Worker takes.
+        frame.faces.sortedByDescending { it.height }.take(12).map { listOf(k(it.left), k(it.top), k(it.right), k(it.bottom)) }
+            .filter { (l, t, r, b) -> r > l && b > t }.takeIf { it.isNotEmpty() }?.let { all -> add("faces=" + all.joinToString(";") { it.joinToString(",") }) }
+        frame.tap?.let { add("tap=${k(it.x)},${k(it.y)}") }
     }.joinToString("&")
 }
 

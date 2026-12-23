@@ -110,7 +110,11 @@ enum class ShutterLook { Photo, CoachReady, Video, Recording }
 
 /** A white disc in a ring of dots. The dots fill with orchid when the coach says the shot is ready. */
 @Composable
-fun Shutter(look: ShutterLook, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 84.dp) {
+fun Shutter(
+    look: ShutterLook, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 84.dp,
+    /** While the photo is about to be taken by itself: how much of the ring is full. Null if that is off. */
+    byItself: (() -> Float)? = null,
+) {
     val haptics = LocalHaptics.current
     val fill = remember { Animatable(if (look == ShutterLook.CoachReady) 1f else 0f) }
     LaunchedEffect(look) { fill.animateTo(if (look == ShutterLook.CoachReady) 1f else 0f, tween(if (look == ShutterLook.CoachReady) 420 else 120)) }
@@ -133,14 +137,15 @@ fun Shutter(look: ShutterLook, onClick: () -> Unit, modifier: Modifier = Modifie
                 drawPath(stop, Ink.Ember)
                 return@Canvas
             }
-            val lit = (fill.value * ShutterDots).toInt()
+            // With the auto shutter the ring says how long is left. Without it, that the shot is ready.
+            val lit = ((byItself?.invoke() ?: fill.value) * ShutterDots).toInt()
             drawIntoCanvas { canvas ->
                 for (on in 0..1) {
                     for (i in 0 until ShutterDots) if ((i < lit) == (on == 1)) {
                         val a = i * 2 * PI.toFloat() / ShutterDots - PI.toFloat() / 2
                         dots.add(center.x + cos(a) * ring, center.y + sin(a) * ring)
                     }
-                    if (on == 1) dots.draw(canvas.nativeCanvas, 2.5.dp.toPx(), Ink.Orchid)
+                    if (on == 1) dots.draw(canvas.nativeCanvas, (if (byItself != null) 3.2f else 2.5f).dp.toPx(), Ink.Orchid)
                     else dots.draw(canvas.nativeCanvas, 1.3.dp.toPx(), Ink.White, .8f)
                 }
             }

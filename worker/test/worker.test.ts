@@ -38,7 +38,7 @@ before(async () => {
         ],
         compatibilityDate: config.compatibility_date!,
         compatibilityFlags: config.compatibility_flags,
-        bindings: { ...(config.vars as Record<string, string | number>), DAILY_SCANS: 3, GROQ_API_KEY: "test-key\n" },
+        bindings: { ...(config.vars as Record<string, any>), DAILY_SCANS: 3, GROQ_API_KEY: "test-key\n" },
         durableObjects: { ALLOWANCE: { className: "Allowance", useSQLite: true } },
         ratelimits: Object.fromEntries(config.ratelimits.map((r) => [r.name, { namespace_id: r.namespace_id, simple: r.simple }])),
         // Cloudflare's real binding code, talking to a made-up server.
@@ -67,7 +67,7 @@ test("the config keeps what the setup depends on", () => {
   assert.equal(config.observability?.logs?.invocation_logs, false);
   assert.equal(config.ai?.binding, "AI");
   assert.equal(config.vars.DAILY_SCANS, 25);
-  assert.equal("GROQ_API_KEY" in config.vars, false);
+  assert.ok(Object.keys(config.vars).every((name) => !name.endsWith("_KEY")));
   assert.equal(config.keep_vars, true);
 });
 
@@ -77,23 +77,6 @@ test("a scan goes to Groq with the key from the secret, and comes back as a crop
   assert.deepEqual([r.status, r.result, r.provider], [200, "found", "groq"]);
   assert.deepEqual([groqCalls[0]!.url, groqCalls[0]!.auth], ["https://api.groq.com/openai/v1/chat/completions", "Bearer test-key"]);
   assert.ok(groqCalls[0]!.bytes > 266_000);
-});
-
-test("Workers AI takes over through its binding", async () => {
-  groq = () => new MfResponse("", { status: 429 });
-  const r = await scan(install());
-  assert.deepEqual([r.result, r.provider], ["found", "workers_ai"]);
-  assert.deepEqual(aiAsked.inputs.chat_template_kwargs, { enable_thinking: false });
-  assert.match(aiAsked.inputs.messages[1].content[1].image_url.url, /^data:image\/jpeg;base64,/);
-
-  // Its real error for an empty daily allowance.
-  ai = { status: 429, body: { internalCode: 3036, message: "you have used up your daily free allocation of 10,000 neurons", name: "AiError", description: "you have used up your daily free allocation of 10,000 neurons" } };
-  const out = await scan(install());
-  assert.equal(out.result, "limit_reached");
-  ai = { status: 429, body: { internalCode: 3040, message: "Capacity temporarily exceeded, please try again.", name: "AiError", description: "Capacity temporarily exceeded, please try again." } };
-  assert.equal((await scan(install())).result, "failed");
-  ai = { status: 200, body: reply(good) };
-  groq = () => MfResponse.json(reply(good));
 });
 
 test("the daily limit holds per install, and says when scans return", async () => {
@@ -140,6 +123,29 @@ test("other addresses and methods", async () => {
   assert.match(csp, /default-src 'none'/);
   const nonce = /nonce-([\w-]+)/.exec(csp)![1]!;
   assert.equal(html.split(`nonce="${nonce}"`).length, 3);
-  assert.doesNotMatch(html, /NONCE|https?:\/\/|GROQ_KEY|test-key/);
-  assert.match(html, /Groq key: found/);
+  assert.doesNotMatch(html, /NONCE|https?:\/\/|SERVICES|test-key|gemini|sambanova.ai/);
+  assert.match(html, /"name":"Groq","private":true,"ready":true/);
+});
+
+// Last, as the Worker remembers that they are out.
+test("Workers AI takes over through its binding", async () => {
+  groq = () => new MfResponse("", { status: 429 });
+  groqCalls = [];
+  const r = await scan(install());
+  assert.deepEqual([r.result, r.provider], ["found", "workers_ai"]);
+  assert.deepEqual(aiAsked.inputs.chat_template_kwargs, { enable_thinking: false });
+  assert.match(aiAsked.inputs.messages[1].content[1].image_url.url, /^data:image\/jpeg;base64,/);
+  // The next scan remembers that Groq is out and does not ask again.
+  assert.equal(groqCalls.length, 1);
+  assert.equal((await scan(install())).provider, "workers_ai");
+  assert.equal(groqCalls.length, 1);
+
+  ai = { status: 429, body: { internalCode: 3040, message: "Capacity temporarily exceeded, please try again.", name: "AiError", description: "Capacity temporarily exceeded, please try again." } };
+  assert.equal((await scan(install())).result, "failed");
+  // Its real error for an empty daily allowance.
+  ai = { status: 429, body: { internalCode: 3036, message: "you have used up your daily free allocation of 10,000 neurons", name: "AiError", description: "you have used up your daily free allocation of 10,000 neurons" } };
+  const out = await scan(install());
+  assert.equal(out.result, "limit_reached");
+  ai = { status: 200, body: reply(good) };
+  groq = () => MfResponse.json(reply(good));
 });

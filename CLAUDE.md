@@ -3,7 +3,7 @@
 Camera app for a small group of friends who are bad at photography. It finds the photo in the scene, nudges the phone into place, then offers a Look, adjustments and save.
 
 - App name **AI Cam**. Package `io.github.zyvrae.aicam`.
-- **This phase (checkpoint 3): the real AI coach, photos that save, automatic zoom and Looks.** The full editor and gallery are checkpoint 4.
+- **This phase (stage 1): people first.** Faces on the phone, auto shutter, a simple gallery, a list of AI providers. The five stages are in `PLAN.md`.
 - `DESIGN.md` is the source of truth for how it looks and moves. `PLAN.md` holds screens, components and checkpoints. If a request contradicts them, update the doc first, then the code.
 
 ## Stack
@@ -16,6 +16,7 @@ Camera app for a small group of friends who are bad at photography. It finds the
 |---|---|---|
 | AndroidX Compose (ui, foundation, animation), activity-compose, lifecycle | The UI | app |
 | CameraX (core, camera2, lifecycle, compose) | Live preview | app |
+| YuNet face model, `faces.bin` (Shiqi Yu, BSD-3). 212 KB of numbers, no code, no permissions, sends nothing. Run by our `engine/face`. Made by `scripts/face-weights.py` | Finds faces on the phone | app |
 | JUnit, Robolectric, Roborazzi | Unit and JVM screenshot tests | test only |
 | Wrangler 4.177.0 (Cloudflare, MIT or Apache-2.0) | Builds and deploys the Worker; its Miniflare 5 (MIT) runs the Worker in tests | worker, build only |
 | TypeScript 7.1.2 (Microsoft, Apache-2.0) | Type checks the Worker | worker, build only |
@@ -37,18 +38,23 @@ app/src/main/kotlin/io/github/zyvrae/aicam/
   engine/     CameraEngine, CoachEngine, LookEngine, PhotoStore, DeviceCapabilities
   engine/live/ the real camera (CameraX, and Camera2 for manual controls)
   engine/fake/ scripted and sample versions
-  coach/      state machine (pure Kotlin, no Android imports)
+  engine/face/ finds faces on the phone, no library
+  coach/      state machine, people rules, auto shutter (pure Kotlin, no Android imports)
   screen/     finder, editor, gallery, settings, firstrun
 worker/         the coach's server: a Cloudflare Worker in TypeScript (see worker/README.md)
 app/src/debug/  component gallery, capability profiles, coach script switcher
 app/src/test/   state machine tests, screenshot tests
+testset/        list of test pictures and what is expected. Never the pictures
 design/study/   drawn reference for the viewfinder. Not app code
 ```
 
 ## Rules
 - **Internet is for the coach only.** `INTERNET`, HTTPS only, and only our Worker's address, set once as `aicam.coachAddress` in `gradle.properties`. `res/xml/network.xml` trusts no other host, and a test keeps the two the same. No other network use, no analytics.
-- **No keys anywhere in this repo,** which is public: not in the app, code, logs, tests or commits. The Groq key lives only in Cloudflare, as the secret `GROQ_API_KEY`. Never ask for it.
+- **No keys anywhere in this repo,** which is public: not in the app, code, logs, tests or commits. Provider keys live only in Cloudflare, as the secrets named in `worker/wrangler.jsonc`. Never ask for them.
 - The picture goes to the coach only after a tap on "Find the shot", 1024 px at most, without location or other metadata. The Worker never stores or logs the picture, install ID, IP address or answer.
+- **Faces** are found on the phone, only to frame and focus. Never identify anyone. Never store or log face data. Only boxes go with a scan, as numbers.
+- **Pictures with people go to private providers only,** whatever the setting. Unknown training terms count as training. The Worker enforces it.
+- People framing, auto shutter and saving must work in airplane mode.
 - Permissions now: `CAMERA`, `VIBRATE`, `INTERNET`, and on Android 8 and 9 only `WRITE_EXTERNAL_STORAGE`, without which those cannot save to the gallery. Microphone and location are requested only when their feature is used.
 - Camera, coach, Looks and photo storage each sit behind an engine interface.
 - If camera access is refused, show the sample scene, labelled as a sample, and a way to turn the camera on.
@@ -64,7 +70,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 
 ## Interim
 - Sample scenes appear only without camera access. There the flip button steps through them, and tapping the Look name steps through rough colour changes. The real Looks and their carousel come with PR 3.
-- Photos from the camera are saved to `Pictures/AI Cam`. Photos of a sample scene stay in memory and say so. The last-photo view shares and deletes until the gallery exists.
+- Photos from the camera are saved to `Pictures/AI Cam`. Photos of a sample scene stay in memory and say so. The gallery shows that album: swipe, share, delete, open in the phone's gallery.
 - Portrait and Night show the live picture and say what is missing. Night brightens the preview where the phone has low light boost.
 - Coach distances and hold time are tuned in the debug tools; defaults live in `CoachTuning`.
 
@@ -78,13 +84,16 @@ design/study/   drawn reference for the viewfinder. Not app code
 - Screenshot every screen at 360x640, 412x915 and landscape, over bright, dark and busy scenes, and at 200% text.
 - `./gradlew testDebugUnitTest -Proborazzi.test.record=true` runs all tests and writes the images to `app/build/shots`.
 - Worker: `npm test` in `worker/` checks types, builds, and runs all tests. They never call a real AI.
+- Face and framing scores need the test pictures: `testset/fetch.py <folder>`, then `-Paicam.pictures=<folder>`. Rules may be tuned on the tuned set only.
 - **Open the images.** List what is weak, fix it, at least two rounds per screen. Then remove one thing.
 - Copy: sentence case, plain words, coach tips 3 to 7 words with one instruction.
 
 ## Building an APK
 `scripts/build-apk.sh` raises the version code, builds, and checks the signing key, so each debug APK installs over the last. The key stays out of git (public repo): see `signing/README.md`. Debug builds use the id `io.github.zyvrae.aicam.debug`.
 
+**Every build the user approves:** send the APK in the chat, and publish a GitHub pre-release "AI Cam build N" with the APK and three short lines on installing it. Same signing key, never uploaded. If releases are refused, give the exact steps with a prefilled link.
+
 If Maven Central answers 429, Gradle reports a plugin as "not found". Retry, or use Google's Maven Central mirror from an init script on that machine.
 
 ## Git
-One feature branch and one PR per checkpoint. Stop at each checkpoint for approval.
+One feature branch and one PR per stage. Stop at each stage for approval.
