@@ -33,7 +33,7 @@
 Settings, the Adjust list and the gallery grid. Settings gets the uneven glow grid. Adjust is one ring plus a dotted row, not a stack of sliders. Gallery relies on spacing and dot-matrix day counts.
 
 ## To build later
-Hidden in this phase, not dropped: **Panorama, Slow motion, Time lapse, Document.** Also real QR reading and real Looks.
+Hidden in this phase, not dropped: **Panorama, Slow motion, Time lapse, Document.** Also real QR reading.
 
 **Your own API key:** a setting for people who want to use their own. The coach address and provider stay replaceable so it fits in.
 
@@ -47,7 +47,7 @@ Hidden in this phase, not dropped: **Panorama, Slow motion, Time lapse, Document
 
 ## Decided at checkpoint 3
 - **The real coach comes now.** The scripted demo shots were not useful. Editor, Looks and gallery move to checkpoint 4.
-- **Two PRs.** A: the Worker in `worker/`. B: the app side.
+- **PRs, each stopped for approval.** The first Worker (merged). Then: 1, a smarter Worker. 2, the coach in the app. 3, real Looks, applied automatically.
 - **No login, no code.** Friends install the APK and it works. A random install ID keeps the daily share fair (25 scans). It can be faked, so it is not security.
 - **The model finds, the Worker frames.** The model gives a box, a placement and how much surroundings to keep. Tested code turns that into the crop.
 - **Providers:** Groq first, then Cloudflare Workers AI. Both on free limits that all friends share. No retries.
@@ -55,11 +55,19 @@ Hidden in this phase, not dropped: **Panorama, Slow motion, Time lapse, Document
 - **Subjects cut off by the foot of the view** (a person from the waist up) keep that cut. The crop does not ask to tilt down into something nobody has seen.
 - **Privacy text:** "A small copy of this view is sent to an AI to find the shot. AI Cam does not store it." This replaces "nothing leaves your phone" when PR B lands.
 
+- **Up to three ideas per scan,** best first, from one scan. "Another idea" moves to the next without scanning again.
+- **Auto zoom,** on by default. It goes as close as the shot needs while the saved photo keeps about 3 megapixels, using a real longer lens before digital zoom. It is dropped when the subject already fills enough. The user's own zoom always wins. A switch in the options tray turns it off.
+- **Auto Look,** on by default, with its own switch. The model suggests a Look, a strength and small light changes. The Worker keeps every number in bounds and holds back colour when there are people. The app draws it.
+- **Our ten Looks:** Chalk, Monsoon, Kulfi, Brass, Night bus, Pepper, Tarmac, Verandah, Neon, Slate. Real 3D LUTs made by our own script. No downloads, no copies of film stocks.
+- **One picture engine:** live view, thumbnail and saved photo go through the same GPU code.
+- **The untouched original is kept** in the app's own storage, newest 100, so Look, strength and crop can change later.
+- **We do not train a model.** Better answers come from what we ask, from checking the answer, and from trying real photos on `/try`.
+
 ## Checkpoints
 1. **Foundation and first look:** tokens, type, icons, ring, shutter, frames, haptics, component gallery, and the viewfinder in five states (idle, scanning, guiding, ready, recording) on sample scenes
 2. **Viewfinder and coach:** live preview, all modes, all coach states
-3. **The real coach, and photos that save:** PR A the Worker, PR B the app
-4. **Editor, Looks and gallery**
+3. **The real coach, saved photos and automatic Looks**
+4. **The full editor and gallery**
 5. **First run, settings, extras, accessibility, polish**
 
 The five states move into checkpoint 1 because the design update asks for them before anything else is styled.

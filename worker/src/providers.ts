@@ -1,8 +1,8 @@
 import { Buffer } from "node:buffer";
-import { type Answer, instructions, readAnswer, schema } from "./answer.ts";
+import { type Answer, instructions, mostIdeas, readAnswer, schema, shape } from "./answer.ts";
 
 export type Provider = "groq" | "workers_ai";
-/** out: no quota left until [again]. Everything else is a plain failure. */
+/** [kind] is safe to show and log: a status and a short code, never a message. [again] is set when the quota is used up. */
 export class ProviderError extends Error {
   readonly kind: string;
   readonly again: number | null;
@@ -17,47 +17,55 @@ export interface AskOptions {
   groqModel: string;
   workersAiModel: string;
   groqTimeoutMs: number;
+  /** "none" or "low": how long Groq's model may think first. */
+  groqThinking: string;
+  /** "schema" or "json": how the answer's form is enforced on Groq. */
+  groqFormat: string;
+  /** "longer_side" or "each_side": what Groq's boxes are measured against. */
+  groqBoxes: string;
 }
 export type Outcome =
-  | { answer: Answer; provider: Provider; errors: string[] }
+  | { answer: Answer; provider: Provider; errors: string[]; tokens: number | null; aiMs: number }
   | { answer: null; again: number | null; errors: string[] };
 
-/** Groq once, then Workers AI once. Never a retry. [deadline] is a time in ms. */
-export async function ask(picture: Uint8Array, front: boolean, deadline: number, o: AskOptions): Promise<Outcome> {
+/** Groq once, then Workers AI once. Never a retry. [pictureShape] is the picture's width / height, [deadline] a time in ms. */
+export async function ask(picture: Uint8Array, pictureShape: number, front: boolean, deadline: number, o: AskOptions): Promise<Outcome> {
   const url = `data:image/jpeg;base64,${Buffer.from(picture.buffer, picture.byteOffset, picture.byteLength).toString("base64")}`;
-  const messages = [
-    { role: "system", content: instructions },
-    {
-      role: "user",
-      content: [
-        { type: "text", text: front ? "Front camera view. Find the photo." : "Find the photo." },
-        { type: "image_url", image_url: { url } },
-      ],
-    },
-  ];
-  const body = {
-    messages,
+  const body = (ideas: number, tokens: number, plainJson = false) => ({
+    messages: [
+      { role: "system", content: instructions(ideas) + (plainJson ? `\n${shape}` : "") },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: front ? "Front camera view. Find the photo." : "Find the photo." },
+          { type: "image_url", image_url: { url } },
+        ],
+      },
+    ],
     temperature: 0.2,
-    max_completion_tokens: 300,
-    response_format: { type: "json_schema", json_schema: { name: "shot", strict: true, schema } },
-  };
+    max_completion_tokens: tokens,
+    response_format: plainJson ? { type: "json_object" } : { type: "json_schema", json_schema: { name: "shot", strict: true, schema } },
+  });
 
   const tries: [Provider, number, (signal: AbortSignal) => Promise<unknown>][] = [
-    ["groq", o.groqTimeoutMs, (signal) => askGroq(body, signal, o)],
-    ["workers_ai", Infinity, (signal) => askWorkersAi(body, signal, o)],
+    ["groq", o.groqTimeoutMs, (signal) => askGroq(body(mostIdeas, o.groqThinking === "none" ? 800 : 1600, o.groqFormat === "json"), signal, o)],
+    // Slower, and often with only the time Groq left. One idea arrives in time where three may not.
+    ["workers_ai", Infinity, (signal) => askWorkersAi(body(1, 450), signal, o)],
   ];
   const errors: string[] = [];
   const agains: (number | null)[] = [];
   for (const [provider, most, call] of tries) {
+    const start = o.now();
     try {
-      const answer = readAnswer(await within(Math.min(most, deadline - o.now()), call));
-      if (!answer) throw new ProviderError("invalid");
-      return { answer, provider, errors };
+      const reply = read(await within(Math.min(most, deadline - start), call));
+      const answer = readAnswer(reply.content, provider === "groq" && o.groqBoxes === "longer_side" ? pictureShape : null);
+      if (!answer) throw new ProviderError(reply.cutOff ? "cut_off" : "invalid");
+      return { answer, provider, errors, tokens: reply.tokens, aiMs: o.now() - start };
     } catch (e) {
       const error = e instanceof ProviderError ? e : new ProviderError("network");
       errors.push(`${provider}:${error.kind}`);
       // With no key set, Groq was never an option, so it does not count against "all out".
-      if (error.kind !== "no_key") agains.push(error.kind === "out" ? error.again : null);
+      if (error.kind !== "no_key") agains.push(error.again);
     }
   }
   const allOut = agains.length > 0 && agains.every((a) => a !== null);
@@ -69,16 +77,19 @@ async function askGroq(body: object, signal: AbortSignal, o: AskOptions): Promis
   const res = await o.fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: { authorization: `Bearer ${o.groqKey}`, "content-type": "application/json" },
-    body: JSON.stringify({ ...body, model: o.groqModel, reasoning_effort: "none" }),
+    body: JSON.stringify({ ...body, model: o.groqModel, reasoning_effort: o.groqThinking }),
     signal,
   });
   if (!res.ok) {
-    await res.body?.cancel();
-    if (res.status !== 429) throw new ProviderError(`http_${res.status}`);
+    const { error } = (await res.json().catch(() => null) ?? {}) as { error?: { code?: unknown; type?: unknown } };
+    // The code only, and only if it looks like one. The message could repeat what was sent.
+    const code = [error?.code, error?.type].find((c) => typeof c === "string" && /^[a-z][a-z_]{2,39}$/.test(c));
+    const kind = `http_${res.status}${code ? ` ${code}` : ""}`;
+    if (res.status !== 429) throw new ProviderError(kind);
     const wait = Number(res.headers.get("retry-after"));
-    throw new ProviderError("out", o.now() + (wait > 0 ? wait : 60) * 1000);
+    throw new ProviderError(kind, o.now() + (wait > 0 ? wait : 60) * 1000);
   }
-  return content(await res.json().catch(() => null));
+  return res.json().catch(() => null);
 }
 
 async function askWorkersAi(body: object, signal: AbortSignal, o: AskOptions): Promise<unknown> {
@@ -86,19 +97,26 @@ async function askWorkersAi(body: object, signal: AbortSignal, o: AskOptions): P
     const input = { ...body, chat_template_kwargs: { enable_thinking: false } };
     const out = await o.ai.run(o.workersAiModel, input, { signal });
     // The binding hands over the raw body when the reply's type is not exactly application/json.
-    return content(out instanceof ReadableStream ? await new Response(out).json().catch(() => null) : out);
+    return out instanceof ReadableStream ? await new Response(out).json().catch(() => null) : out;
   } catch (e) {
     const text = String(e);
     // 3036 is the daily free allocation, which returns at 00:00 UTC.
     if (/\b3036\b|daily free allocation/i.test(text)) throw new ProviderError("out", nextDay(o.now()));
-    throw new ProviderError(/\b3040\b|capacity/i.test(text) ? "busy" : "error");
+    const code = /(?:^|\s)(\d{4}):/.exec(text)?.[1];
+    throw new ProviderError(/\b3040\b|capacity/i.test(text) ? "busy" : code ? `error ${code}` : "error");
   }
 }
 
-/** The model's words, from either API's reply. */
-function content(reply: unknown): unknown {
-  const r = reply as { choices?: { message?: { content?: unknown } }[]; response?: unknown } | null;
-  return r?.choices?.[0]?.message?.content ?? r?.response ?? null;
+/** The model's words and their cost, from either API's reply. */
+function read(reply: unknown) {
+  const r = reply as { choices?: { message?: { content?: unknown }; finish_reason?: unknown }[]; response?: unknown; usage?: { total_tokens?: unknown } } | null;
+  const first = r?.choices?.[0];
+  const tokens = r?.usage?.total_tokens;
+  return {
+    content: first?.message?.content ?? r?.response ?? null,
+    cutOff: first?.finish_reason === "length",
+    tokens: typeof tokens === "number" ? tokens : null,
+  };
 }
 
 /** Runs [call] for at most [ms], even if it ignores its signal. */

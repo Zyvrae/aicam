@@ -1,8 +1,13 @@
 /** Made-up answers and pictures. Tests never call a real AI. */
-export const good = {
-  found: true, subject: "Red cabin", box: [300, 400, 500, 600], placement: "right_third",
-  space: "medium", facing: "none", tip: "Step left for softer light", reason: "Strong colour on snow",
+export const idea = {
+  subject: "Red cabin", kind: "thing", box: [400, 400, 520, 520], placement: "right_third",
+  space: "medium", facing: "none", tip: "Step left for softer light", tip_kind: "light",
 };
+export const good = {
+  scene: "Low sun on snow", found: true, people: false, ideas: [idea],
+  adjust: { exposure: 5, contrast: 0, highlights: -10, shadows: 10, warmth: 5, saturation: 0 }, look: "Chalk", strength: 50, nothing_tip: "",
+};
+export const withIdea = (more: object) => ({ ...good, ideas: [{ ...idea, ...more }] });
 
 /** The header of a JPEG with some metadata before the size, padded to [length] bytes. */
 export function jpeg(width: number, height: number, length = 2000): Uint8Array<ArrayBuffer> {

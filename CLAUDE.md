@@ -3,7 +3,7 @@
 Camera app for a small group of friends who are bad at photography. It finds the photo in the scene, nudges the phone into place, then offers a Look, adjustments and save.
 
 - App name **AI Cam**. Package `io.github.zyvrae.aicam`.
-- **This phase (checkpoint 3): the real AI coach, and photos that save.** Editor, Looks and gallery are checkpoint 4.
+- **This phase (checkpoint 3): the real AI coach, photos that save, automatic zoom and Looks.** The full editor and gallery are checkpoint 4.
 - `DESIGN.md` is the source of truth for how it looks and moves. `PLAN.md` holds screens, components and checkpoints. If a request contradicts them, update the doc first, then the code.
 
 ## Stack
@@ -61,7 +61,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 - Keep the camera view on screen under other full-screen views. A CameraX surface request can be used only once.
 
 ## Interim
-- Sample scenes appear only without camera access. There the flip button steps through them, and tapping the Look name steps through rough colour changes. The real picker is a carousel (checkpoint 4).
+- Sample scenes appear only without camera access. There the flip button steps through them, and tapping the Look name steps through rough colour changes. The real Looks and their carousel come with PR 3.
 - A photo is a copy of a preview frame, kept in memory. The last-photo view shows it until the gallery exists.
 - Portrait and Night show the live picture and say what is missing. Night brightens the preview where the phone has low light boost.
 - Coach distances and hold time are tuned in the debug tools; defaults live in `CoachTuning`.

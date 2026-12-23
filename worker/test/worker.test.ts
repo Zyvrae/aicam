@@ -68,6 +68,7 @@ test("the config keeps what the setup depends on", () => {
   assert.equal(config.ai?.binding, "AI");
   assert.equal(config.vars.DAILY_SCANS, 25);
   assert.equal("GROQ_API_KEY" in config.vars, false);
+  assert.equal(config.keep_vars, true);
 });
 
 test("a scan goes to Groq with the key from the secret, and comes back as a crop", async () => {
@@ -139,5 +140,6 @@ test("other addresses and methods", async () => {
   assert.match(csp, /default-src 'none'/);
   const nonce = /nonce-([\w-]+)/.exec(csp)![1]!;
   assert.equal(html.split(`nonce="${nonce}"`).length, 3);
-  assert.doesNotMatch(html, /NONCE|https?:\/\//);
+  assert.doesNotMatch(html, /NONCE|https?:\/\/|GROQ_KEY|test-key/);
+  assert.match(html, /Groq key: found/);
 });

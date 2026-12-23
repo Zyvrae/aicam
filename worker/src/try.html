@@ -11,6 +11,8 @@
   p { margin: 0 0 20px; color: var(--quiet); }
   .settings { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
   label { display: grid; gap: 4px; color: var(--quiet); font-size: 14px; }
+  .state { margin: -10px 0 20px; font-size: 14px; }
+  .idea { margin-top: 20px; }
   select { width: 100%; min-height: 48px; padding: 0 12px; border: 1px solid var(--line); border-radius: 14px; background: #131317; color: #fff; font: inherit; }
   label.front { display: flex; align-items: center; gap: 12px; min-height: 48px; font-size: 16px; color: #fff; }
   .front input { width: 24px; height: 24px; accent-color: var(--orchid); }
@@ -29,12 +31,16 @@
 </style>
 <h1>Try the coach</h1>
 <p>Pick photos to see what the coach would do. A small copy of each goes to an AI. AI Cam does not store it. These scans count towards your limit for today.</p>
+<p class="state">Groq key: GROQ_KEY</p>
 <div class="settings">
   <label>Finder shape
     <select id="shape"><option value="">Same as photo</option><option value="0.75">3:4 upright</option><option value="0.5625">9:16 upright</option><option value="1.33333">4:3 sideways</option><option value="1">Square</option></select>
   </label>
   <label>Closest zoom
-    <select id="zoom"><option value="1">1x</option><option value="2" selected>2x</option><option value="4">4x</option></select>
+    <select id="zoom"><option value="" selected>Auto</option><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option></select>
+  </label>
+  <label>Thinking (Groq)
+    <select id="think"><option value="">As set</option><option value="none">Off</option><option value="low">Low</option></select>
   </label>
 </div>
 <label class="front"><input type="checkbox" id="front">Taken with the front camera</label>
@@ -55,7 +61,7 @@ try { id = localStorage.getItem("install") || newId(); localStorage.setItem("ins
 // One photo at a time, in the order picked.
 let queue = Promise.resolve();
 $("files").addEventListener("change", (e) => {
-  const settings = { shape: Number($("shape").value), zoom: $("zoom").value, front: $("front").checked ? "1" : "0" };
+  const settings = { shape: Number($("shape").value), zoom: $("zoom").value, think: $("think").value, front: $("front").checked ? "1" : "0" };
   for (const file of e.target.files) {
     const card = make("article", "");
     const title = make("h2", "", "Waiting");
@@ -66,13 +72,15 @@ $("files").addEventListener("change", (e) => {
   e.target.value = "";
 });
 
-async function run(file, { shape, zoom, front }, card, title) {
+async function run(file, { shape, zoom, think, front }, card, title) {
   title.textContent = "Looking";
-  const { canvas, jpeg } = await prepare(file, shape);
-  const query = new URLSearchParams({ shape: (canvas.width / canvas.height).toFixed(4), zoom, front });
+  const { canvas, jpeg, photo } = await prepare(file, shape);
+  const query = new URLSearchParams({ shape: (canvas.width / canvas.height).toFixed(4), front, photo });
+  if (zoom) query.set("zoom", zoom);
+  if (think) query.set("think", think);
   const pictures = make("div", "pictures");
   card.prepend(pictures);
-  draw(pictures, canvas, null);
+  draw(pictures, canvas, null, null);
 
   let answer, took;
   for (let turn = 0; ; turn++) {
@@ -90,25 +98,47 @@ async function run(file, { shape, zoom, front }, card, title) {
 
   const back = answer.again ? new Date(answer.again).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
   title.textContent = {
-    found: answer.subject, already_good: answer.subject + ": already good", nothing_found: "No clear shot here",
+    found: many(answer), already_good: "Already good", nothing_found: "No clear shot here",
     limit_reached: "No scans left. Works again at " + back, slow_down: "Too many scans. Try again in a minute",
     switched_off: "Scanning is switched off", offline: "No connection",
   }[answer.result] || "That scan did not work";
-  if (answer.crop) draw(pictures, canvas, answer);
-  if (answer.tip) card.append(make("p", "tip", answer.tip));
   const t = answer.test;
+  if (answer.tip) card.append(make("p", "tip", answer.tip));
+  (answer.ideas || []).forEach((idea, i) => {
+    const about = t.ideas[i];
+    const block = make("section", "idea");
+    const both = i === 0 ? pictures : make("div", "pictures");
+    draw(both, canvas, idea.crop, about.box);
+    if (i > 0) block.append(both);
+    block.append(make("h2", "", (i + 1) + ". " + idea.subject + (idea.already_good ? ": already good" : "")));
+    if (idea.tip) block.append(make("p", "tip", idea.tip));
+    block.append(make("p", "facts", [
+      "zoom " + idea.zoom.toFixed(2) + "x" + (about.wanted_zoom > idea.zoom * 1.25 ? " (wanted " + about.wanted_zoom.toFixed(1) + "x)" : ""),
+      idea.megapixels !== null && idea.megapixels + " megapixels left",
+      [about.kind, about.placement, about.space, "facing " + about.facing].join(", ").replaceAll("_", " "),
+      idea.tip && "tip: " + idea.tip_kind,
+      about.dropped_tip && "dropped tip: " + about.dropped_tip,
+    ].filter(Boolean).join(" · ")));
+    card.append(block);
+  });
+  if (answer.look) {
+    const changes = Object.entries(answer.adjust).filter(([, v]) => v).map(([k, v]) => k + " " + (v > 0 ? "+" : "") + v);
+    card.append(make("p", "facts", "Look: " + (answer.look === "none" ? "none" : answer.look + " " + answer.strength) + (changes.length ? " · " + changes.join(", ") : "")));
+  }
   const facts = [
     (took / 1000).toFixed(1) + " s in all",
     answer.ms !== undefined && (answer.ms / 1000).toFixed(1) + " s in the Worker",
     answer.provider,
-    answer.zoom && "zoom " + answer.zoom.toFixed(2) + "x",
-    t && [t.placement, t.space, "facing " + t.facing].join(", ").replaceAll("_", " "),
+    t && t.tokens && t.tokens + " tokens",
     canvas.width + " x " + canvas.height + ", " + Math.round(jpeg.size / 1024) + " KB",
     answer.why,
   ].filter(Boolean).join(" · ");
   card.append(make("p", "facts", facts));
-  if (t && t.reason) card.append(make("p", "facts", "Why: " + t.reason));
+  if (t && t.scene) card.append(make("p", "facts", "Scene: " + t.scene));
+  if (t && t.errors.length) card.append(make("p", "facts", "Errors: " + t.errors.join(", ")));
 }
+
+const many = ({ ideas = [] }) => ideas.length === 1 ? "One idea" : ideas.length + " ideas";
 
 /** Upright, cut to the finder's shape, 1024 px at most. Drawing it again drops location and other metadata. */
 async function prepare(file, shape) {
@@ -117,6 +147,8 @@ async function prepare(file, shape) {
   const want = Math.min(Math.max(shape || own, 0.4), 2.5);
   const w = own > want ? photo.height * want : photo.width;
   const h = own > want ? photo.height : photo.width / want;
+  // What a photo of exactly this view would hold, as the app sends it.
+  const size = Math.round(w) + "x" + Math.round(h);
   const scale = Math.min(1, 1024 / Math.max(w, h));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(w * scale);
@@ -124,13 +156,12 @@ async function prepare(file, shape) {
   canvas.getContext("2d").drawImage(photo, (photo.width - w) / 2, (photo.height - h) / 2, w, h, 0, 0, canvas.width, canvas.height);
   photo.close();
   const jpeg = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.8));
-  return { canvas, jpeg };
+  return { canvas, jpeg, photo: size };
 }
 
 /** The photo with both boxes, and beside it the crop alone. */
-function draw(into, photo, answer) {
+function draw(into, photo, c, found) {
   const { width: w, height: h } = photo;
-  const c = answer && answer.crop;
   // The crop may reach outside the photo, so leave space to show that.
   const left = c ? Math.max(0, -c.x) * w : 0, top = c ? Math.max(0, -c.y) * h : 0;
   const right = c ? Math.max(0, c.x + c.width - 1) * w : 0, foot = c ? Math.max(0, c.y + c.height - 1) * h : 0;
@@ -151,7 +182,7 @@ function draw(into, photo, answer) {
         g.strokeRect(x * w + line, y * h + line, bw * w - 2 * line, bh * h - 2 * line);
       }
     };
-    const [x1, y1, x2, y2] = answer.test.box.map((v) => v / 1000);
+    const [x1, y1, x2, y2] = found.map((v) => v / 1000);
     box(x1, y1, x2 - x1, y2 - y1, "#e4f222");
     box(c.x, c.y, c.width, c.height, "#d85a9e");
     const crop = document.createElement("canvas");
