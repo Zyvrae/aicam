@@ -18,8 +18,8 @@
     },
     {
       "subject": "Snowy hills",
-      "tip": "Straighten the horizon",
-      "tip_kind": "level",
+      "tip": "Wait for the walkers to pass",
+      "tip_kind": "timing",
       "reason": "The red stands out from the snow",
       "crop": {
         "x": 0,

@@ -27,15 +27,28 @@ export function keepsAll(c: Crop, faces: Face[]): boolean {
   });
 }
 
-/** Puts what the user cares about first: what they tapped, else the people. Builds that idea if the AI had none. */
+/** Whether the crop's edge runs through a head. Someone wholly outside is not cut. */
+const cutsHead = (c: Crop, faces: Face[]) => faces.some((f) => {
+  const [x1, y1, x2, y2] = f, w = x2 - x1, h = y2 - y1;
+  const touches = x2 + w * 0.25 > c.x && x1 - w * 0.25 < c.x + c.width && y2 + h * 0.3 > c.y && y1 - h * 0.35 < c.y + c.height;
+  return touches && !keepsAll(c, [f]);
+});
+
+/** The first idea is settled by [order]. Of the others, those that would cut someone's head are left out. */
 export function subjectFirst(all: Pick[], seen: Seen, picture: number, finder: number, reach: Reach, wished = false): Pick[] {
+  return order(all, seen, picture, finder, reach, wished).filter((p, n) => n === 0 || !cutsHead(p.shot.crop, seen.faces));
+}
+
+/** Puts what the user cares about first: what they tapped, else the people. Builds that idea if the AI had none. */
+function order(all: Pick[], seen: Seen, picture: number, finder: number, reach: Reach, wished: boolean): Pick[] {
   const { tap } = seen;
   const faces = mainFaces(seen);
   if (!tap && !faces.length) return all;
   // The user said in words what it should be about. That stands, as long as it cuts through nobody.
   if (wished && !tap && all.length && (!isPeople(all[0]!) || keepsAll(all[0]!.shot.crop, faces))) return all;
   const right = faces.length
-    ? ({ shot }: Pick) => keepsAll(shot.crop, faces)
+    // An idea about one of several people is not about them all, even if the photo shows everyone.
+    ? (p: Pick) => keepsAll(p.shot.crop, faces) && (!isPeople(p) || faces.every(([x1, y1, x2, y2]) => holds(p.idea.subject.box.map((v) => v / 1000) as Face, [(x1 + x2) / 2, (y1 + y2) / 2], 0.03)))
     : ({ idea, shot }: Pick) => {
         const b = idea.subject.box.map((v) => v / 1000) as Face;
         const { x, y, width, height } = shot.crop;

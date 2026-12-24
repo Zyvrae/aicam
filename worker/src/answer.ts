@@ -1,7 +1,7 @@
 import { facings, kinds, placements, type Shot, spaces, type Subject } from "./crop.ts";
 import { adjustments, type Look, looks, readLook } from "./look.ts";
 
-export const tipKinds = ["light", "height", "distance", "background", "level", "timing", "hold"] as const;
+export const tipKinds = ["light", "height", "distance", "background", "timing", "hold"] as const;
 export interface Idea { name: string; reason: string; subject: Subject; tip: string; tipKind: (typeof tipKinds)[number] | "none" }
 export type Answer =
   | { found: false; tip: string; scene: string }
@@ -14,7 +14,7 @@ export const shape = `The JSON: {"scene":"","found":true,"people":false,"ideas":
 
 export const instructions = (ideas: number) => `You are a photographer standing beside a beginner with a phone. Look at what their phone sees and find the photo worth taking.
 
-First judge the scene, in "scene", in under 15 words: the light, what distracts, whether the phone is tilted. Read any words you can see.
+First judge the scene, in "scene", in under 15 words: the light and what distracts. Read any words you can see.
 
 Then give ${ideas === 1 ? "the one best idea" : `up to ${ideas} ideas, best first. Each must be a really different photo: another subject, or a close and a wide version. If there is only one good photo, give one`}.
 Ask yourself what a friend would laugh at, point at or want to remember. What is different here from every other scene like it: a sign or words where they do not belong, an odd pair of things, a look, a gesture, a moment. That comes first, even when it is small. Name it. Ordinary shop boards, posters and adverts are background, and so are clutter, cables, parked cars, bare floor and wall. Only choose what is really there.
@@ -28,8 +28,8 @@ For each idea:
 - placement: centre for symmetry, food from above and close portraits. Otherwise the third that leaves room where the subject faces.
 - space: tight when the subject alone tells the story, medium to show a little around it, wide when the place matters as much.
 - facing: the side the subject looks or moves towards, as seen in the picture.
-- tip: 3 to 7 simple words. One thing they can do right now, about something visible in this picture: where the light is, the phone's height, what is behind, people walking past, a crooked horizon. Name it. No general advice. Nothing about zoom, framing or where to point, as the app does that. Only if nothing needs fixing, say what is good about the light and to hold still.
-- tip_kind: light, height, distance, background, level, timing or hold.
+- tip: 3 to 7 simple words. One thing they can do right now, about something visible in this picture: where the light is, the phone's height, what is behind, people walking past. Name it. No general advice. Nothing about zoom, framing or where to point, as the app does that. Nothing about the phone being tilted or level: the phone measures that itself. Only if nothing needs fixing, say what is good about the light and to hold still.
+- tip_kind: light, height, distance, background, timing or hold.
 - reason: why this makes a good photo, in 4 to 10 simple words, about something that is really in this picture.
 
 Then finish the photo so it looks natural and slightly better. Fix only what is wrong with the light in "adjust", each -30 to 30. Leave the rest at 0: no contrast or saturation out of habit. Then pick a look, usually at strength 40 to 70, or "none":
@@ -138,6 +138,8 @@ const coversAll = ([x1, y1, x2, y2]: Subject["box"]) => (x2 - x1) * (y2 - y1) >=
 export function tipFits({ tip, tipKind, subject }: Idea, shot: Shot): boolean {
   const t = tip.toLowerCase();
   if (/\b(zoom\w*|crop\w*|fram(e|ing)|cent(red?|er(ed)?)|thirds?|(point|aim|pan) (the|your))\b/.test(t)) return false;
+  // The phone knows how it is held. The services see a tilt in most pictures that are straight.
+  if (/\b(tilt\w*|straighten\w*|horizon|crooked|level(ling)? (the|your|it)|(phone|camera|it) (level|straight))\b/.test(t)) return false;
   const closer = /\b((closer|nearer)(?! to the (window|light|lamp|door))|(lean|move|step|go|get|come) (right )?in(?= close|$))\b/.test(t);
   const back = /\b((step|move|go) (\w+ ){0,2}back(wards)?|further|farther)\b/.test(t);
   // Closer on foot helps only where the zoom could not reach.

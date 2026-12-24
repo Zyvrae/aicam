@@ -287,7 +287,7 @@ test("only Groq's boxes are straightened", async () => {
 test("the reply the app's tests read is what the Worker really says", async () => {
   const ideas = [
     { ...idea, box: [620, 250, 760, 400], tip: "Step left for softer light" },
-    { ...idea, subject: "Snowy hills", kind: "place", space: "wide", box: [0, 300, 950, 700], tip: "Straighten the horizon", tip_kind: "level" },
+    { ...idea, subject: "Snowy hills", kind: "place", space: "wide", box: [0, 300, 950, 700], tip: "Wait for the walkers to pass", tip_kind: "timing" },
     { ...idea, subject: "Pine tree", box: [100, 560, 210, 800], tip: "" },
   ];
   const t = setup({ ...noKey, ai: { run: async () => reply({ ...good, ideas }) }, now: () => noon });
@@ -389,6 +389,17 @@ test("people come first, whatever the AI says", async () => {
   // Someone in the far background is not who it is about.
   const far = await one({ ...good, ideas: [{ ...friends, kind: "person", box: [300, 250, 700, 1000] }] }, "shape=0.75&front=0&faces=400,300,600,450;950,100,970,115");
   assert.equal(far.ideas[0].subject, "Three friends");
+});
+
+test("an idea about one of several people does not lead, and no idea cuts a head", async () => {
+  // Two faces side by side. The AI likes the baby, and a close crop through the other face.
+  const faces = [[134, 303, 517, 649], [525, 547, 919, 797]];
+  const baby = { ...idea, subject: "Baby's curious face", kind: "person", box: [525, 520, 919, 820], space: "tight", placement: "centre" };
+  const both = { ...idea, subject: "Woman and baby", kind: "group", box: [60, 200, 980, 1000], space: "tight", placement: "centre" };
+  const query = `shape=0.75&front=0&photo=6000x8000&faces=${faces.map((f) => f.join()).join(";")}`;
+  const names = async (...ideas: object[]) => (await run(setup({ fetch: async () => Response.json(reply({ ...good, ideas })) }), request({ query }))).ideas.map((i: any) => i.subject);
+  assert.deepEqual(await names(both, baby), ["Woman and baby"]);
+  assert.deepEqual(await names(baby), ["Everyone"]);
 });
 
 test("a wish goes along as the user's words, and leads", async () => {
