@@ -1,7 +1,7 @@
 /** Made-up answers and pictures. Tests never call a real AI. */
 export const idea = {
   subject: "Red cabin", kind: "thing", box: [400, 400, 520, 520], placement: "right_third",
-  space: "medium", facing: "none", tip: "Step left for softer light", tip_kind: "light",
+  space: "medium", facing: "none", tip: "Step left for softer light", tip_kind: "light", reason: "The red stands out from the snow",
 };
 export const good = {
   scene: "Low sun on snow", found: true, people: false, ideas: [idea],

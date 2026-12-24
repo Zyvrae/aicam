@@ -3,6 +3,7 @@ package io.github.zyvrae.aicam
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -101,7 +102,9 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         val camera = StillCamera(scene)
         val store = StillStore()
         lateinit var state: FinderState
-        compose.setContent { Finder(scene, camera = camera, now = { compose.mainClock.currentTime }, store = store) { state = it } }
+        val memory = io.github.zyvrae.aicam.engine.Memory.Short(saveAll = true).apply { autoShutter = true }
+        val ears = StillEars()
+        compose.setContent { Finder(scene, ears = ears, camera = camera, now = { compose.mainClock.currentTime }, store = store, memory = memory) { state = it } }
         fun save(name: String) = compose.onRoot().captureRoboImage("build/shots/people-$phone-$name.png")
         fun see(ms: Int, vararg f: io.github.zyvrae.aicam.coach.Face) = repeat(ms / 80) {
             compose.runOnIdle { state.shaken(.01f); camera.faceWatcher?.invoke(io.github.zyvrae.aicam.engine.FaceFrame(f.toList(), android.os.SystemClock.elapsedRealtimeNanos() + it, .75f, LumaGrid(48, 64), 33, 384, f.size)) }
@@ -125,11 +128,21 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         set("lock") { state.focusAt(androidx.compose.ui.geometry.Offset(state.viewSize.width * .6f, state.viewSize.height * .4f), false) }
         set("trouble") { state.unfocus(); store.full = true; state.take() }
         set("tray") { state.letGo(); state.tray = true }
-        set("settings") { state.tray = false; state.settings = true }
-        compose.onNodeWithText("Private AI only", useUnmergedTree = true).performClick()
-        set("asking") { }
+        set("telling") { state.tray = false; state.openTalk() }
+        set("listening") { state.agreeVoice(); ears.words("my mum in front of the temple, warm, show the") }
+        set("wish-edit") { ears.end(io.github.zyvrae.aicam.engine.Heard.Said("My mum in front of the temple, warm, show the whole tower")) }
+        set("wish") { state.useWish() }
+        set("settings") { state.clearWish(); state.settings = true }
         set("gallery") { state.settings = false; store.full = false; state.take() }
         set("gallery") { state.viewing = true }
+        compose.onNodeWithContentDescription("Auto 100%").performClick(); set("photo-auto") { }
+        compose.onNodeWithContentDescription("Look").performClick(); set("photo-look") { state.change(state.frames.first(), io.github.zyvrae.aicam.engine.finish.Edit(look = "Pepper")) }
+        compose.onNodeWithContentDescription("More about this photo").performClick(); set("photo-menu") { }
+        compose.onNodeWithContentDescription("Why this photo").performClick(); set("photo-why") { }
+        compose.runOnIdle { state.viewing = false; state.chooseSaveAll(false); state.take() }; compose.waitForIdle(); compose.mainClock.advanceTimeBy(400); set("review") { }
+        compose.runOnIdle { state.take() }; compose.waitForIdle(); compose.mainClock.advanceTimeBy(400)
+        set("waiting") { state.leaveReview() }
+        set("waiting-row") { state.start = null; state.viewing = true }
         set("white") { state.viewing = false; state.choose(Mode.Pro); state.dial = io.github.zyvrae.aicam.screen.finder.Dial.White }
         io.github.zyvrae.aicam.screen.finder.Dial.entries.forEach { d -> set("ring-$d".lowercase()) { state.dial = d } }
     }

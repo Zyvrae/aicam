@@ -28,6 +28,7 @@ A Cloudflare Worker named `aicam`. It takes one small picture, asks an AI what i
 - `provider`: one service by its `id`, for `/try` only
 - `think`: `none` or `low`, for `/try` only
 - Headers: `content-type: image/jpeg` and `x-install-id` (16 to 64 letters, digits or dashes)
+- Header `x-wish`: what the user asked for, percent-encoded UTF-8, 200 letters at most. A wish about the photo, put into the question in quotes and never among the rules. In a header because addresses are more often logged
 - Body: the JPEG itself, upright, 600,000 bytes at most
 
 The reply is always JSON with a `result`:
@@ -42,7 +43,7 @@ The reply is always JSON with a `result`:
 | `failed` | 502 | `test` |
 | `bad_request` | 400, 413, 415 | `why` |
 
-`left` is how many scans this install has left today.
+`left` is how many scans this install has left today. Each idea has a `reason`: why it makes a good photo, or empty.
 
 With `faces`, the first idea always holds every main face, whole. A main face is at least half as tall as the largest. If the AI has no such idea, the Worker builds one from the faces. With `tap`, the first idea is what was tapped.
 
@@ -81,7 +82,7 @@ Change `wrangler.jsonc` and merge. `keep_vars` keeps variables added in the dash
 | Groq | no | on, needs `GROQ_API_KEY` |
 | Cloudflare Workers AI | no | on, needs nothing. One idea instead of three because it is slower |
 | SambaNova | no | on once `SAMBANOVA_API_KEY` is set. 20 scans a day for everyone together |
-| Z.ai | unknown | on once `ZAI_API_KEY` is set. Only with "Private AI only" off and nobody in the picture |
+| Z.ai | unknown | off, because it is not private |
 | OpenRouter, Mistral, Google Gemini | see their notes | off |
 
 Terms were read on 2026-12-23. Each entry in `wrangler.jsonc` says what was found. Read them again before changing `trains`.
@@ -98,7 +99,7 @@ Terms were read on 2026-12-23. Each entry in `wrangler.jsonc` says what was foun
 On 2026-12-23, with a cabin at a known place in tall, wide and in-between pictures. Overlap is shared area over total area.
 - **Padding pictures to a square** was tried and dropped. Workers AI got 85 to 90% overlap without it (4 of 4 answers) and 81% with it, and 2 of its 4 padded tries ran out of time, because a square costs a third more tokens. Groq was no better with it: 79% against 89% on the wide picture, 12% against 82% on the tall one. Few scans, but nothing spoke for padding.
 - **Groq's boxes** are measured against the longer side both ways, so they are corrected. If a new model stops doing that, set its `boxes` to `each_side`.
-- **Thinking stays off.** On low, a scan took about 3.4 s instead of 1.3 to 2.5 s, close to the 4 s limit, and 3,300 tokens instead of 2,300, so a third fewer scans fit in the shared free limit. The boxes were the same. It missed the same odd detail.
+- **Thinking stays off.** On low, a scan took about 3.4 s instead of 1.3 to 2.5 s, close to the 4 s limit, and 3,300 tokens instead of 2,300, so a third fewer scans fit in the shared free limit. The boxes were the same. It missed the same odd detail. Tried again later that day with three pictures of people: `low` ran out of its 4 s all three times, `none` answered twice in 1.6 s before the free limit was used up.
 
 ## Privacy
 Nothing about a scan is stored except a count per install, under a hash of its ID, deleted at 00:00 UTC. For each AI service we keep how often it was asked, its speed and when it has quota again, and nothing about who asked. Logs hold provider, time, result and error type. Cloudflare's own invocation logs are off, because they would record addresses.

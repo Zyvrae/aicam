@@ -12,7 +12,15 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.MediaStore.Images.Media
+import io.github.zyvrae.aicam.engine.FaceEngine
 import io.github.zyvrae.aicam.engine.Film
+import io.github.zyvrae.aicam.engine.Frame
+import io.github.zyvrae.aicam.engine.Keep
+import io.github.zyvrae.aicam.engine.KeepResult
+import io.github.zyvrae.aicam.engine.NoKeep
+import io.github.zyvrae.aicam.engine.Note
+import io.github.zyvrae.aicam.engine.finish.Edit
+import io.github.zyvrae.aicam.engine.finish.Looks
 import io.github.zyvrae.aicam.engine.NotSaved
 import io.github.zyvrae.aicam.engine.PhotoStore
 import io.github.zyvrae.aicam.engine.SaveResult
@@ -23,53 +31,93 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+/** Our album. */
 private const val Folder = "AI Cam"
 
 /** The phone's own gallery, folder `Pictures/AI Cam`. One photo at a time, as a full one takes a lot of memory. */
-class Gallery(private val context: Context, private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)) : PhotoStore {
+class Gallery(
+    private val context: Context, faceEngine: FaceEngine? = null, private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+) : PhotoStore {
+    private val table by lazy { Looks(context.assets.open("looks.bin").use { it.readBytes() }) }
+    private val looks = { table }
+    /** How bright faces are, so that they decide the brightness. Nothing else about them is used, and nothing is kept. */
+    private val faces: (suspend (Bitmap) -> List<Float>)? = faceEngine?.let { e -> { b -> e.find(b).map { it.light / 255 }.filter { it >= 0 } } }
     private val files get() = context.contentResolver
     private val modern = Build.VERSION.SDK_INT >= 29
     private val shelf: Uri = if (modern) Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else Media.EXTERNAL_CONTENT_URI
 
-    override suspend fun save(film: Film, aspect: Float): SaveResult {
-        val taken = System.currentTimeMillis()
-        val clock = LocalDateTime.now()
+    private val roll = Roll(File(context.filesDir, "photos"), looks, faces)
+
+    override suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult = withContext(io + NonCancellable) {
+        try {
+            // A picture nobody can read is no photo.
+            if (develop(film, aspect, 64) == null) NoKeep(NotSaved.NoPicture) else Keep(roll.put(film, aspect, edit, note))
+        } catch (e: Exception) { NoKeep(why(e)) }
+    }
+
+    override suspend fun frames(): List<Frame> = withContext(io) { runCatching { roll.all() }.getOrDefault(emptyList()) }
+    override suspend fun show(frame: Frame, side: Int): Bitmap? = withContext(io) { quietly { roll.show(roll.merge(frame), side) } }
+    override suspend fun original(frame: Frame, side: Int): Bitmap? = withContext(io) { quietly { roll.picture(frame.id, side, untouched = true) } }
+    override suspend fun change(frame: Frame) { withContext(io + NonCancellable) { quietly { roll.change(frame) } } }
+    override suspend fun forget(frame: Frame) { withContext(io + NonCancellable) { quietly { roll.forget(frame.id) } } }
+
+    private inline fun <T> quietly(work: () -> T): T? = try { work() } catch (e: IOException) { null } catch (e: org.json.JSONException) { null } catch (e: OutOfMemoryError) { null }
+
+    override suspend fun save(frame: Frame): Pair<Frame, SaveResult> {
+        val taken = frame.id.toLongOrNull() ?: System.currentTimeMillis()
+        val clock = Instant.ofEpochMilli(taken).atZone(ZoneId.systemDefault()).toLocalDateTime()
         return withContext(io + NonCancellable) {
-            var uri: Uri? = null
+            var made: Uri? = null
             // Finished here first, so the gallery never holds half a photo.
             val draft = File(context.cacheDir, "photo.jpg")
             try {
-                val picture = develop(film, aspect) ?: return@withContext NotSaved.NoPicture
-                val values = ContentValues().apply {
-                    val name = "AICam_" + clock.format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS")) + ".jpg"
-                    put(Media.DISPLAY_NAME, name)
-                    put(Media.MIME_TYPE, "image/jpeg")
-                    put(Media.DATE_TAKEN, taken)
-                    put(Media.WIDTH, picture.width)
-                    put(Media.HEIGHT, picture.height)
-                    if (modern) { put(Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$Folder"); put(Media.IS_PENDING, 1) }
-                    else @Suppress("DEPRECATION") {
-                        val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), Folder).apply { mkdirs() }
-                        put(Media.DATA, File(folder, name).path)
-                    }
-                }
+                val ready = roll.merge(frame)
+                val (picture, steps) = roll.full(ready) ?: return@withContext frame to NotSaved.NoPicture
+                val width = picture.width; val height = picture.height
                 fun write() = draft.outputStream().use { if (!picture.compress(Bitmap.CompressFormat.JPEG, 95, it)) throw IOException("not written") }
                 write()
                 // Missing details are no reason to lose the photo. A failed try may have spoiled the file, so write it again.
-                if (runCatching { describe(draft, film.jpeg, clock) }.isFailure) write()
+                if (runCatching { describe(draft, roll.original(frame.id), clock) }.isFailure) write()
                 picture.recycle()
-                uri = files.insert(shelf, values) ?: throw IOException("no place given")
-                files.openOutputStream(uri)?.use { to -> draft.inputStream().use { it.copyTo(to) } } ?: throw IOException("not opened")
-                if (modern) files.update(uri, ContentValues().apply { put(Media.IS_PENDING, 0) }, null, null)
-                Saved(uri)
+                fun fill(uri: Uri, mode: String) = files.openOutputStream(uri, mode)?.use { to -> draft.inputStream().use { it.copyTo(to) } } ?: throw IOException("not opened")
+                // Over the earlier copy, if it is still there and still ours.
+                val again = frame.saved?.takeIf { uri -> runCatching { fill(uri, "rwt") }.isSuccess }
+                val uri = again ?: run {
+                    val uri = files.insert(shelf, values(taken, clock, width, height)) ?: throw IOException("no place given")
+                    made = uri
+                    fill(uri, "w")
+                    if (modern) files.update(uri, ContentValues().apply { put(Media.IS_PENDING, 0) }, null, null)
+                    uri
+                }
+                made = null
+                val done = ready.copy(saved = uri, savedEdit = frame.edit, width = width, height = height, steps = steps)
+                roll.change(done)
+                roll.tidy()
+                done to Saved(uri)
             } catch (e: Exception) {
                 // Leave nothing half written.
-                uri?.let { runCatching { files.delete(it, null, null) } }
-                why(e)
-            } finally { draft.delete() }
+                made?.let { runCatching { files.delete(it, null, null) } }
+                frame to why(e)
+            } catch (e: OutOfMemoryError) { frame to NotSaved.Other } finally { draft.delete() }
+        }
+    }
+
+    private fun values(taken: Long, clock: LocalDateTime, width: Int, height: Int) = ContentValues().apply {
+        val name = "AICam_" + clock.format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS")) + ".jpg"
+        put(Media.DISPLAY_NAME, name)
+        put(Media.MIME_TYPE, "image/jpeg")
+        put(Media.DATE_TAKEN, taken)
+        put(Media.WIDTH, width)
+        put(Media.HEIGHT, height)
+        if (modern) { put(Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$Folder"); put(Media.IS_PENDING, 1) }
+        else @Suppress("DEPRECATION") {
+            val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), Folder).apply { mkdirs() }
+            put(Media.DATA, File(folder, name).path)
         }
     }
 
@@ -92,30 +140,33 @@ class Gallery(private val context: Context, private val io: CoroutineDispatcher 
         to.saveAttributes()
     }
 
-    override suspend fun all(): List<Saved> = withContext(io) {
+    override suspend fun all(): List<Saved>? = withContext(io) {
         val (where, what) = if (modern) "${Media.RELATIVE_PATH} = ?" to "${Environment.DIRECTORY_PICTURES}/$Folder/"
         else @Suppress("DEPRECATION") ("${Media.DATA} LIKE ?" to "%/${Environment.DIRECTORY_PICTURES}/$Folder/%")
         // Without permission on old phones this throws; there is then nothing to show.
         runCatching {
             files.query(shelf, arrayOf(Media._ID), where, arrayOf(what), "${Media.DATE_TAKEN} DESC, ${Media._ID} DESC")
                 ?.use { buildList { while (it.moveToNext()) add(Saved(ContentUris.withAppendedId(shelf, it.getLong(0)))) } }
-        }.getOrNull().orEmpty()
+        }.getOrNull()
     }
 
     override suspend fun open(photo: Saved, side: Int): Bitmap? = withContext(io) {
         runCatching {
             if (Build.VERSION.SDK_INT >= 28) ImageDecoder.decodeBitmap(ImageDecoder.createSource(files, photo.uri)) { decoder, info, _ ->
-                decoder.setTargetSampleSize((minOf(info.size.width, info.size.height) / side).coerceAtLeast(1))
+                decoder.setTargetSampleSize(sampleFor(info.size.width, info.size.height, side))
             } else {
                 val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 files.openInputStream(photo.uri)?.use { BitmapFactory.decodeStream(it, null, o) }
-                val read = BitmapFactory.Options().apply { inSampleSize = (minOf(o.outWidth, o.outHeight) / side).coerceAtLeast(1) }
+                val read = BitmapFactory.Options().apply { inSampleSize = sampleFor(o.outWidth, o.outHeight, side) }
                 files.openInputStream(photo.uri)?.use { BitmapFactory.decodeStream(it, null, read) }
             }
         }.getOrNull()
     }
 
     override suspend fun delete(photo: Saved): Boolean = withContext(io) { runCatching { files.delete(photo.uri, null, null) > 0 }.getOrDefault(false) }
+
+    /** At least [side] pixels on the short side, but never more than every phone can draw. */
+    private fun sampleFor(w: Int, h: Int, side: Int) = maxOf(minOf(w, h) / side, (maxOf(w, h) + 4095) / 4096, 1)
 
     private companion object {
         @Suppress("DEPRECATION")

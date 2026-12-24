@@ -74,9 +74,9 @@ Hidden in this phase, not dropped: **Panorama, Slow motion, Time lapse, Document
 ## Stages from here on
 These replace the earlier order (2026-12-23, after build 3 was tried on a phone). One PR each. Stop after each with an APK, screenshots and what to test.
 
-1. **People first, and a list of AI providers.** Faces found on the phone, framing for people without the internet, auto shutter with a burst, "Saved" and a simple gallery, White balance, lock and Steady fixed. In the Worker: a provider list with a privacy switch, and people first in every scan.
-2. **Auto photos.** A mode that watches on the phone and takes photos when something happens. A review sheet afterwards.
-3. **Automatic finishing.** Our ten Looks as real LUTs, live and saved alike. Auto finish on every photo. The original is always kept.
+1. **People first, and a list of AI providers.** Faces found on the phone, framing for people without the internet, auto shutter with a burst, "Saved" and a simple gallery, White balance, lock and Steady fixed. In the Worker: a provider list with a privacy switch, and people first in every scan. *Done.*
+2. **Build 5: make the photos good.** Asked for after build 4 was tried on a phone. One PR: photo quality, automatic finishing with our ten Looks, a visible Auto button that waits for a good shot, saving on request, "Why this photo", a mic for wishes, better AI choices, and every phone.
+3. **Auto photos.** A mode that watches on the phone and takes photos when something happens. A review sheet afterwards.
 4. **Video.** Real recording with sound, steady, face following, gentle hints, highlights.
 5. **Pro with help.** "Set it for me", each ring on Auto by itself, warnings in plain words.
 
@@ -88,16 +88,43 @@ Later: the full editor, first run, the rest of settings, accessibility and polis
 - If the phone cannot do something, say so. Never fake it.
 - One helper speaks at a time, and never more than one hint is on the screen.
 
+### Decided for build 5
+What was wrong, checked in the code: automatic zoom went to about 2x, which enlarged the middle of the picture. The camera was told to put speed before quality. The photo view stopped at 1080 pixels. Stretching is real, but not in our code, where a drawn circle stays round: some cameras squeeze a 16:9 cut into a 4:3 file. See "The right shape" below.
+- **Automatic zoom** enlarges by at most 1.5x, and 1.2x in little light. A real longer lens may go further. Past that the app says "Step closer". The user's own zoom stays free. This replaces the 3 megapixel rule.
+- **Best quality** for photos, with the phone's best noise reduction where it lists one. There is no fast mode: a photo taken by hand is never worse because Auto is on, and changing modes at the press would make it late. A burst is 2 to 5 photos, as many as fit in about a second.
+- **The right shape:** each photo is compared with the live frame of the same moment (`engine/Stretch.kt`). Only 4/3 or 3/4 off counts as stretched, and only if the match is clear. Then the photo is corrected, the original stays untouched, and the camera starts again with other sizes until one comes out right. That is remembered for each camera, way of working and lens (`engine/Shapes.kt`). If a photo cannot be measured, the last sure result for the same lens and sizes counts, else nothing is changed. The squeezed cut lacks two edges, so a corrected photo is narrower than the finder showed.
+- **The live view** is checked against the sensor's shape: a squeezed cut shows less than a 4:3 sensor sees. If both are stretched alike, only turning the phone tells, so with a gyroscope the picture's movement is compared with the phone's, once for each setup. What is checked is the frames the app reads, which are not the very ones on screen.
+- On the 255 test pictures, with a pretend camera: no wrong verdict, about 9 in 10 stretched photos found. **Never tried on a real phone that stretches.**
+- **Merging:** in little light up to 4 photos are laid over each other. On pretend bursts this takes out about 4 dB of grain, without ghosts where someone walked. Not used in Pro.
+- **The photo view** shows only the real photo, never the preview in its place. Pinch, or tap twice, to look closely.
+- **Finishing** runs on the phone, on every photo: noise, exposure, highlights and shadows, white balance, contrast, colour, Look, sharpening last. The amounts come from the picture. With people their faces decide the brightness, within limits. Noisy photos are sharpened less.
+- **Ten Looks** are real tables, made by `scripts/looks.py`. A scan may suggest one. Live Looks in the viewfinder come later.
+- **Originals** stay untouched in the app's own storage, with a small file of what happened. The newest 100 of saved photos are kept, and every photo that is not saved yet.
+- **The photo view:** hold to see the original, an Auto dial, a Look with its strength, and Off. Saving again writes over the app's own copy in the gallery.
+- **Auto shutter** has its own button beside the shutter, off at first. It waits for a score of 80 of 100 that has stopped rising. The score is made of: everybody inside, framing, level, light on the face, eyes open, face sharp, phone steady. One bad part cannot be made up for by the others. A dark face counts as badly lit only with the light behind it, never for dark skin. With people it takes 3 to 5 photos and keeps the best.
+- **One photo per scene.** No second one until the people or the view have clearly changed for 1.2 s, or the user taps.
+- **While it waits** it names the one part that is missing most. "Good shot" is said only from 80.
+- **The user decides what is saved.** After a photo the finished picture covers the live view with Save and Delete. Back, "Later" or the shutter leaves it in the row "Not saved yet": private, in the app, and still there after a restart. Photos that took themselves go there without a card. Setting "Save photos": Ask me (default) or Automatically.
+- **Why this photo** (three dots in the photo view) shows only what was written down when it happened: who took and framed it, the idea and its reason, the score and its parts, the wish, zoom and lens, size, and every edit with its amount. Unknown things are left out. It stays on the phone and goes with the photo.
+
+- **Mic:** never listens unless tapped. Speech is turned into words on the phone where Android 12 or newer can, else by the phone's normal service after saying once that the voice may go to its provider. Timer, light, zoom, flip, black and white, auto and "take it" are done on the phone, but only if the words say nothing else. Anything else is a wish.
+- **A wish leads**, also over faces, as long as nobody is cut through. A tap on the picture still wins.
+- **Ideas are checked on the phone:** one that would cut people or stand worse than the view the user has is dropped, unless they asked for it.
+- **The phone's own processing** (CameraX Extensions): in Photo its Auto mode, else HDR; in Night its Night mode; never in Pro or Video. Used only if face finding, every lens, zoom, the exposure slider and at least 60% of the photo's size stay. If it sends no frames, fails, or takes no photo, the app goes back to the plain camera until it is started again. With it on, one photo replaces a burst, the brightness lock is not offered, and focus follows faces through CameraX. Without it several photos are merged: in little light, and always in Night. **Never tried on a real phone.**
+- **Every phone:** `PhonesTest` goes through every mode, a photo by hand and one by itself, on made-up phones (like a Samsung, like a Pixel, one cheap lens without gyroscope or face focus, an old one on Android 8 with a back camera only) and on small, tablet, foldable and cover screens. Settings has "Copy phone report": what the phone's cameras say, frame rate, last error. No photos, no ID, no words.
+- **Groq stays on `none`.** On 2026-12-23, with three test pictures of people, `low` ran out of its 4 seconds every time. `none` answered two in 1.6 s, then the shared free limit was used up. Enough for time.
+- **`none` on 16 private pictures, 2026-12-24,** with the instructions from before build 5: an answer every time, in 1.1 to 2.8 s. The first idea had the right subject in 15; once it named only the baby of a family of three. It cut nobody off, but in 15 of 16 it was simply the whole view, so that says little about close crops. Mistakes: later ideas cut through a head in 3 pictures, and it called the phone tilted in 12 of 16, though most of them look straight. So the Worker now drops later ideas that cut a head, does not let an idea about one of several people lead, and drops tips about tilt, as the phone measures that. The new instructions have not been tried with a real AI yet.
+
 ### Decided at stage 1
 - **Face finder:** YuNet, a tiny open model (212 KB, BSD-3), run by our own code. Google's ML Kit was dropped because it brings a part that uploads usage data. The phone's own face finder gives no eyes and no direction and can't be tried on stored pictures, so it only shows its count in the debug display, to compare.
 - **Without a scan:** in Photo, a ghost frame appears after half a second if a clearly better framing exists. The cross on the picture sends it away until the people or the view change. "Find the shot" stays one tap away.
 - **Faces far away** mean the view matters: "Family and view" first, "Closer" as the other idea. If they already stand well no frame appears, only a "Closer" button.
-- **Auto shutter:** calm for 0.3 s, then one second of the ring. Once per framing. With people 3 to 5 photos, and the best is kept. A press of the shutter is always one immediate photo. Off while the timer is on.
+- **Auto shutter:** see build 5.
 - **Open eyes** are judged against the same face a moment ago. After 4 s it stops waiting: dark glasses must not block the photo.
 - **Light:** only faces in shadow with bright surroundings are lifted, by at most 1.7 EV. Nobody is brightened for having dark skin.
 - **Hints in this order:** someone cut off, tilted, horizon through heads, faces too dark.
 - **A failed scan** with people in view falls back to the phone's own framing, and says why.
-- **Private AI only** is on. Today Z.ai is the only service it holds back. A picture counts as having people when in doubt.
+- **Private AI only** is how it is, without a switch: no service that may learn from pictures is on. A picture counts as having people when in doubt.
 - **Steady** for photos appears only if the lens itself can move. Most cheap phones have none.
 
 ### Done before

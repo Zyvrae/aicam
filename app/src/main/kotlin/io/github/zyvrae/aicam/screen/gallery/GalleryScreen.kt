@@ -28,7 +28,38 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.min
+import io.github.zyvrae.aicam.control.PeekStrip
+import io.github.zyvrae.aicam.control.Press
+import io.github.zyvrae.aicam.control.Ring
+import io.github.zyvrae.aicam.control.RingSpec
+import io.github.zyvrae.aicam.control.RingState
+import io.github.zyvrae.aicam.design.DotNumber
+import io.github.zyvrae.aicam.design.Squircle
+import io.github.zyvrae.aicam.engine.Frame
+import io.github.zyvrae.aicam.engine.finish.Looks
+import io.github.zyvrae.aicam.screen.finder.Item
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
+import kotlin.math.roundToInt
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
@@ -46,92 +77,185 @@ import io.github.zyvrae.aicam.design.Icon
 import io.github.zyvrae.aicam.design.Ink
 import io.github.zyvrae.aicam.design.Type
 import io.github.zyvrae.aicam.design.Words
-import io.github.zyvrae.aicam.engine.Saved
 import io.github.zyvrae.aicam.engine.fake.SampleLooks
 import io.github.zyvrae.aicam.screen.finder.FinderState
 import io.github.zyvrae.aicam.screen.finder.Kept
 import io.github.zyvrae.aicam.screen.finder.Shot
 import kotlinx.coroutines.launch
 
-/** One page: a photo in the album, or the one that was just taken and is not in it yet. */
-private class Page(val saved: Saved?, val shot: Shot?)
-
-/** All photos in our album, one at a time. Newest first. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Our photos, one at a time: first those that wait for a decision, then the album, newest first. */
 @Composable
 fun GalleryScreen(state: FinderState) {
+    val items = state.items
     val shot = state.shot
-    val pages = remember(shot, shot?.saved, state.photos) {
-        buildList {
-            if (shot != null && shot.saved == null) add(Page(null, shot))
-            state.photos.forEach { add(Page(it, shot.takeIf { s -> s?.saved == it })) }
-            // Saved, but the album has not been read again yet.
-            if (isEmpty() && shot != null) add(Page(shot.saved, shot))
-        }
-    }
-    if (pages.isEmpty()) return
-    val pager = rememberPagerState { pages.size }
+    // Of a sample scene, or not safe in the app yet.
+    val loose = shot?.takeIf { it.frame == null && it.saved == null }
+    val count = items.size + if (loose != null) 1 else 0
+    if (count == 0) return
+    fun item(page: Int): Item? = items.getOrNull(page - if (loose != null) 1 else 0)
+    val pager = rememberPagerState(remember { (state.start ?: shot?.frame?.id)?.let { id -> items.indexOfFirst { it.frame?.id == id } }?.takeIf { it >= 0 } ?: 0 }) { count }
+    val page = pager.settledPage.coerceIn(0, count - 1)
+    val now = item(page)
+    var panel by remember { mutableStateOf<Panel?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    var why by remember { mutableStateOf(false) }
+    BackHandler { if (why) why = false else if (menu) menu = false else state.viewing = false }
+    LaunchedEffect(pager.currentPage) { menu = false; why = false }
     val scope = rememberCoroutineScope()
+    BoxWithConstraints(
+        // Takes every touch, so nothing behind it can be pressed.
+        Modifier.fillMaxSize().background(Ink.Black).pointerInput(Unit) { detectTapGestures { } }.windowInsetsPadding(WindowInsets.safeDrawing).padding(8.dp),
+    ) {
+        val wide = maxWidth > maxHeight
+        val side = min(maxWidth * .44f, 380.dp)
+        val top: @Composable () -> Unit = {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                RoundButton(Icon.Back, "Back to the camera", { state.viewing = false })
+                Words(if (now != null && now.saved == null) "Not saved yet" else if (count > 1) "${page + 1} of $count" else "Last photo", Type.Label, Modifier.weight(1f))
+                if (now?.frame != null) RoundButton(Icon.More, "More about this photo", { menu = !menu }) else Spacer(Modifier.size(48.dp))
+            }
+            if (state.waiting.size > 1 || state.waiting.isNotEmpty() && now?.saved != null) WaitingRow(state, now?.frame?.id) { id -> scope.launch { pager.animateScrollToPage(items.indexOfFirst { it.frame?.id == id }.coerceAtLeast(0)) } }
+        }
+        val photo: @Composable (Modifier) -> Unit = { m ->
+            HorizontalPager(pager, m, pageSpacing = 12.dp, key = { item(it)?.key ?: "new" }) { i ->
+                val it = item(i)
+                if (it == null) { if (loose != null) Loose(loose) } else Picture(it, state, pager.settledPage == i)
+            }
+        }
+        val foot: @Composable () -> Unit = {
+            if (now?.frame != null) Finishing(state, now.frame, panel) { panel = it }
+            Actions(state, now, loose, page)
+        }
+        if (wide) Row(Modifier.fillMaxSize(), Arrangement.spacedBy(12.dp)) {
+            photo(Modifier.weight(1f).fillMaxHeight())
+            Column(Modifier.width(side).fillMaxHeight().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) { top(); foot() }
+        } else Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            top()
+            photo(Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp))
+            foot()
+        }
+        if (menu && now?.frame != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 52.dp)) { Chip("Why this photo", true, { menu = false; why = true }) }
+        if (why && now?.frame != null) WhyCard(now.frame, if (wide) Modifier.align(Alignment.BottomEnd).width(side) else Modifier.align(Alignment.BottomCenter)) { why = false }
+    }
+}
+
+private enum class Panel { Auto, Look }
+
+/** Small pictures of everything that waits. */
+@Composable
+private fun WaitingRow(state: FinderState, chosen: String?, onChoose: (String) -> Unit) {
+    val shape = remember { Squircle(12.dp) }
+    LazyRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (chosen == null || state.waiting.none { it.id == chosen }) item { Words("Not saved yet", Type.Label, Modifier.padding(horizontal = 6.dp), Ink.Muted) }
+        items(state.waiting, { it.id }) { f ->
+            val picture by produceState<ImageBitmap?>(null, f.id) { value = state.original(f, 160)?.asImageBitmap() }
+            Press("Photo that is not saved yet", { onChoose(f.id) }) {
+                Box(Modifier.size(52.dp).clip(shape).background(Ink.Surface).border(if (f.id == chosen) 2.dp else 0.dp, if (f.id == chosen) Ink.White else Ink.Surface, shape)) {
+                    picture?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = if (f.id == chosen) 1f else .5f) }
+                }
+            }
+        }
+        if (state.waiting.size > 1) item { Chip("Save all", false, { state.waiting.forEach(state::save) }) }
+    }
+}
+
+@Composable
+private fun Loose(shot: Shot) = Box(Modifier.fillMaxSize(), Alignment.Center) {
+    // Only a sample is shown from its small copy. A preview frame is another moment than the photo.
+    if (shot.kept == Kept.Sample) Image(
+        shot.picture, "Photo", Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+        colorFilter = remember(shot.look) { SampleLooks.preview(shot.look)?.let(ColorFilter::colorMatrix) },
+    )
+}
+
+@Composable
+private fun Picture(item: Item, state: FinderState, active: Boolean) {
+    val closer = remember { Closer() }
+    var held by remember { mutableStateOf(false) }
+    // Three states: being read, read, and gone. A new finish replaces the old one only when it is there.
+    val full by produceState<Result<ImageBitmap?>?>(null, item.frame?.edit, item.saved, closer.near) {
+        // Every pixel the screen can use, once someone looks closely.
+        val side = if (closer.near) 2400 else 1080
+        value = Result.success((item.frame?.let { state.show(it, side) } ?: item.saved?.let { state.open(it, side) })?.asImageBitmap())
+    }
+    val untouched by produceState<ImageBitmap?>(null, item.frame?.id, held) { if (held && value == null) value = item.frame?.let { state.original(it) }?.asImageBitmap() }
+    val picture = full?.getOrNull()
+    Box(Modifier.fillMaxSize(), Alignment.Center) {
+        if (picture != null) {
+            ZoomPicture(untouched.takeIf { held } ?: picture, "Photo", closer, active, onHold = if (item.frame != null) ({ held = it }) else null)
+            if (held && untouched != null) Words("Original", Type.Label, Modifier.align(Alignment.TopCenter).padding(10.dp).background(Color(0xCC000000), CircleShape).padding(horizontal = 14.dp, vertical = 8.dp))
+        } else Words(if (full == null) "Finishing" else "This photo can't be opened. It may have been deleted.", Type.Body, Modifier.padding(24.dp), Ink.Muted)
+    }
+}
+
+/** How strongly the photo is finished, and with which Look. */
+@Composable
+private fun Finishing(state: FinderState, frame: Frame, open: Panel?, onOpen: (Panel?) -> Unit) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    val edit = frame.edit
+    val latest by rememberUpdatedState(frame)
+    when (open) {
+        Panel.Auto -> PercentDial("Auto", frame.id, edit.auto) { state.change(latest, latest.edit.copy(on = true, auto = it)) }
+        Panel.Look -> {
+            if (edit.look != null) PercentDial("Look", frame.id + edit.look, edit.strength) { state.change(latest, latest.edit.copy(on = true, strength = it)) }
+            PeekStrip(listOf(None) + Looks.Names, edit.look ?: None, { it }, { name -> state.change(latest, latest.edit.copy(on = true, look = name.takeIf { it != None })) })
+        }
+        null -> Unit
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
+        fun toggle(p: Panel) { onOpen(if (open == p) null else p); if (!edit.on) state.change(frame, edit.copy(on = true)) }
+        Chip(if (edit.on) "Auto ${(edit.auto * 100).roundToInt()}%" else "Auto", edit.on && open == Panel.Auto, { toggle(Panel.Auto) })
+        Chip(if (edit.on && edit.look != null) edit.look else "Look", edit.on && open == Panel.Look, { toggle(Panel.Look) })
+        Chip("Off", !edit.on, { onOpen(null); state.change(frame, edit.copy(on = !edit.on)) })
+    }
+}
+
+private const val None = "No Look"
+
+@Composable
+private fun PercentDial(name: String, id: String, value: Float, onChange: (Float) -> Unit) {
+    val ring = remember(name, id) { RingState(RingSpec.percent(name, (value * 100).roundToInt())) }
+    val change by rememberUpdatedState(onChange)
+    LaunchedEffect(ring) { snapshotFlow { ring.detent }.drop(1).collectLatest { delay(120); change(it / 20f) } }
+    DotNumber(ring.text, "${ring.text} percent", instant = { ring.moving })
+    Ring(ring, Modifier.padding(top = 4.dp))
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Actions(state: FinderState, item: Item?, loose: Shot?, page: Int) {
     val context = LocalContext.current
-    val page = pages[pager.settledPage.coerceIn(pages.indices)]
+    val scope = rememberCoroutineScope()
     var sure by remember { mutableStateOf(false) }
     var trouble by remember { mutableStateOf<String?>(null) }
     // A question belongs to one photo. Swiping on takes it back.
-    LaunchedEffect(pager.currentPage) { sure = false; trouble = null }
-    BackHandler { state.viewing = false }
-    Column(
-        // Takes every touch, so nothing behind it can be pressed.
-        Modifier.fillMaxSize().background(Ink.Black).pointerInput(Unit) { detectTapGestures { } }
-            .windowInsetsPadding(WindowInsets.safeDrawing).padding(8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            RoundButton(Icon.Back, "Back to the camera", { state.viewing = false })
-            Words(if (pages.size > 1) "${pager.currentPage + 1} of ${pages.size}" else "Last photo", Type.Label, Modifier.weight(1f).padding(end = 48.dp))
-        }
-        HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp), pageSpacing = 12.dp, key = { pages[it].saved?.uri?.toString() ?: "new" }) { i ->
-            Picture(pages[i], state)
-        }
-        val note = when {
-            trouble != null -> trouble
-            sure -> "Delete this photo from your phone?"
-            page.saved != null -> null
-            page.shot?.kept == Kept.Sample -> "A sample, not saved"
-            page.shot?.kept == Kept.Saving -> "Saving"
-            page.shot?.kept == Kept.Failed -> "Not saved. ${state.trouble?.reason?.why ?: "Take it again"}."
-            else -> null
-        }
-        if (note != null) Words(note, Type.Body, Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite }, Ink.Muted)
-        val saved = page.saved
-        FlowRow(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Arrangement.spacedBy(8.dp)) {
-            if (saved == null) {
-                if (page.shot?.kept == Kept.Failed && state.trouble != null) Chip("Try again", true, state::tryAgain)
-            } else if (sure) {
-                Chip("Keep", false, { sure = false })
-                Chip("Delete", true, { scope.launch { if (!state.delete(saved)) trouble = "The phone would not delete it. Try in your gallery app."; sure = false } })
-            } else {
-                fun open(intent: Intent) = try { context.startActivity(intent) } catch (e: ActivityNotFoundException) { trouble = "No app on this phone can do that." }
+    LaunchedEffect(page) { sure = false; trouble = null }
+    val frame = item?.frame
+    val saving = frame != null && frame.id in state.saving
+    val note = when {
+        trouble != null -> trouble
+        sure -> if (item?.saved == null) "Delete this photo for good?" else "Delete this photo from your phone?"
+        item == null && loose?.kept == Kept.Sample -> "A sample, not saved"
+        item == null && loose?.kept == Kept.Failed || state.trouble != null && item?.saved == null -> "Not saved. ${state.trouble?.reason?.why ?: "Take it again"}."
+        saving -> "Saving"
+        else -> null
+    }
+    if (note != null) Words(note, Type.Body, Modifier.padding(6.dp).semantics { liveRegion = LiveRegionMode.Polite }, Ink.Muted)
+    FlowRow(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Arrangement.spacedBy(8.dp)) {
+        if (item == null) { if (loose?.kept == Kept.Failed && state.trouble != null) Chip("Try again", true, state::tryAgain) }
+        else if (sure) {
+            Chip("Keep", false, { sure = false })
+            Chip("Delete", true, { scope.launch { if (!state.delete(item)) trouble = "The phone would not delete it. Try in your gallery app."; sure = false } })
+        } else {
+            fun open(intent: Intent) = try { context.startActivity(intent) } catch (e: ActivityNotFoundException) { trouble = "No app on this phone can do that." }
+            if (frame != null && !saving && (frame.saved == null || frame.edit != frame.savedEdit)) Chip(if (frame.saved == null) "Save" else "Save again", true, { state.save(frame) })
+            item.saved?.let { saved ->
                 Chip("Share", false, {
                     val send = Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, saved.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     open(Intent.createChooser(send, null))
                 })
                 Chip("Open in gallery", false, { open(Intent(Intent.ACTION_VIEW).setDataAndType(saved.uri, "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) })
-                Chip("Delete", false, { sure = true })
             }
+            if (!saving) Chip("Delete", false, { sure = true })
         }
-    }
-}
-
-@Composable
-private fun Picture(page: Page, state: FinderState) {
-    // Three states: being read, read, and gone.
-    val full by produceState<Result<ImageBitmap?>?>(null, page.saved) { value = page.saved?.let { Result.success(state.open(it)?.asImageBitmap()) } }
-    // The small copy stands in until the real file is read.
-    val picture = full?.getOrNull() ?: page.shot?.picture
-    Box(Modifier.fillMaxSize(), Alignment.Center) {
-        if (picture != null) Image(
-            picture, "Photo", Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-            colorFilter = remember(page.shot?.look) { SampleLooks.preview(page.shot?.look)?.let(ColorFilter::colorMatrix) },
-        ) else if (full != null) Words("This photo can't be opened. It may have been deleted.", Type.Body, Modifier.padding(24.dp), Ink.Muted)
     }
 }

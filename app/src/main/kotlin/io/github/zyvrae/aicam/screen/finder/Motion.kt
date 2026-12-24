@@ -53,8 +53,11 @@ internal fun PhoneMotion(state: FinderState) {
             val dt = if (last[0] == 0L) 0f else ((e.timestamp - last[0]) / 1e9f).coerceIn(0f, .05f)
             last[0] = e.timestamp
             val (pitch, yaw) = view.upright(e.values)
-            state.shaken(kotlin.math.sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]))
-            state.turned(yaw * dt, pitch * dt, e.timestamp)
+            state.checkShape(yaw * dt, pitch * dt, e.timestamp)
+            if (state.watching) {
+                state.shaken(kotlin.math.sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]))
+                state.turned(yaw * dt, pitch * dt, e.timestamp)
+            }
         }
     } else if (state.live) {
         val scope = rememberCoroutineScope()

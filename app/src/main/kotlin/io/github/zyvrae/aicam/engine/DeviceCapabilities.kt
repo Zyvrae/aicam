@@ -27,6 +27,8 @@ data class DeviceCapabilities(
     val frameRates: List<Int> = listOf(30), val steadyVideo: Boolean = false, val gyroscope: Boolean = true,
     /** The lens itself moves against shaking, for photos. Never where the phone does not say so. */
     val steadyPhoto: Boolean = false,
+    /** The camera can be told to focus on a place, such as a face. */
+    val faceFocus: Boolean = true,
     /** The first real lens longer than the main one. */
     val longLens: LongLens? = null,
 ) {
@@ -35,12 +37,24 @@ data class DeviceCapabilities(
 
     companion object {
         private val full = ManualControls(9, 1 / 3f, 50..6400, 125_000L..250_000_000L, 10f, true)
-        val Budget = DeviceCapabilities("Budget phone, one lens", listOf(1f), 1f, 8f, gyroscope = false)
+        val Budget = DeviceCapabilities("Budget phone, one lens", listOf(1f), 1f, 8f, gyroscope = false, faceFocus = false)
         val ThreeLenses = DeviceCapabilities("Three lenses", listOf(.6f, 1f, 2f), .6f, 10f, night = true, manual = full, frameRates = listOf(30, 60))
         val Everything = DeviceCapabilities(
             "Everything", listOf(.6f, 1f, 2f, 5f), .6f, 10f, portrait = true, night = true, manual = full, frameRates = listOf(30, 60), steadyVideo = true, steadyPhoto = true,
         )
-        val Profiles = listOf(Budget, ThreeLenses, Everything)
+        /** Like a Samsung: four lenses, its own modes, manual controls. */
+        val Galaxy = DeviceCapabilities(
+            "Like a Samsung", listOf(.6f, 1f, 3f, 5f), .6f, 10f, portrait = true, night = true, manual = ManualControls(20, .1f, 50..3200, 60_000L..100_000_000L, 10f, true),
+            frameRates = listOf(30, 60), steadyVideo = true, steadyPhoto = true, longLens = LongLens(3f, 10_000_000),
+        )
+        /** Like a Pixel: brightens the live view in the dark, no modes of its own. */
+        val Pixel = DeviceCapabilities(
+            "Like a Pixel", listOf(.5f, 1f, 5f), .5f, 10f, night = true, nightBoost = true, manual = ManualControls(24, 1 / 6f, 20..7000, 20_000L..16_000_000_000L, 12f, true),
+            frameRates = listOf(30, 60), steadyVideo = true, steadyPhoto = true, longLens = LongLens(5f, 12_000_000),
+        )
+        /** Like a cheap phone from 2017: one camera that says little about itself. */
+        val Old = DeviceCapabilities("Old phone, back camera only", listOf(1f), 1f, 4f, hasFront = false, hasFlash = false, manual = ManualControls(), gyroscope = false, faceFocus = false)
+        val Profiles = listOf(Budget, Old, ThreeLenses, Galaxy, Pixel, Everything)
     }
 }
 
