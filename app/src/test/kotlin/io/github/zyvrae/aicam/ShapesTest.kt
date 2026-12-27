@@ -68,8 +68,22 @@ class ShapesTest {
         return abs(ln(fit(seen(photo), live)!!.wide))
     }
 
-    @Test fun `a stretched photo is corrected, then sizes are used that come out right`() {
+    /** Lets the app look for proof until [done]. */
+    private fun prove(done: () -> Boolean) { compose.waitUntil(20_000) { compose.mainClock.advanceTimeBy(100); Thread.sleep(2); done() }; compose.waitForIdle() }
+
+    @Test fun `the shape is proven before the first photo, and no test photo is kept`() {
         val camera = StillCamera().apply { squeezes = StillCamera.Sends.Same; good = setOf("small") }
+        open(camera)
+        prove { camera.setup == "small" && Shapes({ memory.shapes }).proven(camera.source!!) == 1f }
+        assertTrue(store.kept.isEmpty() && store.films.isEmpty() && store.photos.isEmpty() && state.items.isEmpty()); assertEquals(0, camera.shots)
+        val n = camera.probes; compose.mainClock.advanceTimeBy(20_000); compose.waitForIdle()
+        assertEquals("and then it stops", n, camera.probes)
+        assertEquals(1f, shoot()!!.stretch, 0f); assertTrue(off() < .05f)
+        assertEquals("also after closing the app", "small", Shapes({ memory.shapes }).choose("back", camera.setups))
+    }
+
+    @Test fun `a photo that is quicker than the proof measures itself`() {
+        val camera = StillCamera().apply { squeezes = StillCamera.Sends.Same; good = setOf("small"); probing = false }
         open(camera)
         val first = shoot()!!
         assertEquals(4 / 3f, first.stretch, .001f); assertEquals(4 / 3f, first.measured!!, .07f)
@@ -78,8 +92,6 @@ class ShapesTest {
         assertEquals(4 / 3f, shoot()!!.stretch, .001f)
         assertEquals("small", camera.setup)
         assertEquals(1f, shoot()!!.stretch, 0f); assertTrue(off() < .05f)
-        assertEquals("and there it stays", "small", camera.setup); assertEquals(2, camera.refits)
-        assertEquals("also after closing the app", "small", Shapes({ memory.shapes }).choose("back", camera.setups))
         val told = why(store.kept.values.first()).toMap()
         assertTrue("$told", told["Shape"]!!.let { it.endsWith("times too wide. Corrected") && it.startsWith("The camera made it 1.3") })
         assertEquals("photo large", told["Camera sizes"])
@@ -88,10 +100,8 @@ class ShapesTest {
     @Test fun `if every size is stretched, each photo is corrected`() {
         val camera = StillCamera().apply { squeezes = StillCamera.Sends.Same }
         open(camera)
-        repeat(3) { shoot() }
-        assertEquals("back to the best sizes", "large", camera.setup)
+        prove { memory.shapes.lines().count { it.endsWith("|u=1.3333334") } == 3 && camera.setup == "large" }
         repeat(2) { assertEquals(4 / 3f, shoot()!!.stretch, .001f); assertTrue(off() < .05f) }
-        assertEquals("no more switching", 3, camera.refits)
         // Too plain, then moving: what was sure before counts.
         for (hard in listOf(StillCamera.Sends.Plain, StillCamera.Sends.Moving)) {
             camera.squeezes = hard
@@ -101,15 +111,72 @@ class ShapesTest {
         assertEquals("Corrected as measured on an earlier photo with this lens", why(store.kept.values.last()).toMap()["Shape"])
     }
 
-    @Test fun `nothing is corrected on a guess`() {
-        val camera = StillCamera()
+    /** What the user's bedsheet did to build 8: nothing to measure, so the photo was called right. */
+    @Test fun `a photo nobody can measure waits for the truth instead of being called right`() {
+        for (hard in listOf(StillCamera.Sends.Plain, StillCamera.Sends.Moving)) assertEquals("$hard", 0, memory.shapes.length)
+        val camera = StillCamera().apply { squeezes = StillCamera.Sends.Plain }
         open(camera)
-        for (hard in listOf(StillCamera.Sends.Plain, StillCamera.Sends.Moving)) {
-            camera.squeezes = hard
-            assertEquals(Shape(1f, null, false, "photo large"), shoot())
+        val s = shoot()!!
+        assertEquals("back|large|1.0x|u", s.waits); assertNull(s.measured); assertFalse(s.remembered)
+        assertEquals("", memory.shapes)
+        assertEquals("Not known yet. It is being measured", why(store.kept.values.last()).toMap()["Shape"])
+        compose.mainClock.advanceTimeBy(9_000); compose.waitForIdle()
+        assertTrue("safe in the app, but not in the gallery in a shape that may be wrong", store.photos.isEmpty() && state.frames.size == 1)
+        // The phone points at something it can measure.
+        camera.squeezes = StillCamera.Sends.Same
+        prove { store.photos.isNotEmpty() }
+        val after = store.kept.values.single().note.shape!!
+        assertEquals(4 / 3f, after.stretch, .001f); assertNull(after.waits)
+        assertEquals("the photo itself was made right", 4 / 3f, store.films.values.single().first.stretch, .001f)
+    }
+
+    // ---- Patterns that repeat ----
+
+    /** 3:4, drawn by us: [across] and [down] shift the camera a little, as between the live frame and the photo. */
+    private fun pattern(kind: String, across: Float = 0f, down: Float = 0f): Bitmap {
+        val b = IntArray(600 * 800); val rnd = java.util.Random((across * 100).toLong())
+        for (y in 0 until 800) for (x in 0 until 600) {
+            val u = x + across; val v = y + down
+            val l = when (kind) {
+                "diamonds" -> if ((((u + v) / 34).toInt() + ((u - v + 2000) / 34).toInt()) % 2 == 0) 170 else 96
+                "stripes" -> if ((u / 22).toInt() % 2 == 0) 176 else 100
+                "rows" -> if ((v / 22).toInt() % 2 == 0) 176 else 100
+                "checks" -> if (((u / 28).toInt() + (v / 28).toInt()) % 2 == 0) 180 else 90
+                "tiles" -> if (u % 52 < 4 || v % 52 < 4) 70 else 150
+                else -> (130 + 40 * sin(u / 7f) * sin(v / 7f)).toInt()
+            }
+            b[y * 600 + x] = -0x1000000 or ((l + rnd.nextInt(7)).coerceIn(0, 255) * 0x10101)
         }
-        assertEquals(0, camera.refits); assertEquals("", memory.shapes)
-        assertEquals("Not measured, left as it came", why(store.kept.values.last()).toMap()["Shape"])
+        return Bitmap.createBitmap(b, 600, 800, Bitmap.Config.ARGB_8888)
+    }
+    /** As that phone does it: a 16:9 cut of the sensor in a 4:3 file. Upright the cut is narrower. */
+    private fun squeezed(b: Bitmap) = Bitmap.createScaledBitmap(Bitmap.createBitmap(b, b.width / 8, 0, b.width * 3 / 4, b.height), b.width, b.height, true)
+
+    @Test fun `a repeating pattern never proves a wrong shape`() {
+        val wrong = ArrayList<String>()
+        for (kind in listOf("diamonds", "stripes", "rows", "checks", "tiles", "weave")) {
+            for (stretched in listOf(false, true)) {
+                val shapes = Shapes(); val truth = if (stretched) 4 / 3f else 1f
+                // Again and again, as the app does until it is sure, with an unsteady hand.
+                for (n in 0..7) {
+                    val live = seen(pattern(kind)); val photo = pattern(kind, n * 5f, n * 3f).let { seen(if (stretched) squeezed(it) else it) }
+                    val s = shapes.judge(photo, live, from(4 / 3f))
+                    if (s.waits == null && s.stretch != truth) wrong += "$kind, stretched $stretched, photo $n: ${s.stretch}"
+                }
+            }
+        }
+        assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
+    }
+
+    @Test fun `a bedsheet through a stretching camera, with nothing known, is not saved stretched`() {
+        val camera = StillCamera(own = pattern("diamonds")).apply { squeezes = StillCamera.Sends.Same }
+        open(camera)
+        repeat(2) {
+            val s = shoot()!!
+            assertTrue("$s", s.waits != null || s.stretch == 4 / 3f)
+        }
+        compose.mainClock.advanceTimeBy(9_000); compose.waitForIdle()
+        for (f in state.frames) if (f.saved != null) assertEquals("only in its true shape", 4 / 3f, store.kept.getValue(f.id).note.shape!!.stretch, .001f)
     }
 
     @Test fun `a right photo stays as it is`() {
@@ -120,7 +187,7 @@ class ShapesTest {
     }
 
     @Test fun `the same with the front camera, merged, zoomed and with the phone's own HDR`() {
-        val camera = StillCamera().apply { squeezes = StillCamera.Sends.Same }
+        val camera = StillCamera().apply { squeezes = StillCamera.Sends.Same; probing = false }
         open(camera)
         compose.runOnIdle { camera.front = true }; compose.waitForIdle()
         assertEquals(4 / 3f, shoot()!!.stretch, .001f); assertTrue(off() < .05f)
@@ -155,7 +222,7 @@ class ShapesTest {
         // On a 16:9 sensor the squeezed picture is the one that shows more.
         assertEquals(4 / 3f, Shapes().judge(seen(view(.75f, 1f)), seen(view(.75f, .75f)), from(16 / 9f)).stretch, 0f)
         val none = Shapes()
-        assertEquals("nobody can tell without the sensor's shape", Shape(1f, null, false, ""), none.judge(seen(view(.75f, 1f)), seen(view(1f, 1f)), from(null)))
+        assertEquals("nobody can tell without the sensor's shape", Shape(1f, null, false, "", "back|a|1.0x|u"), none.judge(seen(view(.75f, 1f)), seen(view(1f, 1f)), from(null)))
     }
 
     @Test fun `both stretched alike shows only against the turning of the phone`() {

@@ -62,7 +62,11 @@ class Shapes(private val kept: () -> String = { "" }, private val keep: (String)
 
     /** The live picture's own stretch, measured against the turning of the phone. */
     @Synchronized fun live(camera: String, setup: String): Float? = sure[liveKey(camera, setup)]
-    fun liveIs(camera: String, setup: String, wide: Float) = learn(liveKey(camera, setup), wide)
+    /** What was called right beside a live picture that is itself stretched was not proven after all. */
+    @Synchronized fun liveIs(camera: String, setup: String, wide: Float) {
+        if (wide != 1f && sure[liveKey(camera, setup)] != wide) { sure.keys.filter { it.startsWith("$camera|$setup|") }.forEach { sure -= it }; hints.clear() }
+        learn(liveKey(camera, setup), wide)
+    }
 
     /** [photo] and [seen] are the photo and the live frame of the same moment, both upright. */
     fun judge(photo: LumaGrid?, seen: LumaGrid?, from: Source): Shape {

@@ -183,8 +183,7 @@ class FinderTest {
     @Test fun `the coach sees the current frame, live or not`() {
         val seen = mutableListOf<CoachFrame>()
         open(engine = { seen += it; CoachResult.NothingFound() }, camera = StillCamera())
-        tap("Find the shot")
-        until(CoachPhase.NothingFound)
+        tap("Find the shot"); found()
         assertTrue(seen.single().live)
         val shape = seen.single().picture.let { it.width.toFloat() / it.height }
         assertEquals("cropped to what the user sees", state.viewSize.width / state.viewSize.height, shape, .01f)
@@ -194,7 +193,7 @@ class FinderTest {
         open()
         val words = mapOf(
             CoachScript.NothingFound to "No clear shot here", CoachScript.Offline to "No connection",
-            CoachScript.LimitReached to "No scans left today", CoachScript.Failed to "That scan did not work",
+            CoachScript.LimitReached to "No scans left today", CoachScript.Failed to "No picture to look at",
             CoachScript.TimedOut to "That took too long", CoachScript.SlowDown to "Too many scans", CoachScript.SwitchedOff to "Scanning is switched off",
         )
         words.forEach { (script, text) ->
@@ -218,10 +217,107 @@ class FinderTest {
         assertEquals(CoachPhase.TimedOut, state.coach.phase)
     }
 
-    @Test fun `an engine that throws counts as failed`() {
-        open(engine = { error("broken") })
-        tap("Find the shot")
-        until(CoachPhase.Failed)
+    /** Lets real threads and the pretend clock go on until the phone has an answer. Gives how much of the pretend clock that took. */
+    private fun found(): Long {
+        val start = compose.mainClock.currentTime
+        compose.waitUntil(10_000) { if (state.coach.phase == CoachPhase.Scanning) Thread.sleep(2); compose.mainClock.advanceTimeBy(16); state.coach.phase.tracking }
+        compose.waitForIdle()
+        return compose.mainClock.currentTime - start
+    }
+
+    /** Whatever the AI does, the phone's own framing is there within a second and stays. */
+    @Test fun `finding a shot never ends in an error`() {
+        var answer: suspend () -> CoachResult = { CoachResult.Offline }
+        val camera = StillCamera()
+        open(engine = { answer() }, camera = camera)
+        val all = listOf<Pair<String, suspend () -> CoachResult>>(
+            "offline" to { CoachResult.Offline }, "failed" to { CoachResult.Failed }, "slow down" to { CoachResult.SlowDown }, "off" to { CoachResult.SwitchedOff },
+            "throws" to { error("broken") }, "too slow" to { kotlinx.coroutines.awaitCancellation() },
+        )
+        for ((name, a) in all) {
+            answer = a
+            compose.runOnIdle { state.cancelCoach() }; pass(400)
+            compose.mainClock.autoAdvance = false
+            compose.onNodeWithContentDescription("Find the shot").performClick()
+            val took = found()
+            assertTrue("$name after $took ms", took <= 1_000)
+            compose.mainClock.autoAdvance = true
+            pass(CoachTimeoutMs + 500)
+            assertTrue("$name ends in ${state.coach.phase}", state.coach.phase.tracking && state.coach.ideas.isNotEmpty())
+            assertFalse(state.improving); assertNull("$name says ${state.said}", state.said)
+            assertNull("the phone never says what it cannot know", state.coach.target!!.subject)
+        }
+        answer = { CoachResult.LimitReached("tomorrow at 9:00") }
+        compose.runOnIdle { state.cancelCoach() }; pass(400)
+        tap("Find the shot"); found(); pass(400)
+        assertEquals("only a real limit is said", "No AI scans left. Try again tomorrow at 9:00", state.said)
+        assertTrue(state.coach.phase.tracking)
+        answer = { CoachResult.NothingFound("Turn on a light") }
+        compose.runOnIdle { state.cancelCoach() }; pass(6_000)
+        tap("Find the shot"); found(); pass(9_000)
+        assertTrue(state.coach.phase.tracking); assertNull(state.said)
+    }
+
+    @Test fun `the AI's answer takes the place of the phone's own when it comes in time, but not after the photo`() {
+        val better = CoachTarget(.32f, .4f, 1.4f, "Red awning", "Move closer", reason = "It glows")
+        open(engine = { kotlinx.coroutines.delay(3_000); CoachResult.Found(listOf(better)) }, camera = StillCamera())
+        tap("Find the shot"); found()
+        assertNull(state.coach.target!!.subject); assertTrue(state.improving)
+        pass(4_500)
+        assertEquals("Red awning", state.coach.target!!.subject); assertFalse(state.improving)
+        assertTrue(state.coach.phase.tracking)
+        compose.runOnIdle { state.cancelCoach() }; turn(700f, 0f); pass(400)
+        tap("Find the shot"); found(); tap(shutterName()); pass(5_000)
+        assertEquals("the photo is taken, nothing comes up any more", CoachPhase.Idle, state.coach.phase)
+    }
+
+    // ---- Deleting ----
+
+    @Test fun `a photo is gone at once, even while it is being finished, and does not come back`() {
+        val camera = StillCamera(); val store = StillStore().apply { gate = kotlinx.coroutines.CompletableDeferred() }
+        open(camera = camera, store = store, memory = Memory.Short())
+        compose.runOnIdle { state.take() }; pass(1_500)
+        assertEquals("being finished", listOf("1"), store.finished)
+        compose.mainClock.autoAdvance = false
+        compose.runOnUiThread { state.delete(state.items.single()); assertTrue("in the very same moment", state.items.isEmpty()); assertNull(state.review); assertNull(state.shot) }
+        compose.mainClock.autoAdvance = true
+        store.gate!!.complete(Unit); pass(1_500)
+        assertTrue(state.items.isEmpty()); assertTrue(store.kept.isEmpty() || state.frames.isEmpty()); assertTrue("never saved after all", store.photos.isEmpty())
+        compose.runOnIdle { runBlocking { state.recall() } }
+        assertTrue(state.items.isEmpty())
+    }
+
+    @Test fun `if the phone will not delete a saved photo, it comes back and that is said`() {
+        val store = StillStore().apply { holdsOn = true }
+        open(camera = StillCamera(), store = store)
+        tap("Take photo"); pass(1_500)
+        assertEquals(1, store.photos.size)
+        compose.runOnIdle { state.delete(state.items.single()) }; pass(300)
+        assertEquals(1, state.items.size); assertEquals("The phone would not delete it", state.said)
+    }
+
+    // ---- Within a second ----
+
+    @Test fun `everything is taken within a second of the press, with fewer photos on a slow phone`() {
+        val camera = StillCamera().apply { takes = 120; dim = true }; val store = StillStore()
+        open(camera = camera, store = store)
+        for ((takes, some) in listOf(120L to 4..6, 400L to 2..2, 900L to 1..1)) {
+            camera.takes = takes; camera.shots = 0
+            compose.runOnIdle { state.take() }; pass(3_000)
+            assertTrue("$takes ms each: ${camera.shots}", camera.shots in some)
+        }
+    }
+
+    @Test fun `no Look is put on by itself, and only gently if that was asked for`() {
+        val better = CoachTarget(.5f, .5f, 1f, "Courtyard", null, good = true, scene = "Building", mood = "Warm")
+        val store = StillStore()
+        open(engine = { CoachResult.Found(listOf(better)) }, camera = StillCamera(), store = store, memory = Memory.Short())
+        tap("Find the shot"); improved()
+        compose.runOnIdle { state.take() }; pass(1_500)
+        assertNull(store.kept.values.single().edit.look); assertEquals("but it helps to suggest some", "Building", store.kept.values.single().note.scene)
+        compose.runOnIdle { state.leaveReview(); state.chooseAutoLook(true); state.take() }; pass(1_500)
+        val edit = store.kept.values.last().edit
+        assertEquals("Brass", edit.look); assertTrue(edit.strength <= .35f)
     }
 
     @Test fun `the camera is told about zoom, focus, light and manual values`() {
@@ -364,7 +460,7 @@ class FinderTest {
         open(camera = StillCamera(), store = store)
         tap("Take photo"); pass(700)
         tap("Open the last photo"); tap("More about this photo"); tap("Why this photo")
-        says("Taken by"); says("Best quality"); says("Contrast"); says("12%")
+        says("Taken by"); says("Full size"); says("Contrast"); says("12%")
         compose.onNodeWithText("Reason", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithText("Score", useUnmergedTree = true).assertDoesNotExist()
         tap("Close"); tap("Delete"); tap("Delete"); pass(200)
@@ -427,11 +523,8 @@ class FinderTest {
         }
     }
 
-    /** One picture stands in for each photo of a burst; [best] says which was asked for. */
-    private class Chooser(val best: Int = 0, val people: List<Face> = emptyList()) : FaceEngine {
-        var bursts = ArrayList<Int>()
+    private class Chooser(val people: List<Face> = emptyList()) : FaceEngine {
         override suspend fun find(picture: android.graphics.Bitmap, least: Float) = people
-        override suspend fun best(films: List<Film>): Int { bursts += films.size; return best }
     }
 
     private fun people(camera: StillCamera, store: StillStore = StillStore(), memory: Memory = Memory.Short(saveAll = true).apply { autoShutter = true }, engine: CoachEngine? = null, chooser: Chooser = Chooser()) {
@@ -440,16 +533,15 @@ class FinderTest {
     }
 
     @Test fun `someone who stands well is photographed without a touch`() {
-        val camera = StillCamera(); val store = StillStore(); val chooser = Chooser(1)
-        people(camera, store, chooser = chooser)
+        val camera = StillCamera(); val store = StillStore(); 
+        people(camera, store)
         see(camera, 700) { listOf(face(.5f, .36f, .17f)) }
         assertEquals("nothing to improve, so no frame", CoachPhase.Idle, state.coach.phase)
         assertTrue(state.autoArmed)
         assertEquals("not yet", 0, camera.shots)
         see(camera, 1_600) { listOf(face(.5f, .36f, .17f)) }
         assertTrue("a burst of 3 to 5, was ${camera.shots}", camera.shots in 3..5)
-        assertEquals(listOf(camera.shots), chooser.bursts)
-        assertEquals("only the best is kept", 1, store.photos.size)
+        assertEquals("one photo, the others beside it", 1, store.photos.size)
         see(camera, 6_000) { listOf(face(.5f, .36f, .17f)) }
         assertEquals("once is enough for one view", 1, store.photos.size)
         see(camera, 5_000) { listOf(face(.5f, .36f, .17f), face(.2f, .4f, .16f, id = 2)) }
@@ -464,7 +556,7 @@ class FinderTest {
         tap("Auto shutter, off")
         says("Takes the photo when it looks good")
         assertTrue(memory.autoShutter)
-        assertEquals("a press of the shutter is one photo at its best, also with Auto on", "Best quality", camera.way)
+        assertEquals("a press of the shutter is one photo at its best, also with Auto on", "Full size", camera.way)
         see(camera, 4_000) { listOf(face(.5f, .36f, .17f)) }
         assertTrue(camera.shots >= 3)
         tap("Auto shutter, on")
@@ -482,7 +574,7 @@ class FinderTest {
         says("Good shot, hold still")
         see(camera, 1_500) { listOf(face(.5f, .36f, .17f, light = 140f)) }
         val note = store.kept.values.single().note
-        assertTrue("$note", note.byItself && note.score!! >= 80 && note.parts.any { it.first == "Light on the face" } && note.outOf >= 3)
+        assertTrue("$note", note.byItself && note.score!! >= 80 && note.parts.any { it.first == "Light on the face" })
         assertNull("no service was asked", note.service)
     }
 
@@ -582,12 +674,12 @@ class FinderTest {
         // The camera goes on while the picture is compared on another thread, so the clock may not run ahead of it.
         compose.mainClock.autoAdvance = false
         compose.onNodeWithContentDescription("Find the shot").performClick()
-        see(camera, 1_000) { someone }
-        for (n in 1..40) { if (state.coach.local) break; Thread.sleep(25); see(camera, 80) { someone } }
+        see(camera, 300) { someone }
+        for (n in 1..40) { if (state.said != null && state.coach.phase.tracking) break; Thread.sleep(25); see(camera, 80) { someone } }
         assertEquals("only faces it is sure of", 1, asked.single().faces.size)
         assertTrue(asked.single().people); assertTrue(asked.single().privateOnly)
-        assertTrue(state.coach.local); assertEquals(CoachPhase.Guiding, state.coach.phase)
-        assertEquals("No scans left. Framed on the phone", state.said)
+        assertTrue(state.coach.phase.tracking)
+        assertEquals("No AI scans left. Try again tomorrow", state.said)
     }
 
     @Test fun `a tapped thing is the subject of the next scan`() {
@@ -799,7 +891,7 @@ class FinderTest {
         lateinit var seen: Bitmap
         // In the middle, as this pretend camera cannot turn.
         open({ seen = it.picture; CoachResult.Found(listOf(CoachTarget(.5f, .5f, z, "Apples", null))) }, camera, store)
-        tap("Find the shot")
+        tap("Find the shot"); improved()
         until(CoachPhase.Ready)
         tap("Take photo, the shot is ready".takeIf { n -> compose.onAllNodes(hasContentDescription(n)).fetchSemanticsNodes().isNotEmpty() } ?: shutterName())
         pass(800)
@@ -811,6 +903,8 @@ class FinderTest {
         assertTrue("the test can tell a mirrored one", near(got, flipped) > 12f)
         assertEquals("and the view is wide again", 1f, state.zoom.value * state.coachZoom.value, .02f)
     }
+    /** Until the AI has answered too, and what it found is lined up. */
+    private fun improved() { found(); compose.waitUntil(10_000) { compose.mainClock.advanceTimeBy(16); !state.improving }; pass(900) }
     private fun shutterName() = compose.onNode(hasContentDescription("Take photo", substring = true)).fetchSemanticsNode().config[SemanticsProperties.ContentDescription].first()
 
     @Test fun `the saved photo is what ready showed`() = savedMatches(front = false, turn = 90)
@@ -866,18 +960,6 @@ class FinderTest {
         assertEquals("a wish is another question", 2, scans)
     }
 
-    @Test fun `after a scan the photo gets the look that suits it, without one it is left alone`() {
-        val store = StillStore()
-        open({ CoachResult.Found(listOf(CoachTarget(.5f, .5f, 1f, "Sea", null, good = true, scene = "Nature", mood = "Calm"))) }, StillCamera(), store)
-        compose.runOnIdle { state.take() }; pass(1_500)
-        assertNull(state.frames.first().edit.look)
-        tap("Find the shot"); until(CoachPhase.Ready, 4000)
-        compose.runOnIdle { state.take() }; pass(1_500)
-        assertEquals("Brass", state.frames.first().edit.look); assertEquals("Nature", state.frames.first().note.scene)
-        compose.runOnIdle { state.take() }; pass(1_500)
-        assertNull("the next one was not scanned", state.frames.first().edit.look)
-    }
-
     @Test fun `a view that is already good goes straight to ready and says so`() {
         open({ CoachResult.Found(listOf(CoachTarget(.5f, .5f, 1f, "Sea", "Hold still", good = true))) }, StillCamera())
         tap("Find the shot")
@@ -909,12 +991,18 @@ class FinderTest {
         val line = "A small copy of this view is sent to an AI to find the shot. AI Cam does not store it."
         tap("Find the shot"); says(line)
         tap("Not now")
-        assertEquals(0, scans); assertFalse(memory.told); assertEquals(CoachPhase.Idle, state.coach.phase)
-        tap("Take photo")
-        tap("Find the shot"); tap("Continue")
-        until(CoachPhase.NothingFound)
-        pass(8000)
-        tap("Find the shot")
+        found()
+        assertEquals("the phone frames it alone", 0, scans); assertFalse(memory.told)
+        tap(shutterName())
+        tap("Find the shot"); found()
+        assertEquals("asked once only", 0, scans)
+        compose.onNodeWithText(line, useUnmergedTree = true).assertDoesNotExist()
+        // Agreed after all.
+        compose.runOnIdle { state.cancelCoach() }; pass(500)
+        compose.runOnIdle { state.agree(true) }; found(); pass(500)
+        assertEquals(1, scans)
+        tap(shutterName()); pass(500)
+        tap("Find the shot"); found()
         compose.onNodeWithText(line, useUnmergedTree = true).assertDoesNotExist()
         assertTrue(scans in 1..2 && memory.told)
     }

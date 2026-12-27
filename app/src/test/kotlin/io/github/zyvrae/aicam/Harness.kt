@@ -51,7 +51,7 @@ import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
 
 /** Stands in for the real camera: one of our drawings as the live picture, and a note of everything it was told. */
-class StillCamera(scene: SampleScene = SampleScene.Market, override var capabilities: DeviceCapabilities = DeviceCapabilities.Everything) : CameraEngine {
+class StillCamera(scene: SampleScene = SampleScene.Market, override var capabilities: DeviceCapabilities = DeviceCapabilities.Everything, own: Bitmap? = null) : CameraEngine {
     override var status by mutableStateOf(CameraStatus.Running)
     override var front by mutableStateOf(false)
     override val stats = CameraStats(30f, 900, 2, "1440 x 1080")
@@ -60,11 +60,11 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
     override var faceWatcher: ((FaceFrame) -> Unit)? = null
     override var compareFaces = false
     override var dim by mutableStateOf(false)
-    override val way get() = enhanced ?: "Best quality"
+    override val way get() = enhanced ?: "Full size"
     var followed: List<androidx.compose.ui.geometry.Rect> = emptyList()
     override fun follow(places: List<androidx.compose.ui.geometry.Rect>) { followed = places }
 
-    private val picture: Bitmap = BitmapFactory.decodeResource(RuntimeEnvironment.getApplication().resources, scene.image)
+    private val picture: Bitmap = own ?: BitmapFactory.decodeResource(RuntimeEnvironment.getApplication().resources, scene.image)
         .let { Bitmap.createBitmap(it, it.width / 5, it.height / 5, it.width * 3 / 5, it.height * 3 / 5) }
     var lastZoom = 1f
     var lastManual = Manual()
@@ -98,9 +98,16 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
     var turn = 90
     var broken = false
     var shots = 0
+    /** Whether this phone manages test photos, and how many it took. */
+    var probing = true
+    var probes = 0
+    override suspend fun probe(): Film? { if (squeezes == null || !probing || broken) return null; probes++; return shoot().also { shots-- } }
+    /** How long one photo takes. */
+    var takes = 0L
     /** Like a real camera: sideways, unmirrored, and zoomed in as told. */
     override suspend fun shoot(): Film? {
         shots++
+        if (takes > 0) kotlinx.coroutines.delay(takes)
         if (broken) return null
         val w = (picture.width / lastZoom).roundToInt()
         val h = (picture.height / lastZoom).roundToInt()
@@ -154,16 +161,23 @@ class StillStore : PhotoStore {
     /** What came beside the first photo, and which photos were finished. */
     val beside = linkedMapOf<String, List<io.github.zyvrae.aicam.engine.More>>()
     val finished = mutableListOf<String>()
-    override suspend fun add(frame: Frame, more: List<io.github.zyvrae.aicam.engine.More>, best: Int) { beside[frame.id] = more }
+    override suspend fun add(frame: Frame, more: List<io.github.zyvrae.aicam.engine.More>) { beside[frame.id] = more }
     override suspend fun finish(frame: Frame): io.github.zyvrae.aicam.engine.Finished {
         finished += frame.id
+        gate?.await()
         val n = beside[frame.id].orEmpty().size
         val done = kept.getValue(frame.id).let { it.copy(raw = false, note = it.note.copy(merged = n + 1, grain = if (n > 0) 3.2f to .7f else null)) }
         kept[frame.id] = done
-        return io.github.zyvrae.aicam.engine.Finished(done, if (n > 0) grainOf else null)
+        return io.github.zyvrae.aicam.engine.Finished(done)
     }
-    /** What this pretend phone's photos measure. */
-    var grainOf: Float? = null
+    /** Holds finishing up until it opens. */
+    var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    override suspend fun reshape(frame: Frame, shape: io.github.zyvrae.aicam.engine.Shape): Frame {
+        val (film, aspect) = films.getValue(frame.id); film.stretch = shape.stretch
+        return kept.getValue(frame.id).copy(raw = true, note = kept.getValue(frame.id).note.copy(shape = shape)).also { kept[frame.id] = it; films[frame.id] = film to aspect }
+    }
+    /** Whether the phone's own gallery lets go of a photo. */
+    var holdsOn = false
     override suspend fun frames() = kept.values.reversed()
     override suspend fun show(frame: Frame, side: Int) = films[frame.id]?.let { (f, a) -> develop(f, a) }
     override suspend fun original(frame: Frame, side: Int) = show(frame, side)
@@ -171,6 +185,7 @@ class StillStore : PhotoStore {
     override suspend fun ownLooks() = own.toList()
     override suspend fun removeLook(name: String) { own -= name }
     override suspend fun suits(frame: Frame) = "Brass"
+    override suspend fun gentle(frame: Frame) = "Brass"
     /** Real Looks on the photo, so that the picker can be judged by eye. */
     override suspend fun tries(frame: Frame): io.github.zyvrae.aicam.engine.Tries? {
         val b = show(frame, 0) ?: return null
@@ -193,7 +208,7 @@ class StillStore : PhotoStore {
     override suspend fun forget(frame: Frame) { kept -= frame.id; films -= frame.id }
     override suspend fun all() = photos.keys.reversed()
     override suspend fun open(photo: Saved, side: Int) = photos[photo]
-    override suspend fun delete(photo: Saved) = photos.remove(photo) != null
+    override suspend fun delete(photo: Saved) = !holdsOn && photos.remove(photo) != null
 }
 
 @Composable

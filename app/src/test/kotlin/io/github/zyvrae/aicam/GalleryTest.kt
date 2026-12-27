@@ -226,10 +226,16 @@ class GalleryTest {
     }
 
     @Test fun `photos of one moment are merged once, and that is written down`() = runBlocking {
-        val f = film(90)
+        // Without any grain there would be nothing to merge for.
+        fun grainy(seed: Long): Film {
+            val r = java.util.Random(seed); val b = Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888)
+            for (y in 0 until 300) for (x in 0 until 400) { val c = IntArray(3) { (120 + 30 * kotlin.math.sin(x / 9f) + r.nextGaussian() * 9).toInt() }; b.setPixel(x, y, Color.rgb(c[0], c[1], c[2])) }
+            return Film(ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 97, it) }.toByteArray(), 90, false)
+        }
+        val f = grainy(1)
         val frame = (gallery.keep(f, 3f / 4, Edit(), Note()) as Keep).frame
         assertTrue("safe before anything is done to it", gallery.frames().single().raw)
-        gallery.add(frame, listOf(More(f.jpeg), More(f.jpeg)))
+        gallery.add(frame, listOf(More(grainy(2).jpeg), More(grainy(3).jpeg)))
         gallery.show(frame, 200)
         assertTrue("looking at it does not wait for that", gallery.frames().single().raw)
         assertEquals(3, gallery.finish(frame).frame.note.merged)

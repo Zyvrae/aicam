@@ -10,7 +10,7 @@ import kotlin.math.min
  */
 object Moment {
     /** Cells along the short side: coarse enough that a shaking hand's blur does not count, fine enough to see a finger move. */
-    private const val Cells = 120
+    private const val Cells = 60
     private const val Part = 6
     /** So much may one part differ in brightness, in steps of 255, wherever it fits best. */
     private const val Alike = 7f

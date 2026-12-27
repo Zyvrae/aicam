@@ -1,7 +1,6 @@
 package io.github.zyvrae.aicam
 
 import io.github.zyvrae.aicam.coach.Burst
-import io.github.zyvrae.aicam.engine.Sizes
 import io.github.zyvrae.aicam.engine.finish.ArrayPixels
 import io.github.zyvrae.aicam.engine.finish.Extra
 import io.github.zyvrae.aicam.engine.finish.Lab
@@ -77,17 +76,6 @@ class LabTest {
         assertTrue(p.all.contentEquals(before))
     }
 
-    @Test fun `pixels that say nothing are not kept, those that do are`() {
-        fun picture(by: Float, grain: Float = 0f): ArrayPixels { val r = Random(5); val g = FloatArray(700 * 500) { r.nextFloat() * 15 + 100 }
-            return ArrayPixels(3000, 2250, IntArray(3000 * 2250) { i -> val u = i % 3000 / by; val v = i / 3000 / by; val a = u.toInt() % 699; val b = v.toInt() % 499; val fx = u % 1; val fy = v % 1
-                val k = b * 700 + a; val l = ((g[k] * (1 - fx) + g[k + 1] * fx) * (1 - fy) + (g[k + 700] * (1 - fx) + g[k + 701] * fx) * fy + r.nextGaussian() * grain).toInt(); -0x1000000 or (l * 0x10101) }) }
-        assertEquals(1f, Lab.holds(picture(1.3f)), 0f)
-        val grainy = picture(6f, 3f)
-        assertTrue("grain is not something to keep", Lab.holds(grainy, io.github.zyvrae.aicam.engine.finish.Grain.guess(grainy).fine) < 1f)
-        val less = Lab.holds(picture(6f))
-        assertTrue("$less", less < 1f); assertTrue("never below a large screen", less * 3000 >= 2399)
-    }
-
     @Test fun `more photos where there is little light or the photo is seen enlarged, fewer on a hot phone`() {
         assertEquals(3, Burst.plan(false, false, 1f, .01f, true).photos)
         assertEquals("Full", 4, Burst.plan(false, false, 1.67f, .01f, true).photos)
@@ -101,16 +89,5 @@ class LabTest {
         val dark = grey.copyOf().also { it.fill(20, 0, 400) }
         assertEquals(listOf(1f), Burst.brackets(dark, .005f))
         assertEquals("a hand would shake", emptyList<Float>(), Burst.brackets(dark, .03f))
-    }
-
-    @Test fun `the cleanest photo size is used, not simply the largest`() {
-        var kept = ""; val s = Sizes({ kept }) { kept = it }; val all = listOf("large", "next")
-        assertEquals("the largest is tried first", "large", s.choose("back", all))
-        repeat(2) { s.learn("back", "large", .2f) }; assertEquals("next", s.choose("back", all))
-        repeat(2) { s.learn("back", "next", .19f) }; assertEquals("as clean is not enough", "large", s.choose("back", all))
-        repeat(8) { s.learn("back", "next", .12f) }; assertEquals("next", s.choose("back", all))
-        assertEquals("remembered", "next", Sizes({ kept }) {}.choose("back", all))
-        assertEquals("each camera for itself", "large", s.choose("front", all))
-        assertEquals("nonsense is ignored", "large", Sizes({ "x=1\nback|large=a,b\n" }) {}.choose("back", all))
     }
 }

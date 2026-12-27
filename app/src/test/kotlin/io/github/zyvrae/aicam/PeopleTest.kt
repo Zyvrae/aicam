@@ -12,7 +12,6 @@ import io.github.zyvrae.aicam.coach.Face
 import io.github.zyvrae.aicam.coach.FaceTracker
 import io.github.zyvrae.aicam.coach.PeopleFraming
 import io.github.zyvrae.aicam.coach.PeopleLight
-import io.github.zyvrae.aicam.coach.bestOf
 import io.github.zyvrae.aicam.coach.peopleTip
 import io.github.zyvrae.aicam.engine.LumaGrid
 import io.github.zyvrae.aicam.engine.live.placeOnSensor
@@ -164,16 +163,6 @@ class PeopleTest {
         assertTrue("leaning a lot is meant", Part.Level !in rate(fine, lean = 40f).parts)
         // Dark glasses never open.
         assertTrue(rate(fine.copy(open = .02f)).good)
-    }
-
-    @Test fun `the best of a burst has most eyes open, then is the sharpest`() {
-        fun a(open: Float, sharp: Float = 1f) = face(.3f, .4f, .2f, open = open, sharp = sharp)
-        fun b(open: Float, sharp: Float = 1f) = face(.7f, .4f, .2f, open = open, sharp = sharp)
-        assertEquals(1, bestOf(listOf(listOf(a(1f), b(.2f)), listOf(a(1f), b(1f)), listOf(a(.1f), b(1f)))))
-        assertEquals(2, bestOf(listOf(listOf(a(1f, .4f)), listOf(a(1f, .6f)), listOf(a(1f, 1f)))))
-        assertEquals("nobody missing", 0, bestOf(listOf(listOf(a(1f, .7f), b(1f, .7f)), listOf(a(1f)))))
-        assertEquals(0, bestOf(listOf(emptyList(), emptyList())))
-        assertEquals(0, bestOf(emptyList()))
     }
 
     // ---- Light ----

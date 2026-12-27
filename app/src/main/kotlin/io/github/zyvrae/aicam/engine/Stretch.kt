@@ -26,6 +26,8 @@ fun fit(photo: LumaGrid, live: LumaGrid): Fit? {
     val shape = photo.width.toFloat() / photo.height / (live.width.toFloat() / live.height)
     val p1 = Plane(photo); val l1 = Plane(live)
     if (p1.life < .12f || l1.life < .12f) return null
+    // Stripes and rows look the same however wide they are pulled.
+    if (p1.oneWay || l1.oneWay) return null
     val p = p1.even(); val l = l1.even()
     val p0 = Plane(photo, 3).even(); val l0 = Plane(live, 3).even()
 
@@ -39,8 +41,11 @@ fun fit(photo: LumaGrid, live: LumaGrid): Fit? {
         tries += l0.best(p0, a, b, 0f, 0f, room)
     }
     // Then closely, the best few of each kind, so that each kind gets its fair chance.
+    // In a pattern that repeats the rough look can miss a fit that is as good, so the usual ways of each kind are always looked at too.
     val best = Stretches.map { s ->
-        tries.filter { abs(ln(shape * it.b / it.a / s)) < .075f }.sortedByDescending { it.score }.take(3).map { t -> closer(t, p, l, 3) { abs(ln(shape * it.b / it.a / s)) < .075f } }.maxByOrNull { it.score }
+        val usual = listOf(1f to s / shape, shape / s to 1f).flatMap { (a, b) -> listOf(-1f, 0f, 1f).flatMap { y -> listOf(-1f, 0f, 1f).map { x -> Try(a, b, x * 2, y * 2, 0f) } } }
+            .filter { it.a in .55f..1.7f && it.b in .55f..1.7f }.map { l0.best(p0, it.a, it.b, it.x, it.y, 1).let { t -> l.best(p, t.a, t.b, t.x * 3, t.y * 3, 3) } }.sortedByDescending { it.score }.take(1).map { Try(it.a, it.b, it.x / 3, it.y / 3, it.score) }
+        (usual + tries.filter { abs(ln(shape * it.b / it.a / s)) < .075f }.sortedByDescending { it.score }.take(3)).map { t -> closer(t, p, l, 3) { abs(ln(shape * it.b / it.a / s)) < .075f } }.maxByOrNull { it.score }
     }
     val first = best.indices.maxByOrNull { best[it]?.score ?: -1f } ?: return null
     val win = best[first] ?: return null
@@ -74,6 +79,8 @@ private val Around = listOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1, -1 to -1, 1 to 1, 
 /** Brightness without its light: each place is measured against what is around it, so exposure and finish do not count. */
 private class Plane(val w: Int, val h: Int, val v: FloatArray) {
     var life = 1f; private set
+    /** All there is to see changes in one direction only. */
+    var oneWay = false; private set
 
     constructor(g: LumaGrid, by: Int = 1) : this(g.width / by, g.height / by, FloatArray((g.width / by) * (g.height / by))) {
         for (y in 0 until h) for (x in 0 until w) {
@@ -84,6 +91,11 @@ private class Plane(val w: Int, val h: Int, val v: FloatArray) {
         var lively = 0
         for (y in 0 until h - 1) for (x in 0 until w - 1) if (abs(v[y * w + x] - v[y * w + x + 1]) + abs(v[y * w + x] - v[(y + 1) * w + x]) > 8) lively++
         life = lively.toFloat() / (w * h)
+        // Over a few cells, so that grain does not count.
+        var side = 0f; var up = 0f; val k = 3
+        fun mean(x: Int, y: Int): Float { var s = 0f; for (j in 0 until k) for (i in 0 until k) s += v[(y + j) * w + x + i]; return s / (k * k) }
+        for (y in 0 until h - 2 * k step 2) for (x in 0 until w - 2 * k step 2) { val m = mean(x, y); side += abs(m - mean(x + k, y)); up += abs(m - mean(x, y + k)) }
+        oneWay = minOf(side, up) < maxOf(side, up) * .2f
     }
 
     fun even(): Plane {

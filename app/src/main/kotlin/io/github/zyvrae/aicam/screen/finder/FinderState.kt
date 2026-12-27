@@ -454,6 +454,7 @@ class FinderState(
             val known = s == null || shapes.proven(s) != null
             val here = s?.let { "${it.camera}|${it.setup}|${it.lens}" }
             if (here != last) { last = here; tries = 0 }
+            if (frames.any { it.note.shape?.waits != null }) settle()
             if (known || !live || c.status != CameraStatus.Running || viewing || settings || taking > 0 || countdown > 0 || recording || coach.active && !coach.phase.tracking) { delay(if (known) 1_000 else 300); continue }
             // A plain wall proves nothing, so the pauses get longer. A new view helps more than another photo of the same.
             delay(minOf(250L + tries * 350L, 5_000L))
@@ -783,8 +784,7 @@ class FinderState(
                 scanned = if (sight != null && (raw is CoachResult.Found || raw is CoachResult.NothingFound)) Scanned(sight, asked, raw, now()) else null
                 coachEngine?.last?.left?.let { memory.left = it; memory.leftDay = today(); scansLeft = it }
                 // The phone's own answer is never far away.
-                var waited = 0
-                while (coach.phase == CoachPhase.Scanning && waited++ < 40) delay(50)
+                while (coach.phase == CoachPhase.Scanning) delay(50)
                 if (raw is CoachResult.LimitReached) say("No AI scans left. Try again ${raw.again}", 5_000)
                 val ideas = (checked(raw) as? CoachResult.Found)?.ideas.orEmpty()
                 if (ideas.isEmpty()) return@launch
@@ -959,7 +959,7 @@ class FinderState(
         val coached = coach.active
         // What the scan said helps to suggest Looks later. No Look is put on by it.
         val told = coached && !coach.local && !coach.phase.message
-        val pressed = SystemClock.elapsedRealtime()
+        val pressed = now()
         val people = if (byItself) PeopleFraming.main(faces, subject) else emptyList()
         val rated = score?.takeIf { live && now() - scoreAt < 1_000 }
         val note = noted(byItself, rated)
@@ -1003,7 +1003,7 @@ class FinderState(
     /** More of the same moment, laid over the first later on. That is what takes the grain out, by day too. A phone that does this itself needs only one. */
     private suspend fun burst(first: Deferred<Film?>, turn: Int, shape: Float, pressed: Long): List<More> {
         val one = first.await() ?: return emptyList()
-        fun time() = SystemClock.elapsedRealtime() - pressed
+        fun time() = now() - pressed
         var each = time()
         times.note(Times.First, each)
         val cam = camera
@@ -1039,16 +1039,16 @@ class FinderState(
     /** The original first, so nothing is lost, and on screen at once. Then the others beside it, and the finished photo in its place. */
     private suspend fun keep(film: Film?, rest: Deferred<List<More>>, shape: Float, shot: Shot?, edit: Edit, note: Note, pressed: Long) {
         val from = store
-        fun time() = SystemClock.elapsedRealtime() - pressed
+        fun time() = now() - pressed
         // Before anything else, as everything after it needs the true shape.
         val measured = film?.from?.let { s -> withContext(Dispatchers.Default) { shapes.judge(outline(film), film.seen, s) } }
         if (measured != null) { film.stretch = measured.stretch; refit() }
-        val written = SystemClock.elapsedRealtime()
+        val written = now()
         val result = if (film == null) NoKeep(NotSaved.NoPicture) else from?.keep(film, shape, edit, note.copy(shape = measured, upright = shape <= 1f)) ?: NoKeep(NotSaved.Other)
-        times.note(Times.Written, SystemClock.elapsedRealtime() - written)
+        times.note(Times.Written, now() - written)
         if (result is NoKeep) {
             shot?.kept = Kept.Failed
-            trouble = Trouble(result.reason, film?.let { { shot?.kept = Kept.Finishing; scope.launch { keep(it, rest, shape, shot, edit, note, SystemClock.elapsedRealtime()) } } })
+            trouble = Trouble(result.reason, film?.let { { shot?.kept = Kept.Finishing; scope.launch { keep(it, rest, shape, shot, edit, note, now()) } } })
             return
         }
         val frame = (result as Keep).frame
@@ -1533,7 +1533,7 @@ class FinderState(
      */
     fun delete(item: Item) {
         val from = store ?: return
-        val start = SystemClock.elapsedRealtime()
+        val start = now()
         val f = item.frame; val s = item.saved
         val was = photos.indexOf(s) to frames.indexOfFirst { it.id == f?.id }
         f?.let { gone += it.id; doing.remove(it.id)?.cancel(); working.remove(it.id)?.complete(); if (review == it.id) review = null }
@@ -1543,7 +1543,7 @@ class FinderState(
         val shown = shot?.let { it.saved != null && it.saved == s || it.frame != null && it.frame?.id == f?.id } == true
         if (shown) shot = null
         if (items.isEmpty() && shot == null) viewing = false
-        times.note(Times.Delete, SystemClock.elapsedRealtime() - start)
+        times.note(Times.Delete, now() - start)
         scope.launch {
             if (s != null && !from.delete(s)) {
                 gone -= s.uri; f?.let { gone -= it.id }
