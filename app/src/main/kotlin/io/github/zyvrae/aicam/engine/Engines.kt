@@ -21,6 +21,8 @@ class CoachFrame(
     val faces: List<Face> = emptyList(), val tap: Offset? = null,
     /** False only if the phone is sure that nobody is in the picture. */
     val people: Boolean = true,
+    /** What the user asked for in words. */
+    val wish: String? = null,
     /** Only services that do not train on pictures. */
     val privateOnly: Boolean = true,
 )
@@ -36,8 +38,6 @@ fun interface CoachEngine {
 
 /** Scans a day, as the Worker has it. */
 const val ScansADay = 25
-/** Services in the Worker's list that may learn from pictures. Named before anyone allows them. A test keeps this and the list the same. */
-val OtherServices = listOf("Z.ai")
 
 /** Longest wait for an answer before the finder says it did not work. */
 const val CoachTimeoutMs = 8_000L

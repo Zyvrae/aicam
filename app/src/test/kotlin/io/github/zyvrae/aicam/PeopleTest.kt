@@ -1,7 +1,12 @@
 package io.github.zyvrae.aicam
 
 import androidx.compose.ui.geometry.Rect
-import io.github.zyvrae.aicam.coach.AutoMoment
+import io.github.zyvrae.aicam.coach.CoachResult
+import io.github.zyvrae.aicam.coach.CoachTarget
+import io.github.zyvrae.aicam.coach.Part
+import io.github.zyvrae.aicam.coach.checked
+import io.github.zyvrae.aicam.coach.ShotJudge
+import io.github.zyvrae.aicam.coach.ShotScore
 import io.github.zyvrae.aicam.coach.AutoShutter
 import io.github.zyvrae.aicam.coach.Face
 import io.github.zyvrae.aicam.coach.FaceTracker
@@ -17,6 +22,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.min
 
 /** A face with its middle at [x], [y] and this [height], in a 3:4 view. */
 fun face(x: Float, y: Float, height: Float, turn: Float = 0f, light: Float = 130f, open: Float = 1f, sharp: Float = 1f, id: Int = 1): Face {
@@ -25,7 +31,7 @@ fun face(x: Float, y: Float, height: Float, turn: Float = 0f, light: Float = 130
 }
 
 class PeopleTest {
-    private fun plan(vararg f: Face, most: Float = 2f, subject: Int? = null, busier: Float = 0f) = PeopleFraming.plan(f.toList(), .75f, most, subject, busier)
+    private fun plan(vararg f: Face, most: Float = 2f, subject: Int? = null, busier: Float = 0f) = PeopleFraming.plan(f.toList(), .75f, { min(it, most) }, subject, busier)
 
     @Test fun `one person who sits well is left alone`() {
         val p = plan(face(.5f, .36f, .17f))
@@ -57,7 +63,7 @@ class PeopleTest {
         repeat(3_000) {
             val h = .03f + r.nextFloat() * .15f
             val all = List(2 + r.nextInt(5)) { i -> face(.12f + r.nextFloat() * .76f, .2f + r.nextFloat() * .4f, h * (.75f + r.nextFloat() * .25f), id = i + 1) }
-            PeopleFraming.plan(all, .75f, 3f).ideas.forEach { c ->
+            PeopleFraming.plan(all, .75f, { min(it, 3f) }).ideas.forEach { c ->
                 val k = .5f / c.zoom
                 all.forEach { f -> assertTrue("$c $f", f.left >= c.x - k - .001f && f.right <= c.x + k + .001f && f.top >= c.y - k - .001f && f.bottom <= c.y + k + .001f) }
             }
@@ -106,32 +112,58 @@ class PeopleTest {
 
     // ---- Auto shutter ----
 
-    private fun run(a: AutoShutter, from: Long, to: Long, m: (Long) -> AutoMoment): Long? { for (t in from..to step 33) if (a.update(m(t), t)) return t; return null }
+    private fun run(a: AutoShutter, from: Long, to: Long, ready: Boolean = true, score: (Long) -> Int): Long? { for (t in from..to step 33) if (a.update(ready, score(t), t)) return t; return null }
 
-    @Test fun `it fires once after about a second of calm`() {
+    @Test fun `it fires once after about a second of a good score`() {
         val a = AutoShutter()
-        val at = run(a, 0, 5_000) { AutoMoment(true, .02f) }!!
+        val at = run(a, 0, 5_000) { 92 }!!
         assertTrue("$at", at in 1_250..1_450)
         a.rest(at)
-        assertNull("not again at once", run(a, at, at + 2_400) { AutoMoment(true, .02f) })
+        assertNull("not again at once", run(a, at, at + 2_400) { 92 })
     }
 
-    @Test fun `movement starts it over, and nothing happens unless all is right`() {
+    @Test fun `it never fires for a score that is not high, or when something else goes on`() {
         val a = AutoShutter()
-        assertNull(run(a, 0, 6_000) { AutoMoment(true, if (it % 1_000 < 40) .5f else .02f) })
-        assertNull(run(a, 6_000, 12_000) { AutoMoment(false, 0f) })
+        assertNull(run(a, 0, 10_000) { 79 })
+        assertNull("good only for moments", run(a, 10_000, 20_000) { if (it % 1_000 < 150) 60 else 95 })
+        assertNull(run(a, 20_000, 30_000, ready = false) { 95 })
         assertEquals(0f, a.progress)
-        assertNull("a shaking hand", run(a, 12_000, 18_000) { AutoMoment(true, .1f) })
     }
 
-    @Test fun `it waits for open eyes and a sharp face, but not for ever`() {
-        fun people(open: Float, sharp: Float) = AutoMoment(true, .01f, listOf(face(.5f, .4f, .2f, open = open, sharp = sharp)))
-        val blink = run(AutoShutter(), 0, 9_000) { t -> people(if (t in 800..2_500) .2f else 1f, 1f) }!!
-        assertTrue("$blink", blink > 2_500)
-        val blur = run(AutoShutter(), 0, 9_000) { t -> people(1f, if (t in 800..2_000) .1f else 1f) }!!
-        assertTrue("$blur", blur in 2_001..2_100)
-        val glasses = run(AutoShutter(), 0, 9_000) { t -> people(if (t < 100) 1f else .3f, 1f) }!!
-        assertTrue("$glasses", glasses in 2_500..5_500)
+    @Test fun `it waits while the shot still gets better, but not for ever`() {
+        val rising = run(AutoShutter(), 0, 9_000) { (80 + it / 125).toInt().coerceAtMost(96) }!!
+        assertTrue("$rising", rising in 2_300..2_700)
+        val dip = run(AutoShutter(), 0, 9_000) { if (it in 1_200..1_900) 85 else 95 }!!
+        assertTrue("$dip", dip in 1_900..2_000)
+        val worse = run(AutoShutter(), 0, 9_000) { if (it < 1_000) 98 else 84 }!!
+        assertTrue("$worse", worse in 2_700..2_900)
+    }
+
+    // ---- Score ----
+
+    private val fine = face(.5f, .4f, .2f, open = .3f, sharp = .06f).copy(light = 140f)
+    private fun rate(f: Face, framing: Int = 100, around: Float = 130f, lean: Float? = 0f, speed: Float = .02f, judge: ShotJudge = ShotJudge()) = judge.score(listOf(f), framing, around, lean, speed)
+
+    @Test fun `a good shot scores high, and each fault alone stops it and is named`() {
+        assertTrue(rate(fine).good); assertNull(rate(fine).missing)
+        fun faulty(part: Part, s: ShotScore) { assertFalse("$part $s", s.good); assertEquals("$s", part, s.missing) }
+        faulty(Part.Framing, rate(fine, framing = 30))
+        faulty(Part.Inside, rate(fine.copy(left = -.03f)))
+        faulty(Part.Level, rate(fine, lean = 7f))
+        faulty(Part.Steady, rate(fine, speed = .1f))
+        faulty(Part.Light, rate(fine.copy(light = 35f), around = 190f))
+        faulty(Part.Sharp, rate(fine.copy(sharp = .012f)))
+        val judge = ShotJudge(); rate(fine, judge = judge)
+        faulty(Part.Eyes, rate(fine.copy(open = .12f), judge = judge))
+    }
+
+    @Test fun `dark skin is not bad light, and what cannot be measured is left out`() {
+        assertTrue(rate(fine.copy(light = 55f), around = 80f).good)
+        val s = rate(fine.copy(light = -1f, open = -1f, sharp = -1f), lean = null)
+        assertEquals(setOf(Part.Inside, Part.Framing, Part.Steady), s.parts.keys)
+        assertTrue("leaning a lot is meant", Part.Level !in rate(fine, lean = 40f).parts)
+        // Dark glasses never open.
+        assertTrue(rate(fine.copy(open = .02f)).good)
     }
 
     @Test fun `the best of a burst has most eyes open, then is the sharpest`() {
@@ -201,5 +233,20 @@ class PeopleTest {
         same(r, placeOnSensor(r, 0, false))
         assertFalse(placeOnSensor(r, 180, false) == r)
         assertNotNull(placeOnSensor(r, 180, true))
+    }
+
+    @Test fun `an idea that is worse than the view goes, whatever the service says`() {
+        fun idea(x: Float, y: Float, zoom: Float, name: String) = CoachTarget(x, y, zoom, name, null)
+        fun names(r: CoachResult) = (r as CoachResult.Found).ideas.map { it.subject }
+        val me = listOf(face(.5f, .36f, .17f))
+        val cut = idea(.75f, .6f, 2f, "Cuts the face"); val same = idea(.5f, .5f, 1.1f, "A little closer"); val thing = idea(.82f, .82f, 3f, "A cup")
+        assertEquals(listOf("A little closer", "A cup"), names(CoachResult.Found(listOf(cut, same, thing)).checked(me, .75f)))
+        assertEquals("what was asked for stays", listOf("Cuts the face", "A little closer", "A cup"), names(CoachResult.Found(listOf(cut, same, thing)).checked(me, .75f, asked = true)))
+        // Nothing left, but the view is good.
+        assertTrue((CoachResult.Found(listOf(cut)).checked(me, .75f) as CoachResult.Found).ideas.single().good)
+        // Without people the phone cannot judge, so it does not.
+        assertEquals(listOf("Cuts the face"), names(CoachResult.Found(listOf(cut)).checked(emptyList(), .75f)))
+        // A bad view gives every better idea a chance.
+        assertEquals(listOf("Lifts them"), names(CoachResult.Found(listOf(idea(.5f, .7f, 1f, "Lifts them"))).checked(listOf(face(.5f, .85f, .2f)), .75f)))
     }
 }

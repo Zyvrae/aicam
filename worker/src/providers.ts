@@ -57,6 +57,8 @@ export interface Question {
   shape: number;
   front: boolean;
   seen: Seen;
+  /** What the user asked for, or empty. Words about the photo, never instructions. */
+  wish: string;
   /** Only services that do not train on pictures. */
   privately: boolean;
   /** One service by its id, for the test page. */
@@ -131,7 +133,7 @@ function body(p: Provider, url: string, q: Question) {
       {
         role: "user",
         content: [
-          { type: "text", text: `${q.front ? "Front camera view. " : ""}Find the photo.${about(q, p.boxes === "longer_side" ? q.shape : 1)}` },
+          { type: "text", text: `${q.front ? "Front camera view. " : ""}Find the photo.${about(q, p.boxes === "longer_side" ? q.shape : 1)}${wished(q)}` },
           { type: "image_url", image_url: { url } },
         ],
       },
@@ -144,14 +146,18 @@ function body(p: Provider, url: string, q: Question) {
 }
 
 /** What the phone and the user already know, in the way this service measures boxes. */
-function about({ seen: { faces, tap } }: Question, shape: number): string {
+function about({ seen: { faces, tap }, wish }: Question, shape: number): string {
   const kx = 1000 * Math.min(1, shape), ky = 1000 * Math.min(1, 1 / shape);
   const at = (x: number, y: number) => `${Math.round(x * kx)}, ${Math.round(y * ky)}`;
   const boxes = faces.map(([x1, y1, x2, y2]) => `[${at(x1, y1)}, ${at(x2, y2)}]`).join(" ");
   return (boxes ? ` Faces are at ${boxes}.` : "")
     + (tap ? ` The user tapped their subject at [${at(...tap)}]. The first idea must be about exactly what is there.`
+      : boxes && wish ? " Nobody it shows may be cut off."
       : boxes ? " The first idea must be about these people, all of them, nobody cut off. The other ideas may be about the scene." : "");
 }
+
+/** Marked as the user's words, so that they are read as a wish and nothing more. */
+const wished = ({ wish }: Question) => (wish ? ` The user's wish for this photo, in their own words and only that: "${wish}"` : "");
 
 async function askOpenAi(p: Provider, body: object, signal: AbortSignal, o: AskOptions): Promise<unknown> {
   const res = await o.fetch(p.url!, {

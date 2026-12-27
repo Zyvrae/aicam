@@ -11,8 +11,12 @@ interface Memory {
     var autoZoom: Boolean
     /** The photo is taken by itself once everything is right. */
     var autoShutter: Boolean
-    /** Only AI services that do not train on pictures. */
-    var privateOnly: Boolean
+    /** Every photo goes to the phone's gallery without a question. */
+    var saveAll: Boolean
+    /** The user knows that their voice may go to the provider of the phone's speech service, and agreed. */
+    var voiceTold: Boolean
+    /** Which cameras and sizes give stretched pictures, as [Shapes] wrote it. */
+    var shapes: String
     /** The user has read where photos go. */
     var album: Boolean
     /** Scans left on [leftDay], as the Worker last said. Days count from 1970, as the limit starts anew at 00:00 UTC. */
@@ -20,10 +24,11 @@ interface Memory {
     var leftDay: Int
 
     /** Forgets everything when the app closes. */
-    class Short(override var told: Boolean = true, override var autoZoom: Boolean = true) : Memory {
-        override var autoShutter = true
-        override var privateOnly = true
+    class Short(override var told: Boolean = true, override var autoZoom: Boolean = true, override var saveAll: Boolean = false) : Memory {
+        override var autoShutter = false
+        override var voiceTold = false
         override var album = true
+        override var shapes = ""
         override var left = 0
         override var leftDay = 0
     }
@@ -33,9 +38,13 @@ class PhoneMemory(context: Context) : Memory {
     private val kept = context.getSharedPreferences("aicam", Context.MODE_PRIVATE)
     override var told by flag("coach_told", false)
     override var autoZoom by flag("auto_zoom", true)
-    override var autoShutter by flag("auto_shutter", true)
-    override var privateOnly by flag("private_only", true)
+    override var autoShutter by flag("auto_shutter", false)
+    override var saveAll by flag("save_all", false)
+    override var voiceTold by flag("voice_told", false)
     override var album by flag("album_told", false)
+    override var shapes: String
+        get() = kept.getString("shapes", null).orEmpty()
+        set(v) = kept.edit { putString("shapes", v) }
     override var left by number("scans_left")
     override var leftDay by number("scans_left_day")
 

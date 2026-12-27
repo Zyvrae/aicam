@@ -15,6 +15,8 @@ data class PeoplePlan(val ideas: List<CoachTarget>, val hint: String? = null) {
  * The rules for people, on the phone and without any AI service. Pure maths on face boxes.
  * Everything is a share of the view: 0,0 is its top left and 1,1 its bottom right.
  */
+const val StepCloser = "Step closer"
+
 object PeopleFraming {
     /** Someone this much smaller than the largest person is background. */
     private const val Main = .5f
@@ -42,12 +44,12 @@ object PeopleFraming {
 
     /**
      * @param shape width / height of the view
-     * @param most how much closer the camera may go with a photo that is still good
+     * @param allow how much closer the camera may go for a wish, with a photo that is still good
      * @param subject the face the user tapped, if any. It wins over all others
      * @param busier which half has more going on: -1 left, 1 right, 0 neither
      * @param settled the photo is lined up already: small drifts do not count
      */
-    fun plan(faces: List<Face>, shape: Float, most: Float, subject: Int? = null, busier: Float = 0f, settled: Boolean = false): PeoplePlan {
+    fun plan(faces: List<Face>, shape: Float, allow: (Float) -> Float, subject: Int? = null, busier: Float = 0f, settled: Boolean = false): PeoplePlan {
         val people = main(faces, subject)
         if (people.isEmpty()) return PeoplePlan.None
         val bodies = people.map(::Body)
@@ -91,8 +93,9 @@ object PeopleFraming {
             val arms = people.maxOf { it.width } * if (one) .9f else .5f
             val l = left - arms; val r = right + arms
             val fit = min(1 / (r - l), 1 / ((chest - head) * 1.08f))
-            val zoom = min(min(ideal / tall, fit), most)
-            if (zoom < LeastZoom || outLeft || outRight || outTop) return null
+            val want = min(ideal / tall, fit)
+            val zoom = min(want, allow(want))
+            if (zoom < LeastZoom && want < LeastZoom || zoom < 1.12f || outLeft || outRight || outTop) return null
             val k = 1 / zoom
             // Room in front of a face that looks to one side.
             val seat = if (one && abs(people[0].turn) > .35f) .5f - people[0].turn * .14f else .5f
@@ -101,7 +104,8 @@ object PeopleFraming {
             x = x.coerceIn(min(r - k, l), max(r - k, l)).coerceIn(0f, 1 - k)
             var y = eyes - (if (one) .34f else .4f) * k
             y = min(y, head - Edge * k).coerceIn(0f, 1 - k)
-            return CoachTarget(x + k / 2, y + k / 2, zoom, name, null)
+            // The camera cannot do the rest without spoiling the photo. The user can.
+            return CoachTarget(x + k / 2, y + k / 2, zoom, name, if (want > zoom * 1.25f) StepCloser else null)
         }
 
         if (tall < Small) {

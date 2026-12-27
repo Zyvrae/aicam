@@ -80,8 +80,8 @@ test("a tip that contradicts its shot, or does the app's job, is dropped", () =>
   assert.equal(fits("Move closer to the cup", "distance", tight, 10), false);
   // The zoom cannot get there.
   assert.equal(fits("Move closer to the cup", "distance", tight, 1), true);
-  for (const t of ["Zoom in on the cup", "Centre the red cabin", "Put it on the left third", "Point the phone left"]) assert.equal(fits(t), false, t);
-  for (const t of ["Wait for the cyclist to pass", "Straighten the horizon", "Lower the phone to table height", "Go in front of the bin", "Turn her closer to the window", "Soft window light, hold still"])
+  for (const t of ["Zoom in on the cup", "Centre the red cabin", "Put it on the left third", "Point the phone left", "Straighten the horizon", "Hold phone level to keep horizon straight", "Level the phone to straighten the blue tiles"]) assert.equal(fits(t), false, t);
+  for (const t of ["Wait for the cyclist to pass", "Lower the phone to eye level", "Lower the phone to table height", "Go in front of the bin", "Turn her closer to the window", "Soft window light, hold still"])
     assert.equal(fits(t, "light", wide), true, t);
   // An unknown kind of tip is not shown.
   assert.equal((readAnswer(withIdea({ tip_kind: "horoscope" })) as any).ideas[0].tip, "");

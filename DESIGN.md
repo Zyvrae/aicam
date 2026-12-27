@@ -104,6 +104,11 @@ Landscape: card on the thumb side, live view fills the height. Left-handed layou
 | Indigo | Pro and Video |
 | Ember | recording |
 
+**Auto button:** beside the shutter, "Auto" over "on" or "off". White when on. It is the only switch for the auto shutter. In large text it stands on the other side of the shutter. The button to switch cameras is in the line of options.
+**After a photo** the finished picture covers the live view only, with Save, Delete and Later below it. The shutter below stays free. A small number on the last photo counts what is not saved yet.
+
+**Mic:** in the line of options, Photo only. Its panel lies over the foot of the live view, never over the shutter: Listening (red mic, the words as they come, Stop), then the words to correct, Say it, Use it. The wish then stays at the top of the live view with a cross.
+
 The live view has rounded corners; the saved photo does not. The corners hidden by the squircle are still in the saved picture.
 
 ## Motion, haptics, sound
@@ -116,7 +121,7 @@ The live view has rounded corners; the saved photo does not. The corners hidden 
 - "Remove animations" on: cross-fades of 0 ms, dots do not travel, merge is a cut plus the haptic.
 
 ## Editor and gallery
-Everything touching the photo is black or graphite. Sand glow only on the Looks card. Gallery is black.
+Everything touching the photo is black or graphite. Sand glow only on the Looks card. Gallery is black. The photo comes first; its controls sit below it, or beside it in landscape: Auto, Look, Off, then Save and Delete. One dial or strip is open at a time. "Why this photo" is a graphite card of plain facts, name left, value right.
 
 ## Avoid
 Glass panels, glowing buttons, all-caps labels, tiny grey text, emoji, fake camera-body textures, rows of identical cards.

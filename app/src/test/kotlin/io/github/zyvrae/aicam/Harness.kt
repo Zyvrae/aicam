@@ -24,11 +24,18 @@ import io.github.zyvrae.aicam.engine.CameraStatus
 import io.github.zyvrae.aicam.engine.CoachEngine
 import io.github.zyvrae.aicam.engine.DeviceCapabilities
 import io.github.zyvrae.aicam.engine.LumaGrid
+import io.github.zyvrae.aicam.engine.compared
 import io.github.zyvrae.aicam.engine.FaceEngine
 import io.github.zyvrae.aicam.engine.FaceFrame
 import io.github.zyvrae.aicam.engine.NotSaved
 import io.github.zyvrae.aicam.engine.SaveResult
 import io.github.zyvrae.aicam.engine.Film
+import io.github.zyvrae.aicam.engine.Frame
+import io.github.zyvrae.aicam.engine.Keep
+import io.github.zyvrae.aicam.engine.KeepResult
+import io.github.zyvrae.aicam.engine.NoKeep
+import io.github.zyvrae.aicam.engine.Note
+import io.github.zyvrae.aicam.engine.finish.Edit
 import io.github.zyvrae.aicam.engine.Glimpse
 import io.github.zyvrae.aicam.engine.Held
 import io.github.zyvrae.aicam.engine.Manual
@@ -52,6 +59,8 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
     override var watcher: ((LumaGrid) -> Unit)? = null
     override var faceWatcher: ((FaceFrame) -> Unit)? = null
     override var compareFaces = false
+    override var dim by mutableStateOf(false)
+    override val way get() = enhanced ?: "Best quality"
     var followed: List<androidx.compose.ui.geometry.Rect> = emptyList()
     override fun follow(places: List<androidx.compose.ui.geometry.Rect>) { followed = places }
 
@@ -63,6 +72,10 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
     var lastFocus: Pair<Offset, Boolean>? = null
     var torch = false
     var boost = false
+    override var enhanced by mutableStateOf<String?>(null)
+    var kind = io.github.zyvrae.aicam.engine.Enhance.None
+    override fun enhance(kind: io.github.zyvrae.aicam.engine.Enhance) { this.kind = kind }
+    override var session by mutableStateOf(0)
     var retries = 0
 
     @Composable override fun Viewfinder(modifier: Modifier) = Image(picture.asImageBitmap(), null, modifier, contentScale = ContentScale.Crop)
@@ -92,16 +105,61 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
         val w = (picture.width / lastZoom).roundToInt()
         val h = (picture.height / lastZoom).roundToInt()
         val raw = Bitmap.createBitmap(picture, (picture.width - w) / 2, (picture.height - h) / 2, w, h, Matrix().apply { postRotate(-turn.toFloat()) }, false)
-        return Film(ByteArrayOutputStream().also { raw.compress(Bitmap.CompressFormat.JPEG, 98, it) }.toByteArray(), turn, front)
+        val from = if (squeezes == null) null else source!!
+        if (from == null || setup in good) return film(raw, from, w, h)
+        // As some phones do: a 16:9 cut of the sensor, squeezed into a 4:3 file. The sensor lies on its side.
+        val cut = Bitmap.createBitmap(raw, 0, raw.height / 8, raw.width, raw.height * 3 / 4)
+        return film(Bitmap.createScaledBitmap(cut, raw.width, raw.height, true), from, w, h)
+    }
+
+    /** What the camera sends besides the photo to compare it with. */
+    enum class Sends { Same, Plain, Moving }
+    var squeezes: Sends? = null
+    /** Sizes this pretend phone gets right. */
+    var good = setOf<String>()
+    val setups = listOf("large", "next", "small")
+    var setup = "large"
+    override var shapes: io.github.zyvrae.aicam.engine.Shapes? = null
+    override val source get() = squeezes?.let { io.github.zyvrae.aicam.engine.Source(if (front) "front" else if (enhanced != null) "back hdr" else "back", setup, "1.0x", "photo $setup", 4 / 3f) }
+    var refits = 0
+    override fun refit() { val next = shapes!!.choose((source ?: return).camera, setups); if (next != setup) { setup = next; refits++ } }
+
+    private fun film(raw: Bitmap, from: io.github.zyvrae.aicam.engine.Source?, w: Int, h: Int): Film {
+        var send = raw; var live = Bitmap.createBitmap(picture, (picture.width - w) / 2, (picture.height - h) / 2, w, h)
+        if (squeezes == Sends.Plain) { send = raw.copy(Bitmap.Config.ARGB_8888, true).apply { eraseColor(0xFF808890.toInt()) }; live = live.copy(Bitmap.Config.ARGB_8888, true).apply { eraseColor(0xFF808890.toInt()) } }
+        if (squeezes == Sends.Moving) live = Bitmap.createBitmap(live, 0, 0, live.width, live.height, Matrix().apply { postScale(-1f, -1f) }, true)
+        return Film(ByteArrayOutputStream().also { send.compress(Bitmap.CompressFormat.JPEG, 98, it) }.toByteArray(), turn, front, seen = from?.let { seen(live) }, from = from)
     }
 }
 
 /** A gallery in memory, which develops photos the real way. */
 class StillStore : PhotoStore {
     val photos = linkedMapOf<Saved, Bitmap>()
+    val films = linkedMapOf<String, Pair<Film, Float>>()
+    val kept = linkedMapOf<String, Frame>()
     var full = false
-    override suspend fun save(film: Film, aspect: Float): SaveResult =
-        if (full) NotSaved.NoRoom else Saved(Uri.parse("content://test/${photos.size}")).also { photos[it] = develop(film, aspect)!! }
+    /** The app's own storage is full too. */
+    var stuffed = false
+    var changes = 0
+    override suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult {
+        if (stuffed) return NoKeep(NotSaved.NoRoom)
+        val f = Frame("${films.size + 1}", edit, note)
+        films[f.id] = film to aspect; kept[f.id] = f
+        return Keep(f)
+    }
+    override suspend fun frames() = kept.values.reversed()
+    override suspend fun show(frame: Frame, side: Int) = films[frame.id]?.let { (f, a) -> develop(f, a) }
+    override suspend fun original(frame: Frame, side: Int) = show(frame, side)
+    override suspend fun change(frame: Frame) { kept[frame.id] = frame; changes++ }
+    override suspend fun save(frame: Frame): Pair<Frame, SaveResult> {
+        if (full) return frame to NotSaved.NoRoom
+        val uri = frame.saved ?: Uri.parse("content://test/${photos.size}")
+        photos[Saved(uri)] = show(frame, 0)!!
+        val done = frame.copy(saved = uri, savedEdit = frame.edit, width = photos[Saved(uri)]!!.width, height = photos[Saved(uri)]!!.height, steps = listOf("Contrast" to "12%"))
+        kept[frame.id] = done
+        return done to Saved(uri)
+    }
+    override suspend fun forget(frame: Frame) { kept -= frame.id; films -= frame.id }
     override suspend fun all() = photos.keys.reversed()
     override suspend fun open(photo: Saved, side: Int) = photos[photo]
     override suspend fun delete(photo: Saved) = photos.remove(photo) != null
@@ -110,9 +168,34 @@ class StillStore : PhotoStore {
 @Composable
 fun Finder(
     scene: SampleScene = SampleScene.Dusk, engine: CoachEngine? = null, camera: CameraEngine? = null,
-    now: () -> Long = { 0 }, onTurnOn: (() -> Unit)? = null, store: PhotoStore? = StillStore(), memory: Memory = Memory.Short(), faces: FaceEngine? = null, onState: (FinderState) -> Unit,
+    now: () -> Long = { 0 }, onTurnOn: (() -> Unit)? = null, store: PhotoStore? = StillStore(), memory: Memory = Memory.Short(saveAll = true), faces: FaceEngine? = null, ears: io.github.zyvrae.aicam.engine.Ears? = null, onState: (FinderState) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val state = remember { FinderState(scope, Haptics { }, scene, engine, camera, now, store, memory, faces).also(onState) }
+    val state = remember { FinderState(scope, Haptics { }, scene, engine, camera, now, store, memory, faces, ears).also(onState) }
     FinderScreen(state, onTurnOn, onDebug = {})
+}
+
+/** Pretend ears: the test says what they hear. */
+class StillEars(override var private: Boolean = false, var allowed: Boolean = true) : io.github.zyvrae.aicam.engine.Ears {
+    override val able = true
+    var asked = 0
+    var listening = false
+    lateinit var words: (String) -> Unit
+    lateinit var end: (io.github.zyvrae.aicam.engine.Heard) -> Unit
+    override fun allow(then: (Boolean) -> Unit) { asked++; then(allowed) }
+    override fun listen(words: (String) -> Unit, end: (io.github.zyvrae.aicam.engine.Heard) -> Unit) { listening = true; this.words = words; this.end = { listening = false; end(it) } }
+    override fun stop() { listening = false }
+    override fun drop() { listening = false }
+}
+
+/** A picture as a camera would send it, for comparing: averaged down like a photo, or picked cell by cell like a live frame. */
+internal fun seen(b: Bitmap): LumaGrid {
+    val g = compared(b.width, b.height)
+    val s = Bitmap.createScaledBitmap(b, g.width * 2, g.height * 2, true)
+    for (y in 0 until g.height) for (x in 0 until g.width) {
+        var v = 0
+        for (j in 0..1) for (i in 0..1) { val c = s.getPixel(x * 2 + i, y * 2 + j); v += ((c shr 16 and 255) * 77 + (c shr 8 and 255) * 150 + (c and 255) * 29) shr 8 }
+        g.cells[y * g.width + x] = (v / 4).toByte()
+    }
+    return g
 }

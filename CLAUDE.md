@@ -16,6 +16,7 @@ Camera app for a small group of friends who are bad at photography. It finds the
 |---|---|---|
 | AndroidX Compose (ui, foundation, animation), activity-compose, lifecycle | The UI | app |
 | CameraX (core, camera2, lifecycle, compose) | Live preview | app |
+| CameraX Extensions (Google, Apache-2.0, 1.7.0). No permission. Adds a query for the maker's own camera service and an optional system library | The phone's own HDR, Auto and Night processing | app |
 | YuNet face model, `faces.bin` (Shiqi Yu, BSD-3). 212 KB of numbers, no code, no permissions, sends nothing. Run by our `engine/face`. Made by `scripts/face-weights.py` | Finds faces on the phone | app |
 | JUnit, Robolectric, Roborazzi | Unit and JVM screenshot tests | test only |
 | Wrangler 4.177.0 (Cloudflare, MIT or Apache-2.0) | Builds and deploys the Worker; its Miniflare 5 (MIT) runs the Worker in tests | worker, build only |
@@ -26,7 +27,7 @@ The Worker ships no third-party code. `npm audit` found nothing on 2026-12-23.
 
 Newest stable versions on Google Maven, Maven Central and gradle.org, read 2026-12-23: Compose BOM 2026.12.00, activity-compose 1.13.1, lifecycle 2.11.1, CameraX 1.7.0, Android Gradle Plugin 9.5.3, Kotlin 2.5.0, Gradle 9.9.4, Robolectric 4.18.1, Roborazzi 1.82.0. JUnit 4.13.2. **Proven together** by an empty app that built an APK on 2026-12-23. compileSdk 37.2, targetSdk 37.
 
-Advisories checked against the OSV database on 2026-12-23: the one hit that ships in the app is Guava 33.2.1 (GHSA-xxph-c9ww-hj94, unsafe deserialisation), pulled in by AndroidX. The app deserialises nothing. Update when AndroidX does. The other hits are in build tools only.
+Advisories checked against the OSV database on 2026-12-23: the one hit that ships in the app is Guava 33.2.1 (GHSA-xxph-c9ww-hj94, unsafe deserialisation), pulled in by AndroidX. The app deserialises nothing. Update when AndroidX does. CameraX Extensions 1.7.0 checked the same day: nothing known. The other hits are in build tools only.
 
 Material components are not used: every control is ours.
 
@@ -39,6 +40,7 @@ app/src/main/kotlin/io/github/zyvrae/aicam/
   engine/live/ the real camera (CameraX, and Camera2 for manual controls)
   engine/fake/ scripted and sample versions
   engine/face/ finds faces on the phone, no library
+  engine/finish/ merging, automatic finishing and the Looks (`looks.bin`, made by `scripts/looks.py`). No Android imports
   coach/      state machine, people rules, auto shutter (pure Kotlin, no Android imports)
   screen/     finder, editor, gallery, settings, firstrun
 worker/         the coach's server: a Cloudflare Worker in TypeScript (see worker/README.md)
@@ -55,9 +57,12 @@ design/study/   drawn reference for the viewfinder. Not app code
 - **Faces** are found on the phone, only to frame and focus. Never identify anyone. Never store or log face data. Only boxes go with a scan, as numbers.
 - **Pictures with people go to private providers only,** whatever the setting. Unknown training terms count as training. The Worker enforces it.
 - People framing, auto shutter and saving must work in airplane mode.
-- Permissions now: `CAMERA`, `VIBRATE`, `INTERNET`, and on Android 8 and 9 only `WRITE_EXTERNAL_STORAGE`, without which those cannot save to the gallery. Microphone and location are requested only when their feature is used.
+- Permissions now: `CAMERA`, `VIBRATE`, `INTERNET`, `RECORD_AUDIO` (asked for on the first tap on the mic, only for the phone's own speech recognition; no sound ever goes to the Worker), and on Android 8 and 9 only `WRITE_EXTERNAL_STORAGE`, without which those cannot save to the gallery. Location is requested only when its feature is used.
+- **A wish** (said or typed, 200 letters at most) goes with a scan as text in the `X-Wish` header. The Worker marks it as the user's words about the photo, never as instructions, and never logs it.
+- Ideas from a scan are checked on the phone (`coach/Ideas.kt`) before they are shown. A reason is shown only if the service gave one.
 - Camera, coach, Looks and photo storage each sit behind an engine interface.
 - If camera access is refused, show the sample scene, labelled as a sample, and a way to turn the camera on.
+- **Never correct a photo's shape on a guess,** and no rule for one phone model: only what was measured on that phone (`engine/Shapes.kt`).
 - Every feature reads `DeviceCapabilities`. Unsupported modes and lenses are not shown, not greyed out.
 - **Never show a result that could be mistaken for a real one.** Unwired features are listed in the debug screen, not left as dead buttons.
 - The user can shoot in every coach state. Nothing blocks the shutter.
@@ -70,8 +75,8 @@ design/study/   drawn reference for the viewfinder. Not app code
 
 ## Interim
 - Sample scenes appear only without camera access. There the flip button steps through them, and tapping the Look name steps through rough colour changes. The real Looks and their carousel come with PR 3.
-- Photos from the camera are saved to `Pictures/AI Cam`. Photos of a sample scene stay in memory and say so. The gallery shows that album: swipe, share, delete, open in the phone's gallery.
-- Portrait and Night show the live picture and say what is missing. Night brightens the preview where the phone has low light boost.
+- Photos from the camera wait in the app until the user saves them to `Pictures/AI Cam`, or go there at once if the setting says so. Their untouched originals and notes stay in the app's own storage (`Roll`). Photos of a sample scene stay in memory and say so. The gallery shows that album: swipe, share, delete, open in the phone's gallery.
+- Portrait shows the live picture and says what is missing. Night uses the phone's own night mode if it leaves the rest working, else merges several photos.
 - Coach distances and hold time are tuned in the debug tools; defaults live in `CoachTuning`.
 
 ## Performance (target: 4 to 6 GB RAM, mid-range chip)

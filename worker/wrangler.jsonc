@@ -56,11 +56,11 @@
       {
         "id": "zai", "name": "Z.ai", "model": "glm-4.6v-flash",
         "address": "openai", "url": "https://api.z.ai/api/paas/v4/chat/completions", "secret": "ZAI_API_KEY",
-        "priority": 4, "limits": {}, "trains": "unknown", "checked": "2026-12-23", "on": true,
+        "priority": 4, "limits": {}, "trains": "unknown", "checked": "2026-12-23", "on": false,
         "timeoutMs": 4500, "usualMs": 3000, "ideas": 2, "maxTokens": 700, "tokensName": "max_tokens",
         "form": "json", "boxes": "each_side",
         "extra": { "thinking": { "type": "disabled" } },
-        "note": "Listed as free. Its terms allow use of what is sent to improve its services, so it is not private. Not tried yet."
+        "note": "Off: not private. Listed as free. Its terms allow use of what is sent to improve its services, so it is not private. Never tried."
       },
       {
         "id": "openrouter", "name": "OpenRouter", "model": "",

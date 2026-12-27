@@ -13,6 +13,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.zIndex
+import io.github.zyvrae.aicam.engine.Frame
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +35,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.min
 import io.github.zyvrae.aicam.coach.CoachPhase
+import io.github.zyvrae.aicam.coach.StepCloser
 import io.github.zyvrae.aicam.control.Chip
 import io.github.zyvrae.aicam.control.Closeness
 import io.github.zyvrae.aicam.control.PeekStrip
@@ -85,6 +95,7 @@ import io.github.zyvrae.aicam.design.Type
 import io.github.zyvrae.aicam.design.Words
 import io.github.zyvrae.aicam.design.dotGrid
 import io.github.zyvrae.aicam.engine.CameraStatus
+import io.github.zyvrae.aicam.engine.Enhance
 import io.github.zyvrae.aicam.engine.fake.SampleLooks
 import io.github.zyvrae.aicam.screen.gallery.GalleryScreen
 import io.github.zyvrae.aicam.screen.settings.SettingsScreen
@@ -115,6 +126,8 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
     Clocks(state)
     CameraSettings(state)
     BackHandler(state.coach.active) { if (state.coach.local) state.hideFrame() else state.cancelCoach() }
+    BackHandler(state.review != null) { state.leaveReview() }
+    BackHandler(state.talk != null) { state.closeTalk() }
     BackHandler(state.tray) { state.tray = false }
     BackHandler(state.asking) { state.agree(false) }
     Box(modifier.fillMaxSize().background(Ink.Black).onGloballyPositioned { rootAt = it.boundsInRoot().topLeft; rootSize = it.size }) {
@@ -141,16 +154,17 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
                 }
             } else {
                 val low = h < 760.dp
-                val ch = (if (low) 184.dp else 212.dp) + if (big) 72.dp else if (state.mode == Mode.Pro) 48.dp else 0.dp
+                val ch = (if (low) 184.dp else 212.dp) + if (big) 72.dp else if (w - Gap * 2 < 330.dp || state.mode == Mode.Pro) 48.dp else 0.dp
                 val room = h - ch - Strip - Gap * 2
-                val aside = (room - 48.dp) * .75f < w * .86f
+                // Beside the view only where all six options fit under each other.
+                val aside = (room - 48.dp) * .75f < w * .86f && room >= 48.dp * 6
                 val ratio = state.ratio.portrait
                 val vw = if (aside) min(w - 48.dp - Gap * 3, room * ratio) else min(w - Gap * 2, (room - 48.dp) * ratio)
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (aside) {
                         Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Gap), Arrangement.spacedBy(Gap), Alignment.CenterVertically) {
                             live(image, onTurnOn, finder.size(vw, vw / ratio))
-                            OptionsLine(state, vertical = true, Modifier.weight(1f).height(min(vw / ratio, room)))
+                            OptionsLine(state, vertical = true, Modifier.weight(1f).height((vw / ratio).coerceIn(48.dp * 6, room)))
                         }
                     } else {
                         OptionsLine(state, vertical = false, Modifier.fillMaxWidth().height(48.dp).padding(horizontal = Gap))
@@ -161,6 +175,16 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
                     ModeStrip(state)
                 }
             }
+        }
+        state.frames.firstOrNull { it.id == state.review }?.let { frame -> Review(state, frame) { viewAt.translate(-rootAt.x, -rootAt.y) } }
+        if (state.talk != null) {
+            // Above the keyboard, and never over the shutter.
+            val keys = WindowInsets.ime.getBottom(LocalDensity.current)
+            val broad = LocalDensity.current.fontScale > 1.3f
+            OverFoot({ viewAt.translate(-rootAt.x, -rootAt.y).let { r ->
+                val foot = kotlin.math.min(r.bottom, (rootSize.height - keys).toFloat())
+                if (broad && rootSize.height > rootSize.width) Rect(0f, r.top, rootSize.width.toFloat(), foot) else Rect(r.left, r.top, r.right, foot)
+            } }) { WishPanel(state) }
         }
         if (state.tray) OverFoot({ viewAt.translate(-rootAt.x, -rootAt.y) }) { Tray(state, onDebug) }
         if (state.asking) {
@@ -194,8 +218,11 @@ private fun CameraSettings(state: FinderState) {
         // Losing the picture mid-way leaves the coach nothing to follow.
         if (state.live && camera.status != CameraStatus.Running) { if (state.coach.active) state.cancelCoach(); state.unfocus() }
     }
+    LaunchedEffect(camera) { snapshotFlow { when (state.mode) { Mode.Photo -> Enhance.Photo; Mode.Night -> Enhance.Night; else -> Enhance.None } }.collect(camera::enhance) }
     if (camera.status != CameraStatus.Running) return
-    LaunchedEffect(camera, camera.front) {
+    val turnedTo = androidx.compose.ui.platform.LocalConfiguration.current.orientation
+    LaunchedEffect(camera, camera.front, camera.session, turnedTo) { state.watchShape() }
+    LaunchedEffect(camera, camera.front, camera.session) {
         launch { snapshotFlow { state.zoom.value * state.coachZoom.value }.collect(camera::zoom) }
         launch { snapshotFlow { state.manual }.collect(camera::manual) }
         launch { snapshotFlow { state.exposureStep }.collect(camera::exposure) }
@@ -233,6 +260,10 @@ private fun OptionsLine(state: FinderState, vertical: Boolean, modifier: Modifie
                 }
             }
             add { Press("Picture shape ${state.ratio.title}", { state.ratio = Ratio.entries[(state.ratio.ordinal + 1) % 4] }) { Words(state.ratio.title, Type.Label, maxLines = 1) } }
+            if (!state.live || state.capabilities.hasFront && state.capabilities.hasBack) add {
+                Press(if (state.live) "Switch camera" else "Next sample scene", state::flip) { Glyph(Icon.Flip) }
+            }
+            if (state.mode == Mode.Photo && (!state.live || state.camera?.status == CameraStatus.Running)) add { Press("Say what you want", state::openTalk) { Glyph(Icon.Mic) } }
             // Looks cannot be drawn over the live camera yet, so they are offered on the sample scenes only.
             if (!state.live) add {
                 val names = listOf(null) + SampleLooks.names
@@ -264,7 +295,6 @@ private fun Tray(state: FinderState, onDebug: (() -> Unit)?) = FlowRow(
     Modifier.fillMaxWidth().background(Color(0xF0000000), Squircle(28.dp)).verticalScroll(rememberScrollState()).padding(14.dp),
     Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Arrangement.spacedBy(8.dp),
 ) {
-    if (state.mode.coached) Chip("Auto shutter", state.autoShutter, { state.chooseAutoShutter(!state.autoShutter) })
     if (state.mode.coached) Chip("Auto zoom", state.autoZoom, { state.chooseAutoZoom(!state.autoZoom) })
     Chip("Grid", state.grid, { state.grid = !state.grid })
     Chip("Level", state.levelOn, { state.levelOn = !state.levelOn })
@@ -327,9 +357,9 @@ private fun ControlCard(
                     }
                 } else Row(Modifier.align(Alignment.CenterStart), Arrangement.spacedBy(if (narrow) 4.dp else 10.dp)) {
                     Thumbnail(state, onThumb)
-                    if (!stacked) FlipButton(state)
+                    if (!stacked) AutoButton(state)
                 }
-                if (stacked && !state.recording) FlipButton(state, Modifier.align(Alignment.CenterEnd))
+                if (stacked && !state.recording) AutoButton(state, Modifier.align(Alignment.CenterEnd))
                 Shutter(look, state::press, Modifier.align(Alignment.Center), shutter, if (state.autoArmed) ({ state.autoFill }) else null)
                 if (!stacked && !state.recording) coachButton(Modifier.align(Alignment.CenterEnd).width(if (narrow) 114.dp else 140.dp))
             }
@@ -337,11 +367,21 @@ private fun ControlCard(
     }
 }
 
+/** The photo takes itself, or it does not. Says which in words, as colour alone is easy to misread. */
 @Composable
-private fun FlipButton(state: FinderState, modifier: Modifier = Modifier) {
-    val both = state.capabilities.hasFront && state.capabilities.hasBack
-    if (state.live && !both) return
-    RoundButton(Icon.Flip, if (state.live) "Switch camera" else "Next sample scene", state::flip, modifier)
+private fun AutoButton(state: FinderState, modifier: Modifier = Modifier) {
+    if (!state.live || !state.mode.coached) return
+    val on = state.autoShutter
+    Press(if (on) "Auto shutter, on" else "Auto shutter, off", { state.chooseAutoShutter(!on) }, modifier) {
+        Column(
+            Modifier.defaultMinSize(48.dp, 48.dp).background(if (on) Ink.White else Ink.Surface, remember { Squircle(16.dp) }).padding(horizontal = 9.dp),
+            Arrangement.Center, Alignment.CenterHorizontally,
+        ) {
+            val ink = if (on) Ink.Black else Ink.White
+            Words("Auto", Type.Button, color = ink, maxLines = 1)
+            Words(if (on) "on" else "off", Type.Button, color = ink.copy(alpha = .75f), maxLines = 1)
+        }
+    }
 }
 
 /** One ring, and a word for each thing it can turn. */
@@ -406,7 +446,13 @@ private fun CoachInfo(state: FinderState) = Column(horizontalAlignment = Alignme
         CoachPhase.Guiding -> state.direction
         CoachPhase.Almost -> "Almost there"
         CoachPhase.Merged -> "That's it"
-        CoachPhase.Ready -> if (target?.good == true) "Already a good shot" else target?.tip ?: "Take the photo"
+        CoachPhase.Ready -> when {
+            state.tooFar -> StepCloser
+            !state.live -> if (target?.good == true) "Already a good shot" else target?.tip ?: "Take the photo"
+            // Only the score may say so.
+            state.goodShot -> "Good shot"
+            else -> target?.tip.takeIf { target?.good != true } ?: state.missing?.fix ?: "Take the photo"
+        }
         CoachPhase.Lost -> state.direction
         CoachPhase.NothingFound -> "No clear shot here"
         CoachPhase.Offline -> "No connection"
@@ -476,9 +522,38 @@ private fun Thumbnail(state: FinderState, onPlaced: (Rect) -> Unit) {
     val filter = rememberLook(shot?.look)
     val place = Modifier.onGloballyPositioned { onPlaced(it.boundsInRoot()) }
     if (shot == null) Box(place.size(48.dp).background(Ink.Surface, shape).semantics { contentDescription = "No photo yet" })
-    else Press("Open the last photo", { state.viewing = true }, place) {
+    else Press("Open the last photo", { state.start = null; state.viewing = true }, place.semantics { if (state.waiting.isNotEmpty()) stateDescription = "${state.waiting.size} not saved yet" }) {
+        val count = state.waiting.size
+        if (count > 0) Words("$count", Type.Button, Modifier.align(Alignment.TopEnd).offset(5.dp, (-5).dp).zIndex(1f).defaultMinSize(20.dp, 20.dp).background(Ink.White, CircleShape).padding(horizontal = 6.dp, vertical = 1.dp), Ink.Black, maxLines = 1)
         Canvas(Modifier.size(48.dp).clip(shape).background(Ink.Surface)) {
             if (state.flight.value >= 1f) drawShot(shot, Rect(Offset.Zero, size), filter)
+        }
+    }
+}
+
+/** The finished photo over the live view, right after it was taken. The shutter stays free, and leaving loses nothing. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Review(state: FinderState, frame: Frame, view: () -> Rect) {
+    val at = view()
+    if (at.isEmpty) return
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    var sure by remember(frame.id) { mutableStateOf(false) }
+    val picture = state.shot?.takeIf { it.frame?.id == frame.id }?.picture ?: return
+    Box(
+        Modifier.offset { IntOffset(at.left.roundToInt(), at.top.roundToInt()) }.size(with(density) { at.width.toDp() }, with(density) { at.height.toDp() })
+            .background(Ink.Black).semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Column(Modifier.fillMaxSize().padding(8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+            Press("Your photo. Open it to change it", { state.start = frame.id; state.leaveReview(); state.viewing = true }, Modifier.weight(1f).fillMaxWidth(), give = .98f) {
+                Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            }
+            if (sure) Words("Delete it for good?", Type.Label)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (sure) { Chip("Keep", false, { sure = false }); Chip("Delete", true, { scope.launch { state.delete(Item(frame, null)) } }) }
+                else { Chip("Save", true, { state.save(frame) }); Chip("Delete", false, { sure = true }); Chip("Later", false, state::leaveReview) }
+            }
         }
     }
 }

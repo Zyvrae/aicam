@@ -35,7 +35,7 @@ class FaceTest {
             val p = ImagePicture(e.image)
             val faces = finder.find(p).mapIndexed { i, f -> f.copy(id = i + 1) }
             if (e.people.isEmpty()) { if (faces.isNotEmpty()) falseFaces++; continue }
-            val plan = PeopleFraming.plan(faces, p.width.toFloat() / p.height, 2f)
+            val plan = PeopleFraming.plan(faces, p.width.toFloat() / p.height, { minOf(it, 2f) })
             val idea = plan.ideas.firstOrNull()
             val fits = idea?.let { i -> e.people.map { inside(it, i) } }
             val big = e.people.indices.maxBy { (e.people[it][3] - e.people[it][1]) * (e.people[it][2] - e.people[it][0]) }
@@ -104,5 +104,5 @@ class FaceTest {
         assertTrue(File(PictureSet.root, "app/src/main/assets/faces-licence.txt").readText().contains("Redistribution"))
     }
 
-    @Test fun `no people, no plan`() = assertEquals(PeoplePlan.None, PeopleFraming.plan(emptyList(), .75f, 2f))
+    @Test fun `no people, no plan`() = assertEquals(PeoplePlan.None, PeopleFraming.plan(emptyList(), .75f, { it }))
 }

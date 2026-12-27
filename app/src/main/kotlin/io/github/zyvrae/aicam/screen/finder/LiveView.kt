@@ -85,8 +85,8 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
         val start = withFrameNanos { it }
         while (true) withFrameNanos { clock = (it - start) / 1e9f }
     }
-    if (state.watching) PhoneMotion(state)
-    if (live && state.anyone) PhoneLean(state)
+    if (state.watching || state.checksShape) PhoneMotion(state)
+    if (live && (state.anyone || state.coach.phase == CoachPhase.Ready)) PhoneLean(state)
     if (state.autoArmed) LaunchedEffect(state) { try { while (true) { state.tickAuto(); delay(33) } } finally { state.tickAuto() } }
     if (phase.tracking) LaunchedEffect(state) { while (true) { state.follow(); delay(33) } }
 
@@ -137,16 +137,20 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
             if (held.focus && held.brightness) "Focus and brightness locked" else if (held.focus) "Focus locked" else "Brightness locked",
             Modifier.align(Alignment.TopCenter).padding(top = 18.dp),
         )
+        else if (shown && state.talk == null && !state.recording && state.mode != Mode.Video) Column(Modifier.align(Alignment.TopCenter).padding(10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+            if (state.mode.coached) state.wish?.let { WishChip(it, "Clear the wish", state::type, state::clearWish) }
+            if (live && state.look == Mono) WishChip("Next photos in black and white", "Back to colour", { }, { state.look = null })
+        }
         val note = when {
             !live -> if (small) "Sample" else "Sample, not saved"
             !shown -> null
             state.said != null -> state.said
             state.recording -> if (small) "Not saved" else "Video is not saved yet"
             state.mode == Mode.Portrait -> "Blur comes later"
-            state.mode == Mode.Night -> if (state.capabilities.nightBoost) "Brightened for the dark" else "Night photos come later"
+            state.mode == Mode.Night -> if (state.camera?.enhanced != null) "Your phone's night mode is on" else "Merges several photos. Hold still"
             else -> null
             // One hint at a time. With a frame on screen the words are in the card below.
-        } ?: if (live && shown && !state.coach.active) state.hint ?: "Hold still".takeIf { state.filling && !state.closer } else null
+        } ?: if (live && shown && !state.coach.active) state.hint ?: if (!state.autoArmed) null else if (state.filling && state.goodShot) "Good shot, hold still" else state.missing?.fix else null
         Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp, start = 12.dp, end = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
             val links = LocalUriHandler.current
             state.qr?.let { QrChip(it, { links.openUri(it) }, { state.qr = null }) }

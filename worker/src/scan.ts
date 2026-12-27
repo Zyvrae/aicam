@@ -1,4 +1,4 @@
-import { type Idea, tipFits } from "./answer.ts";
+import { type Idea, readWish, tipFits } from "./answer.ts";
 import { findCrop, overlap, type Reach, type Shot } from "./crop.ts";
 import { jpegSize } from "./jpeg.ts";
 import { readLook } from "./look.ts";
@@ -48,6 +48,9 @@ export async function scan(request: Request, s: Services): Promise<Response> {
     if (finder === null || !reach || (front !== "0" && front !== "1") || (think !== null && think !== "none" && think !== "low")) return refuse(400, "numbers");
     const seen = readSeen(q);
     if (!seen || [q.get("private"), q.get("people")].some((v) => v !== null && v !== "0" && v !== "1")) return refuse(400, "numbers");
+    // In a header, as addresses are written down in more places.
+    const wish = readWish(request.headers.get("x-wish"));
+    if (wish === null) return refuse(400, "wish");
     // Private unless the app says both that the user allows more, and that nobody is in the picture.
     const privately = q.get("private") !== "0" || q.get("people") !== "0" || seen.faces.length > 0;
     const only = q.get("provider");
@@ -77,7 +80,7 @@ export async function scan(request: Request, s: Services): Promise<Response> {
     if ("again" in mine) { error = "daily"; return reply(429, { ...limit(mine.again), left: 0 }); }
 
     const shape = size.width / size.height;
-    const outcome = await ask({ picture, shape, front: front === "1", seen, privately, only, think }, deadline, s, board);
+    const outcome = await ask({ picture, shape, front: front === "1", seen, wish, privately, only, think }, deadline, s, board);
     error = outcome.errors.join(",");
     if (!outcome.answer) {
       // Our failure should not cost someone a scan.
@@ -90,7 +93,7 @@ export async function scan(request: Request, s: Services): Promise<Response> {
     // For testing. Never shown in the app's finder.
     const facts = { scene: answer.scene, errors: outcome.errors, tokens: outcome.tokens, ai_ms: outcome.aiMs };
     const ideas = answer.found ? answer.ideas : [];
-    const shots = different(subjectFirst(ideas.map((idea) => ({ idea, shot: findCrop(idea.subject, shape, finder, reach) })), seen, shape, finder, reach));
+    const shots = different(subjectFirst(ideas.map((idea) => ({ idea, shot: findCrop(idea.subject, shape, finder, reach) })), seen, shape, finder, reach, wish !== ""));
     if (!shots.length) return reply(200, { result: "nothing_found", tip: answer.found ? "" : answer.tip, ...about, test: facts });
     const look = answer.found ? answer.look : readLook({}, seen.faces.length > 0);
     return reply(200, {
@@ -101,6 +104,7 @@ export async function scan(request: Request, s: Services): Promise<Response> {
           subject: idea.name,
           tip: keep ? idea.tip : "",
           tip_kind: keep ? idea.tipKind : "none",
+          reason: idea.reason,
           crop: shot.crop,
           zoom: shot.zoom,
           megapixels: shot.megapixels,

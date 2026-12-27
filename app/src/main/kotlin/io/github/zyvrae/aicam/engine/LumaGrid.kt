@@ -27,6 +27,20 @@ class LumaGrid(val width: Int, val height: Int) {
         }
     }
 
+    /** As [fill], unmirrored, but each cell is an average, so fine patterns do not flicker. For comparing pictures. */
+    fun fillSmooth(y: ByteBuffer, stride: Int, w: Int, h: Int, rotation: Int) {
+        for (j in 0 until height) for (i in 0 until width) {
+            var sum = 0
+            for (n in 0 until 9) {
+                val u = (i + (n % 3 + .5f) / 3) / width; val v = (j + (n / 3 + .5f) / 3) / height
+                val sx = when (rotation) { 90 -> v; 180 -> 1 - u; 270 -> 1 - v; else -> u }
+                val sy = when (rotation) { 90 -> 1 - u; 180 -> 1 - v; 270 -> u; else -> v }
+                sum += y.get((sy * h).toInt().coerceIn(0, h - 1) * stride + (sx * w).toInt().coerceIn(0, w - 1)).toInt() and 255
+            }
+            cells[j * width + i] = (sum / 9).toByte()
+        }
+    }
+
     /** The same from any upright picture. */
     fun fill(p: io.github.zyvrae.aicam.engine.face.FacePicture) {
         for (j in 0 until height) for (i in 0 until width) cells[j * width + i] = p.light(((i + .5f) * p.width / width).toInt(), ((j + .5f) * p.height / height).toInt()).toByte()
