@@ -62,7 +62,11 @@ design/study/   drawn reference for the viewfinder. Not app code
 - Ideas from a scan are checked on the phone (`coach/Ideas.kt`) before they are shown. A reason is shown only if the service gave one.
 - Camera, coach, Looks and photo storage each sit behind an engine interface.
 - If camera access is refused, show the sample scene, labelled as a sample, and a way to turn the camera on.
-- **Never correct a photo's shape on a guess,** and no rule for one phone model: only what was measured on that phone (`engine/Shapes.kt`).
+- **Never correct a photo's shape on a guess,** and no rule for one phone model: only what was measured on that phone (`engine/Shapes.kt`). Photos use only a setup proven right by test shots, which are never saved.
+- **The photo shows what was there at the press.** The first frame leads, unless it is blurred and the scene is the same (`Moment`). A step that is not better than the first frame is skipped (`Proof`).
+- **No Look by itself,** unless "Auto Look" is on, and then only gentle ones.
+- **Find the shot never ends in nothing:** the phone's own framing first, the AI's behind it.
+- **Deleting is instant:** hide first, clean up behind. Nothing the user waits for may queue behind photo work (`Turns`).
 - Every feature reads `DeviceCapabilities`. Unsupported modes and lenses are not shown, not greyed out.
 - **Grain is cleaned before sharpening,** by our own arithmetic. No AI touches a photo's pixels. The order is merge, clean, light and colour, Look, sharpen.
 - **A photo is on disk before it is worked on,** so closing the app loses nothing.
@@ -94,12 +98,12 @@ design/study/   drawn reference for the viewfinder. Not app code
 - `./gradlew testDebugUnitTest -Proborazzi.test.record=true` runs all tests and writes the images to `app/build/shots`.
 - Worker: `npm test` in `worker/` checks types, builds, and runs all tests. They never call a real AI.
 - Face and framing scores need the test pictures: `testset/fetch.py <folder>`, then `-Paicam.pictures=<folder>`. Rules may be tuned on the tuned set only.
-- Grain needs pretend bursts: `testset/bursts.py <pictures> <folder>`, then `-Paicam.bursts=<folder>` and `BurstTest`.
+- Grain needs pretend bursts: `testset/bursts.py <pictures> <folder>`, then `-Paicam.bursts=<folder>` and `BurstTest`. Check cloth too, not only faces and skies. `LabTest` has a drawn one.
 - **Open the images.** List what is weak, fix it, at least two rounds per screen. Then remove one thing.
 - Copy: sentence case, plain words, coach tips 3 to 7 words with one instruction.
 
 ## Building an APK
-`scripts/build-apk.sh` raises the version code, builds, and checks the signing key, so each debug APK installs over the last. The key stays out of git (public repo): see `signing/README.md`. Debug builds use the id `io.github.zyvrae.aicam.debug`.
+`scripts/build-apk.sh` raises the version code, builds, and checks the signing key, so each debug APK installs over the last. The key stays out of git (public repo): see `signing/README.md`. Debug builds use the id `io.github.zyvrae.aicam.debug` and are not debuggable, as that makes Kotlin several times slower.
 
 **Every build the user approves:** send the APK in the chat, and publish a GitHub pre-release "AI Cam build N" with the APK and three short lines on installing it. Same signing key, never uploaded. If releases are refused, give the exact steps with a prefilled link.
 

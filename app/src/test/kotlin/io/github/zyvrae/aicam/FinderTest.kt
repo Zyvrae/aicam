@@ -261,14 +261,15 @@ class FinderTest {
 
     @Test fun `the AI's answer takes the place of the phone's own when it comes in time, but not after the photo`() {
         val better = CoachTarget(.32f, .4f, 1.4f, "Red awning", "Move closer", reason = "It glows")
-        open(engine = { kotlinx.coroutines.delay(3_000); CoachResult.Found(listOf(better)) }, camera = StillCamera())
+        var answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        open(engine = { answer.await(); CoachResult.Found(listOf(better)) }, camera = StillCamera())
         tap("Find the shot"); found()
         assertNull(state.coach.target!!.subject); assertTrue(state.improving)
-        pass(4_500)
+        answer.complete(Unit); pass(1_500)
         assertEquals("Red awning", state.coach.target!!.subject); assertFalse(state.improving)
         assertTrue(state.coach.phase.tracking)
-        compose.runOnIdle { state.cancelCoach() }; turn(700f, 0f); pass(400)
-        tap("Find the shot"); found(); tap(shutterName()); pass(5_000)
+        compose.runOnIdle { state.cancelCoach() }; turn(700f, 0f); pass(400); answer = kotlinx.coroutines.CompletableDeferred()
+        tap("Find the shot"); found(); tap(shutterName()); pass(500); answer.complete(Unit); pass(1_500)
         assertEquals("the photo is taken, nothing comes up any more", CoachPhase.Idle, state.coach.phase)
     }
 

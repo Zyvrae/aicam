@@ -92,6 +92,7 @@ Stops are never closer than their word plus 10, or 48. Choices such as white bal
 ## Viewfinder layout
 Tall phone (412x915): status, top line 48, live view 396 wide at the photo's ratio, gap 8, control card 212, mode strip.
 The mode dot sits 10 above the foot of the strip, clear of the phone's gesture bar.
+**Full and 9:16:** the picture lies under the controls. Full is the whole screen, edge to edge, in its own shape, with square corners. 9:16 is as wide or as high as fits. The top line, card and mode strip are see-through black (72 to 80%), so words stay readable over snow. Hints and the ghost frame's buttons keep to the free part. The resting corner marks are left out, as they would run under the card.
 Pro adds 48 to the card for the row of dials. On narrow cards the coach button drops its icon so the words fit on one line.
 Short phone (360x640): the top line becomes a column beside the live view. Otherwise a 3:4 picture leaves no room for controls.
 At text sizes above 130%, and on cards under 330 wide, the coach button takes its own full-width row above the shutter.
@@ -106,6 +107,8 @@ Landscape: card on the thumb side, live view fills the height. Left-handed layou
 
 **Auto button:** beside the shutter, "Auto" over "on" or "off". White when on. It is the only switch for the auto shutter. In large text it stands on the other side of the shutter. The button to switch cameras is in the line of options.
 **After a photo** the finished picture covers the live view only, with Save, Delete and Later below it. The shutter below stays free. A small number on the last photo counts what is not saved yet.
+
+**Find the shot:** the phone's own framing appears within a second, with "The AI is looking too" under the tip while it waits. A better answer glides into its place. There is no failure card, except for the daily limit and a picture without anything to see.
 
 **Mic:** in the line of options, Photo only. Its panel lies over the foot of the live view, never over the shutter: Listening (red mic, the words as they come, Stop), then the words to correct, Say it, Use it. The wish then stays at the top of the live view with a cross.
 
@@ -123,7 +126,7 @@ The live view has rounded corners; the saved photo does not. The corners hidden 
 ## Editor and gallery
 Everything touching the photo is black or graphite. Sand glow only on the Looks card. Gallery is black. The photo comes first; its controls sit below it, or beside it in landscape: Auto, Look, Off, then Save and Delete. One dial or strip is open at a time.
 
-**Choosing a Look:** a row of small pictures of this very photo, 72 dp, one for each Look, with its name below. "For this photo" comes first with "No Look" and five that suit it, then "Favourites", the ten groups, and "Yours". The group names above the row jump there and follow it. The chosen one has a white border. A heart beside the Look's name makes it a favourite; favourites carry a small heart. The last place in the row adds a `.cube` file. On low screens Save, Share and Delete make room for the row.
+**Choosing a Look:** a row of small pictures of this very photo, 72 dp, one for each Look, with its name below. "For this photo" comes first with "No Look" and five that suit it, then "Yours", "Favourites" and the ten groups. The group names above the row jump there and follow it. The chosen one has a white border. A heart beside the Look's name makes it a favourite; favourites carry a small heart. Right after "No Look" stands "Add your own (.cube)", with "Yours" as the second group. On low screens Save, Share and Delete make room for the row.
 
 "Why this photo" is a graphite card of plain facts, name left, value right.
 
