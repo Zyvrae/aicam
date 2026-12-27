@@ -13,6 +13,7 @@ import io.github.zyvrae.aicam.engine.More
 import io.github.zyvrae.aicam.engine.compared
 import io.github.zyvrae.aicam.engine.finish.Done
 import io.github.zyvrae.aicam.engine.finish.Extra
+import io.github.zyvrae.aicam.engine.finish.Grain
 import io.github.zyvrae.aicam.engine.finish.Lab
 import io.github.zyvrae.aicam.engine.finish.Merge
 import io.github.zyvrae.aicam.engine.finish.Moment
@@ -157,6 +158,14 @@ private fun decoded(jpeg: ByteArray, cut: Rect, sample: Int): Bitmap? {
     else @Suppress("DEPRECATION") BitmapRegionDecoder.newInstance(jpeg, 0, jpeg.size, false)
     return try { reader?.decodeRegion(cut, BitmapFactory.Options().apply { inSampleSize = sample; inMutable = true }) } finally { reader?.recycle() }
 }
+
+/** How strong the grain of a photo is in its own pixels, from a piece out of its middle. */
+internal fun grainOf(jpeg: ByteArray): Float? = try {
+    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, o)
+    val s = minOf(1024, o.outWidth, o.outHeight); val x = (o.outWidth - s) / 2; val y = (o.outHeight - s) / 2
+    decoded(jpeg, Rect(x, y, x + s, y + s), 1)?.let { b -> Grain.guess(BitmapPixels(b)).total.also { b.recycle() } }
+} catch (e: OutOfMemoryError) { null }
 
 /** A quick small copy, lying as in the file. Null if it cannot be read. */
 internal fun glance(jpeg: ByteArray): Bitmap? = try {

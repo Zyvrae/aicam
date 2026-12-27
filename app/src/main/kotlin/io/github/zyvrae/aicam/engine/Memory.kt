@@ -51,10 +51,10 @@ class PhoneMemory(context: Context) : Memory {
     override var saveAll by flag("save_all", false)
     override var voiceTold by flag("voice_told", false)
     override var album by flag("album_told", false)
-    // Under a new name: build 9 blamed the wrong picture, and builds before it wrote down what was not proven.
+    // Under a new name: build 10 took the nearest usual amount and used it in every light and zoom, build 9 blamed the wrong picture.
     override var shapes: String
-        get() = kept.getString("measured_shapes", null).orEmpty()
-        set(v) = kept.edit { putString("measured_shapes", v); remove("proven_shapes"); remove("shapes"); remove("sizes") }
+        get() = kept.getString("real_shapes", null).orEmpty()
+        set(v) = kept.edit { putString("real_shapes", v); remove("measured_shapes"); remove("proven_shapes"); remove("shapes"); remove("sizes") }
     override var ownShapes: String
         get() = kept.getString("own_shapes", null).orEmpty()
         set(v) = kept.edit { putString("own_shapes", v) }

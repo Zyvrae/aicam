@@ -76,6 +76,7 @@ import io.github.zyvrae.aicam.engine.Held
 import io.github.zyvrae.aicam.engine.LongLens
 import io.github.zyvrae.aicam.engine.LumaGrid
 import io.github.zyvrae.aicam.engine.Manual
+import io.github.zyvrae.aicam.engine.Shapes
 import io.github.zyvrae.aicam.engine.Source
 import io.github.zyvrae.aicam.engine.compared
 import io.github.zyvrae.aicam.engine.ManualControls
@@ -158,11 +159,40 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
 
     // The sizes never change because of a photo's shape: starting the camera again makes the live view black. A stretched photo is corrected.
     private var origin: Source? = null
-    override val source get() = origin?.copy(lens = lens())
+    override val source get() = origin?.copy(lens = lens(), way = listOfNotNull("dim".takeIf { dimSeen }, "zoomed".takeIf { zoomedIn() }, Shapes.Tall.takeIf { tall }).joinToString(" "))
+    /** Photos in the sensor's own 16:9 size. */
+    @Volatile private var tall = false
+    private fun zoomedIn(): Boolean { val l = capabilities?.lenses.orEmpty().sorted().lastOrNull { it <= zoomedTo * 1.02f } ?: 1f; return zoomedTo > l * 1.03f }
+
+    /** As large as the 4:3 photo is long, or it would cost pixels. */
+    private fun hasTall(): Boolean = runCatching {
+        val sizes = Camera2CameraInfo.from(provider!!.getCameraInfo(selector())).getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!.getOutputSizes(android.graphics.ImageFormat.JPEG)
+        val long = sizes.maxOf { it.width }
+        sizes.any { it.width >= long * .9f && abs(it.width * 9f / it.height / 16 - 1) < .02f }
+    }.getOrDefault(false)
+
+    override suspend fun tall(on: Boolean): Boolean = oneByOne.withLock {
+        val p = provider; val was = capture
+        if (on == tall || p == null || was == null || camera == null || mode != null || on && !hasTall()) return@withLock false
+        tall = on
+        try {
+            val next = still()
+            was.targetRotation.let { next.targetRotation = it }
+            p.unbind(was); capture = null
+            camera = p.bindToLifecycle(owner, selector(), next)
+            capture = next
+            photo = next.resolutionInfo?.resolution?.let { Size(maxOf(it.width, it.height), minOf(it.width, it.height)) }
+            origin = origin?.copy(sizes = came(next, preview, analysis))
+            apply()
+            true
+        } catch (e: Exception) { failed("16:9", e); tall = false; bind(); false }
+    }
+    private fun came(still: ImageCapture?, pre: Preview?, eye: ImageAnalysis?) = listOf("photo" to still?.resolutionInfo, "live" to pre?.resolutionInfo, "analysis" to eye?.resolutionInfo)
+        .joinToString { (n, r) -> "$n ${r?.resolution?.let { "${it.width} x ${it.height}" } ?: "unknown"}" }
     @Volatile override var outlines: ((LumaGrid) -> Unit)? = null
     /** The lens at work inside a camera of several, if the phone says so. */
     @Volatile private var inside: String? = null
-    private var zoomedTo = 1f
+    @Volatile private var zoomedTo = 1f
 
     private val liveSize = Size(1440, 1080)
     private val eyeSize = Size(1280, 960)
@@ -273,6 +303,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     }
 
     private fun bind() {
+        tall = false
         val p = provider ?: return
         val back = p.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
         val selfie = p.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
@@ -334,10 +365,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
                 canSetLight = c.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true
                 shutters = c.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE); sensitivities = c.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
             }
-            origin = Source(
-                called(extra), setup, "", listOf("photo" to still.resolutionInfo, "live" to pre.resolutionInfo, "analysis" to eye.resolutionInfo)
-                    .joinToString { (n, r) -> "$n ${r?.resolution?.let { "${it.width} x ${it.height}" } ?: "unknown"}" },
-            )
+            origin = Source(called(extra), setup, "", came(still, pre, eye))
             watched = cam.cameraInfo
             cam.cameraInfo.cameraState.observe(owner, stateObserver)
         } catch (e: Exception) { if (extra != null) giveUp(e.javaClass.simpleName) else { camera = null; status = CameraStatus.Failed; failed("open", e) } }
@@ -364,7 +392,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         val builder = ImageCapture.Builder().setJpegQuality(97)
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setResolutionSelector(
-                ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO))
+                ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy(if (tall) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO))
                     .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
                     .build(),
             )
@@ -387,7 +415,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         val now = if (dim) works > DimWork * .7f else works > DimWork
         if (now != dimSeen) { dimSeen = now; main.execute { dim = now } }
     }
-    private var dimSeen = false
+    @Volatile private var dimSeen = false
 
     /** With the phone's own processing nobody says how hard the camera works. A picture that stays dark anyway says enough. */
     private fun noticeLight(image: ImageProxy) {

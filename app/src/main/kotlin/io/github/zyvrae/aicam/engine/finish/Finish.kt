@@ -116,7 +116,7 @@ object Finish {
      * the size it is finished in. [faces] is how bright each face is, 0 to 1. [left] is the grain that cleaning could not take out: lifting
      * dark parts would bring it up again.
      */
-    fun study(small: Pixels, grain: Float, crisp: Float, faces: List<Float> = emptyList(), left: Float = 0f): Recipe {
+    fun study(small: Pixels, grain: Float, crisp: Float, faces: List<Float> = emptyList(), left: Float = 0f, strain: Float = 0f): Recipe {
         val w = small.width; val h = small.height; val n = w * h
         val all = IntArray(n).also { small.read(0, h, it) }
         val y = FloatArray(n) { luma(all[it]) / 255f }
@@ -139,7 +139,10 @@ object Finish {
         // Faces decide where they are: lit ones are not washed out, and a pale wall behind them does not darken them.
         if (people) ev = if (ev > 0) min(ev, max(0f, (.62f - face) * 2f)) else if (face > .72f) max(ev, -.25f) else 0f
 
-        val shadows = if (night) .18f else if (against) .6f else (dark * 1.5f - .08f).coerceIn(0f, .55f) * (1 - .5f * noise(left))
+        // Lifting the dark lifts its grain too, even what was cleaned. So only as far as the photos taken together can carry.
+        val room = if (strain <= Carries) 1f else (Carries / strain).coerceAtLeast(.3f)
+        if (ev > 0) ev *= room
+        val shadows = room * if (night) .18f else if (against) .6f else (dark * 1.5f - .08f).coerceIn(0f, .55f) * (1 - .5f * noise(left))
         val highlights = ((bright - white * .6f) * 2.2f).coerceIn(0f, .6f)
         val black = if (night) 0f else ((p1 - .035f) * .8f).coerceIn(0f, .07f)
         val spread = p95 - p5
@@ -167,6 +170,8 @@ object Finish {
         return Recipe(grain, noise, ev, shadows, highlights, red, blue, black, contrast, colour, sharpen(crisp, noise), base(y, w, h))
     }
 
+    /** Grain of one photo by the root of how many were merged, in steps of 255, that may be brightened as much as the scene asks for. */
+    private const val Carries = .9f
     internal fun noise(grain: Float) = ((grain - 1.3f) / 4.5f).coerceIn(0f, 1f)
     internal fun sharpen(crisp: Float, noise: Float) = (.62f * (1 - (crisp - .16f) / .3f).coerceIn(.15f, 1f) * (1 - noise * .8f)).coerceIn(0f, .62f)
 

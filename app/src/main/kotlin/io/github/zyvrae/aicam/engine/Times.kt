@@ -18,5 +18,7 @@ class Times {
         const val Ready = "press to finished photo on screen"; const val Full = "press to finished photo in full size"; const val Work = "finish one photo"; const val Delete = "delete"; const val Framed = "find the shot, by the phone"; const val Answered = "find the shot, by the AI"
         /** All photos of one press are taken by then, and this is about how long finishing them in full size may take, behind the finished one on the screen. */
         const val CaptureMs = 1_000L; const val WorkMs = 4_000
+        /** The same in little light, where only more photos take the grain out. The finder says "Hold still" meanwhile. */
+        const val DimCaptureMs = 2_500L; const val DimWorkMs = 12_000
     }
 }

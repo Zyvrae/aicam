@@ -13,6 +13,8 @@ data class Source(
     val lens: String,
     /** The sizes that came, in words. */
     val sizes: String,
+    /** What else can make a camera work in another way: "dim", "zoomed", or "16:9" for the sensor's own wide size. Each is measured by itself. */
+    val way: String = "",
 )
 
 /** What is known about the shapes in one photo. */
@@ -41,37 +43,38 @@ data class Shape(
  * wide, never too tall. So a photo wider than the live picture is itself the stretched one, and a photo narrower than it proves
  * that the live picture is. If they are alike, both can be wrong, and only the turning of the phone tells.
  *
- * What the user chose for a camera and lens, in [own], beats all of this.
+ * The amount is the measured one. Only what lies within the measuring error of a whole 16:9 cut, or of no stretch, counts as exactly that.
+ *
+ * What a photo clearly says about itself beats what is remembered from others: a camera may squeeze in daylight and not in the dark, or not
+ * when zoomed. What the user chose for a camera and lens, in [own], beats all of this.
  */
 class Shapes(private val kept: () -> String = { "" }, private val keep: (String) -> Unit = {}, own: () -> String = { "" }, private val keepOwn: (String) -> Unit = {}) {
     private val sure = read(kept())
     private val chosen = read(own())
     private fun read(text: String) = LinkedHashMap<String, Float>().apply {
-        text.lineSequence().forEach { l -> l.substringAfterLast('=').toFloatOrNull()?.let { v -> Stretches.find { abs(it - v) < .01f } }?.let { put(l.substringBeforeLast('='), it) } }
+        text.lineSequence().forEach { l -> l.substringAfterLast('=').toFloatOrNull()?.takeIf { it in .6f..1.67f }?.let { put(l.substringBeforeLast('='), it) } }
     }
     private fun text(m: Map<String, Float>) = m.entries.joinToString("\n") { "${it.key}=${it.value}" }
 
     /** What single photos said that is not enough yet. */
     private val hints = HashMap<String, Float>()
 
-    fun name(s: Source) = "${s.camera}|${s.setup}|${s.lens}"
+    fun name(s: Source) = "${s.camera}|${s.setup}|${s.lens}" + if (s.way.isEmpty()) "" else "~${s.way}"
     private fun liveKey(camera: String, setup: String) = "$camera|$setup|live"
-    private fun lensOf(name: String) = name.substringBefore('|') + "|" + name.substringAfterLast('|')
+    /** A choice counts in every light and zoom, but not for the sensor's other size, which comes out in another shape. */
+    fun lensOf(name: String) = name.substringBefore('|') + "|" + name.substringAfterLast('|').let { l -> l.substringBefore('~') + if (Tall in l) "~$Tall" else "" }
 
     @Synchronized private fun learn(key: String, v: Float) {
-        if (sure[key] == v) return
+        if (sure[key]?.let { like(it, v) } == true) return
         sure.remove(key); sure[key] = v
         while (sure.size > 60) sure.remove(sure.keys.first())
         keep(text(sure))
     }
 
     /** What the camera does to a photo held upright, if that is proven or was chosen. [name] as [name] says it. */
-    @Synchronized fun proven(name: String): Float? = chosen[lensOf(name)] ?: when (sure[name]) {
-        null -> null
-        Wide -> Wide
-        1f -> live(name.substringBeforeLast('|'))
-        else -> 1f
-    }
+    @Synchronized fun proven(name: String): Float? = chosen[lensOf(name)] ?: sure[name]?.takeIf { v -> hints[name]?.let { like(it, v) } != false }?.let { follows(it, name) }
+    /** The stretch of a photo that is [beside] times as wide as the live picture. */
+    private fun follows(beside: Float, name: String): Float? = if (beside > 1) beside else if (beside < 1) 1f else live(name.substringBeforeLast('|'))
     fun proven(s: Source): Float? = proven(name(s))
     /** The same as the photo is held. */
     fun proven(name: String, upright: Boolean): Float? = proven(name)?.let { turned(it, upright) }
@@ -82,12 +85,19 @@ class Shapes(private val kept: () -> String = { "" }, private val keep: (String)
     /** The live picture's own stretch, held upright: from the photos beside it, or else from the turning of the phone. */
     fun live(camera: String, setup: String): Float? = live("$camera|$setup")
     @Synchronized private fun live(setup: String): Float? {
-        val told = sure.filter { (k, v) -> v != 1f && k.startsWith("$setup|") && !k.endsWith("|live") }.values.map { if (it == Wide) 1f else Wide }.distinct()
-        return if (told.size > 1) null else told.firstOrNull() ?: sure["$setup|live"]
+        val told = sure.filter { (k, v) -> v != 1f && k.startsWith("$setup|") && !k.endsWith("|live") }.values.map { if (it > 1) 1f else 1 / it }
+        return if (told.any { !like(it, told[0]) }) null else told.firstOrNull() ?: sure["$setup|live"]
     }
 
     /** What the turning of the phone says about the live picture. Too tall is not possible, so that is a mistake and says nothing. */
     fun liveIs(camera: String, setup: String, wide: Float) { if (wide != .75f) learn(liveKey(camera, setup), wide) }
+
+    /** Photos in the sensor's own 16:9 size are worth a try: 4:3 ones came out stretched here, and 16:9 ones did not. */
+    @Synchronized fun wantsTall(camera: String, lens: String): Boolean {
+        val mine = "$camera|$lens"
+        fun stretched(of: String) = chosen[of]?.let { it != 1f } ?: sure.any { (k, v) -> !k.endsWith("|live") && lensOf(k) == of && v > 1 }
+        return stretched(mine) && !stretched("$mine~$Tall")
+    }
 
     /** What the user chose for this camera and lens, held upright, or null. */
     @Synchronized fun chosen(name: String): Float? = chosen[lensOf(name)]
@@ -105,16 +115,17 @@ class Shapes(private val kept: () -> String = { "" }, private val keep: (String)
         val upright = (photo ?: seen)?.let { it.width < it.height } ?: true
         val name = name(from)
         val fit = if (photo != null && seen != null && (photo.width < photo.height) == (seen.width < seen.height)) fit(photo, seen) else null
-        val beside = fit?.let { f -> Stretches.minBy { abs(ln(f.wide / it)) } }
-        if (beside == null || !counts(name, turned(beside, upright), fit.clear)) return known(from, upright)
-        val live = live(from.camera, from.setup)?.let { turned(it, upright) }
-        return known(from, upright).let { k -> if (live == null) k else k.copy(measured = fit.wide * live, remembered = false) }
+        val beside = fit?.let { f -> turned(real(f.wide), upright) } ?: return known(from, upright)
+        // Alone it changes nothing for others, but if it is clear it counts for itself.
+        if (!counts(name, beside, fit.clear) && !fit.clear) return known(from, upright)
+        val own = synchronized(this) { follows(beside, name) }?.let { turned(it, upright) }
+        return known(from, upright).let { k -> if (own == null) k else if (k.chosen) k.copy(measured = own, remembered = false) else Shape(own, own, false, from.sizes, name) }
     }
 
     /** One very clear photo is enough, or two that say the same. What was measured before needs the same to be overturned. */
     @Synchronized private fun counts(key: String, v: Float, clear: Boolean): Boolean {
-        if (sure[key] == v) { hints -= key; return true }
-        if (!(clear && sure[key] == null) && hints[key] != v) { hints[key] = v; return false }
+        if (sure[key]?.let { like(it, v) } == true) { hints -= key; return true }
+        if (!(clear && sure[key] == null) && hints[key]?.let { like(it, v) } != true) { hints[key] = v; return false }
         hints -= key
         learn(key, v)
         return true
@@ -131,9 +142,13 @@ class Shapes(private val kept: () -> String = { "" }, private val keep: (String)
     }
 
     companion object {
-        private const val Wide = 4 / 3f
+        /** The sensor's own wide size, as a [Source.way]. */
+        const val Tall = "16:9"
         /** Kept for a phone held upright. Held sideways, wide is tall. */
-        fun turned(v: Float, upright: Boolean) = if (upright) v else Stretches[2 - Stretches.indexOf(v)]
+        fun turned(v: Float, upright: Boolean) = if (upright) v else 1 / v
+        /** Measuring is a few percent off. */
+        private fun like(a: Float, b: Float) = abs(ln(a / b)) < .045f
+        private fun real(v: Float) = Stretches.firstOrNull { abs(ln(v / it)) < .035f } ?: v
     }
 }
 

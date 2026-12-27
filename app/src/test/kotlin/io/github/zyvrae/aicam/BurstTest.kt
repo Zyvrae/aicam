@@ -4,6 +4,7 @@ import io.github.zyvrae.aicam.engine.finish.ArrayPixels
 import io.github.zyvrae.aicam.engine.finish.Edit
 import io.github.zyvrae.aicam.engine.finish.Extra
 import io.github.zyvrae.aicam.engine.finish.Finish
+import io.github.zyvrae.aicam.engine.finish.Grain
 import io.github.zyvrae.aicam.engine.finish.Clean
 import io.github.zyvrae.aicam.engine.finish.Lab
 import io.github.zyvrae.aicam.engine.finish.Merge
@@ -34,15 +35,16 @@ class BurstTest {
         return ArrayPixels(w, h, IntArray(w * h) { p.all[(y + it / w) * p.width + x + it % w] })
     }
 
-    private fun finished(p: ArrayPixels, left: Float?): ArrayPixels {
+    /** [like]: what has no grain at all, finished in the very same way, to compare with. */
+    private fun finished(p: ArrayPixels, left: Float?, like: ArrayPixels? = null, strain: Float = 0f): ArrayPixels {
         val k = 400f / maxOf(p.width, p.height); val sw = (p.width * k).toInt(); val sh = (p.height * k).toInt()
         val small = ArrayPixels(sw, sh, IntArray(sw * sh) { i ->
             val x0 = (i % sw / k).toInt(); val y0 = (i / sw / k).toInt(); val n = (1 / k).toInt().coerceAtLeast(1); val s = IntArray(3)
             for (y in y0 until y0 + n) for (x in x0 until x0 + n) for (c in 0..2) s[c] += p.all[minOf(y, p.height - 1) * p.width + minOf(x, p.width - 1)] shr 16 - 8 * c and 255
             (s[0] / (n * n) shl 16) or (s[1] / (n * n) shl 8) or s[2] / (n * n)
         })
-        val (grain, crisp) = Finish.texture(p); val out = ArrayPixels(p.width, p.height, p.all.copyOf())
-        val r = Finish.study(small, 0f, 0f, emptyList(), left ?: 0f).let { if (left == null) it.with(grain, crisp) else it.with(left, crisp, clean = true) }
+        val (grain, crisp) = Finish.texture(p); val out = (like ?: p).let { ArrayPixels(it.width, it.height, it.all.copyOf()) }
+        val r = Finish.study(small, 0f, 0f, emptyList(), left ?: 0f, strain).let { if (left == null) it.with(grain, crisp) else it.with(left, crisp, clean = true) }
         Finish.apply(out, r, Edit(), null)
         return out
     }
@@ -54,14 +56,16 @@ class BurstTest {
         for (d in folder?.listFiles().orEmpty().sorted()) for ((name, aspect) in if (File(d, "f1.jpg").exists()) shapes else listOf("own" to null)) {
             fun read(f: String) = load(File(d, f)).let { if (aspect == null) it else cut(it, aspect) }
             val one = read("f0.jpg"); val p = read("f0.jpg")
-            val more = (1..5).map { "f$it.jpg" to 0f } + listOf("short.jpg" to -2f)
+            val more = (1..7).map { "f$it.jpg" to 0f } + listOf("short.jpg" to -2f)
             val start = System.nanoTime()
             val done = Lab.develop(p, more.filter { File(d, it.first).exists() }.map { (f, s) -> Extra(s) { use -> use(read(f)) } }, maxOf(1f, .75f / minOf(p.width / p.height.toFloat(), p.height / p.width.toFloat())), again = { to -> one.all.copyInto((to as ArrayPixels).all) })
             val ms = (System.nanoTime() - start) / 1_000_000
             save(p, File(d, "clean-$name.png"))
-            save(finished(one, null), File(d, "before-$name.png")); save(finished(p, done.after), File(d, "after-$name.png"))
+            val strain = Grain.guess(one).total / kotlin.math.sqrt(done.merged.toFloat())
+            save(finished(one, null), File(d, "before-$name.png")); save(finished(p, done.after, strain = strain), File(d, "after-$name.png"))
             val t = File(d, "truth.png").takeIf { it.exists() }?.let { read("truth.png") }
-            println("report ${d.name} $name: merged ${done.merged}, left ${done.left}, grain %.2f to %.2f, bright ${done.bright}, $ms ms, ${done.told}, %s".format(done.before, done.after, t?.let { "%.2f, was %.2f".format(quality(p, it), quality(one, it)) }))
+            t?.let { save(finished(p, done.after, it, strain), File(d, "goal-$name.png")) }
+            println("report ${d.name} $name: strain %.2f, ".format(strain) + "merged ${done.merged}, left ${done.left}, grain %.2f to %.2f, bright ${done.bright}, $ms ms, ${done.told}, %s".format(done.before, done.after, t?.let { "%.2f, was %.2f".format(quality(p, it), quality(one, it)) }))
             if (t != null && quality(p, t) < quality(one, t)) worse += "${d.name} $name"
             if (done.merged > 1 && "skipped" !in done.told) assertTrue("${d.name} $name ${done.told}", done.after < done.before * .8f)
         }

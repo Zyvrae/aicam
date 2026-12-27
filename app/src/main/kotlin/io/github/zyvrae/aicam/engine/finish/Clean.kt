@@ -10,11 +10,14 @@ import kotlin.math.sqrt
  * weakened: colour specks strongly, the light gently. Hair, leaves and letters stand out of the grain and stay. Nothing can be added.
  */
 object Clean {
+    /** Where the light is cleaned. [Flat] places hold nothing but grain: walls and skies beside cloth that needs its threads. */
+    enum class Light { Everywhere, Flat, Nowhere }
+
     /**
      * In place. [depth] is how many photos' worth of light a small square holds. [enlarged] is how much larger than a whole 4:3
-     * photo people will see this one: grain that is seen larger is cleaned more. Without [light] only specks of colour go.
+     * photo people will see this one: grain that is seen larger is cleaned more. [light] says where more than specks of colour goes.
      */
-    fun run(p: Pixels, grain: Grain, depth: (Int, Int, Int) -> Float, enlarged: Float = 1f, alive: () -> Boolean = { true }, light: Boolean = true) {
+    fun run(p: Pixels, grain: Grain, depth: (Int, Int, Int) -> Float, enlarged: Float = 1f, alive: () -> Boolean = { true }, light: Light = Light.Everywhere) {
         val w = p.width; val h = p.height
         val more = 1 + .3f * ln(enlarged.coerceIn(1f, 6f)) / ln(2f)
         val cw = (w + Cell - 1) / Cell; val ch = (h + Cell - 1) / Cell
@@ -24,7 +27,10 @@ object Clean {
         // Cloth, leaves and skin look much like grain. A little fine grain does no harm, smearing does. So single pixels are cleaned
         // gently, and only strong grain fully. What is coarser shows as blotches at any size, and holds little of the picture.
         val strong = ((grain.total * left.average().toFloat() - 1.2f) / 2.3f).coerceIn(0f, 1f)
-        val keep = FloatArray(LightHow.size) { s -> if (!light) 1f else Gentle[s] * (1 - strong) + Firm[s] * strong }
+        // Empty: the light is not touched.
+        val keep = FloatArray(if (light != Light.Nowhere) LightHow.size else 0) { s -> if (light == Light.Flat) 1f else Gentle[s] * (1 - strong) + Firm[s] * strong }
+        // The widest blotches of colour are only known for sure where several photos were laid over each other.
+        val colours = if (left.average() < .85f * more) ColourHow else ColourHow.copyOf(4)
         val across = (w + Core - 1) / Core
         var above = IntArray(0)
         val lanes = java.util.concurrent.ConcurrentLinkedQueue<Lane>()
@@ -38,7 +44,7 @@ object Clean {
             val out = IntArray((end - top) * w)
             parallel(across) { i ->
                 val lane = lanes.poll() ?: Lane()
-                lane.tile(rows, w, from, to, max(0, i * Core - Margin), min(w, (i + 1) * Core + Margin), i * Core, min(w, (i + 1) * Core), top, end, out, tables, keep, left, cw)
+                lane.tile(rows, w, from, to, max(0, i * Core - Margin), min(w, (i + 1) * Core + Margin), i * Core, min(w, (i + 1) * Core), top, end, out, tables, keep, colours, left, cw)
                 lanes += lane
             }
             above = rows.copyOfRange((max(0, end - Margin) - from) * w, (end - from) * w)
@@ -69,9 +75,9 @@ object Clean {
         private val done = Plane(full); private val doneU = Plane(halfRoom); private val doneV = Plane(halfRoom)
         private val steps = Array(5) { s -> Plane(((Room shr s) + 1) * ((Room shr s) + 1)) }; private val lights = Array(5) { s -> Plane(((Room shr s) + 1) * ((Room shr s) + 1)) }
         private val ready = Array(4) { s -> Plane(((Room shr s + 1) + 1) * ((Room shr s + 1) + 1)) }
-        private val d = FloatArray(full); private val e = FloatArray(full); private val t = FloatArray(full); private val most = FloatArray(full); private val line = FloatArray(Room + 4); private val sums = FloatArray(Room + 4)
+        private val d = FloatArray(full); private val e = FloatArray(full); private val t = FloatArray(full); private val most = FloatArray(full); private val calm = FloatArray(full); private val line = FloatArray(Room + 4); private val sums = FloatArray(Room + 4)
 
-        fun tile(rows: IntArray, w: Int, from: Int, to: Int, l: Int, r: Int, left: Int, right: Int, top: Int, end: Int, out: IntArray, tables: Tables, keep: FloatArray, much: FloatArray, cw: Int) {
+        fun tile(rows: IntArray, w: Int, from: Int, to: Int, l: Int, r: Int, left: Int, right: Int, top: Int, end: Int, out: IntArray, tables: Tables, keep: FloatArray, colours: FloatArray, much: FloatArray, cw: Int) {
             // Colours are looked at in half the size, so both sides are even. What is missing at the edge is repeated.
             val tw = (r - l + 1) / 2 * 2; val th = (to - from + 1) / 2 * 2
             y.size(tw, th); u.size(tw, th); v.size(tw, th)
@@ -80,8 +86,8 @@ object Clean {
                 y.v[k] = b; u.v[k] = (c and 255) - b; v.v[k] = (c shr 16 and 255) - b
             } }
             halve(u, hu); halve(v, hv); halve(y, hy)
-            gentle(y, y, tables.y, LightHow, keep, much, cw, l, from, 1, done)
-            gentle(hu, hy, tables.u, ColourHow, None, much, cw, l, from, 2, doneU); gentle(hv, hy, tables.v, ColourHow, None, much, cw, l, from, 2, doneV)
+            if (keep.isEmpty()) { done.size(tw, th); System.arraycopy(y.v, 0, done.v, 0, tw * th) } else gentle(y, y, tables.y, LightHow, keep, much, cw, l, from, 1, done)
+            gentle(hu, hy, tables.u, colours, None, much, cw, l, from, 2, doneU); gentle(hv, hy, tables.v, colours, None, much, cw, l, from, 2, doneV)
             even(tables, much, cw, l, from)
             for (i in 0 until tw * th) done.v[i] -= y.v[i]
             for (i in 0 until hu.w * hu.h) { doneU.v[i] -= hu.v[i]; doneV.v[i] -= hv.v[i] }
@@ -158,19 +164,27 @@ object Clean {
                         while (x < end) { most[o + x] = m * lut[b[o + x].toInt().coerceIn(0, 255)]; x++ }
                     }
                 }
+                // Over a wide place grain alone always adds up to the same. More than that is cloth, sand or skin, however faint.
+                for (i in 0 until w * h) { val m = most[i] / k; calm[i] = min(e[i] / (m * m + .01f), Loud) }
+                blur(calm, w, h, Wide[s])
                 lone(w, h)
                 blur(e, w, h, 2)
                 for (y in 0 until h) {
                     val o = y * w
                     for (x in 0 until w) {
-                        val m = most[o + x]
-                        e[o + x] = max(0f, 1 - m * m / (e[o + x] + .001f))
+                        val m = most[o + x]; val c = calm[o + x]
+                        // In a flat place even what sticks out by chance is grain.
+                        val sure = if (c <= Flat) Surely else if (c >= Alive) 1f else 1 + (Surely - 1) * (Alive - c) / (Alive - Flat)
+                        e[o + x] = max(0f, 1 - m * m * sure / (e[o + x] + .001f))
                     }
                 }
                 blur(e, w, h, 1)
                 val into = (if (s == 0) to else ready[s - 1]).size(w, h)
                 val stay = keep[s]
-                twice(if (s == n - 1) steps[s] else ready[s], w, h, line) { y, r -> val o = y * w; for (x in 0 until w) into.v[o + x] = r[x] + d[o + x] * (stay + (1 - stay) * e[o + x]) }
+                twice(if (s == n - 1) steps[s] else ready[s], w, h, line) { y, r -> val o = y * w; for (x in 0 until w) {
+                    val c = calm[o + x]; val keeps = if (c <= Flat) stay * Least else if (c >= Alive) stay else stay * (Least + (1 - Least) * (c - Flat) / (Alive - Flat))
+                    into.v[o + x] = r[x] + d[o + x] * (keeps + (1 - keeps) * e[o + x])
+                } }
             }
         }
 
@@ -206,12 +220,18 @@ object Clean {
     private const val Alike = 8f
     /** Steps across and down, in pairs of pixels: near ones and far ones, as blotches are wide. */
     private val Around = intArrayOf(1, 0, -1, 0, 0, 1, 0, -1, 3, 1, -3, -1, -1, 3, 1, -3, 5, -2, -5, 2, 2, 5, -2, -5, 8, 3, -8, -3, -3, 8, 3, -8, 5, 6, -5, -6, 6, -5, -6, 5)
-    private const val Trace = .1f
+    private const val Trace = .05f
+    /** Energy of a wide place, in times the grain's own: up to [Flat] there is nothing but grain, from [Alive] on there is something to keep. */
+    private const val Flat = 1.35f; private const val Alive = 1.9f; private const val Loud = 5f
+    /** Of what usually stays of the grain, this much stays in a flat place. */
+    private const val Least = .06f
+    private const val Surely = 2f
+    private val Wide = intArrayOf(12, 9, 6, 4, 3)
     /** How many times the grain counts as grain, from the finest scale to the coarsest. */
-    private val LightHow = floatArrayOf(1.1f, 1f, .9f, .8f)
-    /** The share of the light's grain that stays, for little grain and for much. */
-    private val Gentle = floatArrayOf(.7f, .45f, .15f, 0f)
-    private val Firm = floatArrayOf(.3f, .1f, 0f, 0f)
-    private val None = FloatArray(4)
-    private val ColourHow = floatArrayOf(1.4f, 1.4f, 1.3f, 1.2f)
+    private val LightHow = floatArrayOf(1.1f, 1f, .9f, .8f, .8f)
+    /** The share of the light's grain that stays, for little grain and for much. The widest blotches only go in flat places, as elsewhere they are shading. */
+    private val Gentle = floatArrayOf(.7f, .45f, .15f, 0f, 1f)
+    private val Firm = floatArrayOf(.3f, .1f, 0f, 0f, 1f)
+    private val None = FloatArray(5)
+    private val ColourHow = floatArrayOf(1.4f, 1.4f, 1.3f, 1.2f, 1.1f)
 }

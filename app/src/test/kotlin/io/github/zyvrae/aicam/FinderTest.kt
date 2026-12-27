@@ -316,13 +316,31 @@ class FinderTest {
     // ---- Within a second ----
 
     @Test fun `everything is taken within a second of the press, with fewer photos on a slow phone`() {
-        val camera = StillCamera().apply { takes = 120; dim = true }; val store = StillStore()
+        val camera = StillCamera().apply { takes = 120 }; val store = StillStore()
         open(camera = camera, store = store)
-        for ((takes, some) in listOf(120L to 4..6, 400L to 2..2, 900L to 1..1)) {
+        for ((takes, some) in listOf(120L to 3..3, 400L to 2..2, 900L to 1..1)) {
             camera.takes = takes; camera.shots = 0
             compose.runOnIdle { state.take() }; pass(3_000)
             assertTrue("$takes ms each: ${camera.shots}", camera.shots in some)
         }
+    }
+
+    @Test fun `in little light up to eight photos, two and a half seconds at most, and hold still until the last one`() {
+        val camera = StillCamera().apply { dim = true }; val store = StillStore()
+        open(camera = camera, store = store, memory = Memory.Short(saveAll = false))
+        for ((takes, some) in listOf(200L to 8..8, 460L to 5..5, 900L to 2..2)) {
+            camera.takes = takes; camera.shots = 0
+            compose.runOnIdle { state.take() }; pass(700)
+            says("Hold still"); assertNull("the big picture would hide it", state.review)
+            pass(2_400)
+            assertTrue("$takes ms each: ${camera.shots}", camera.shots in some)
+            compose.waitUntil(20_000) { compose.mainClock.advanceTimeBy(50); state.review != null }
+            assertNull(state.said); assertTrue(store.kept.values.last().note.dark)
+            compose.runOnIdle { state.leaveReview() }; pass(300)
+        }
+        // The phone's light is on: nothing special.
+        compose.runOnIdle { state.torch = true }; camera.takes = 200; camera.shots = 0
+        compose.runOnIdle { state.take() }; pass(3_000); assertEquals(3, camera.shots)
     }
 
     @Test fun `no Look is put on by itself, and only gently if that was asked for`() {
@@ -744,7 +762,7 @@ class FinderTest {
         tap("Take photo"); pass(600)
         assertEquals("by day", 3, camera.shots)
         compose.runOnIdle { camera.dim = true; camera.shots = 0 }; tap("Take photo"); pass(600)
-        assertEquals("more in little light", 5, camera.shots)
+        assertEquals("more in little light", 8, camera.shots)
         compose.runOnIdle { camera.shots = 0; camera.enhanced = "HDR by the phone" }; compose.waitForIdle()
         tap("Take photo"); pass(600)
         assertEquals(1, camera.shots)

@@ -233,13 +233,14 @@ class GalleryTest {
             return Film(ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 97, it) }.toByteArray(), 90, false)
         }
         val f = grainy(1)
-        val frame = (gallery.keep(f, 3f / 4, Edit(), Note()) as Keep).frame
+        val frame = (gallery.keep(f, 3f / 4, Edit(), Note(dark = true)) as Keep).frame
         assertTrue("safe before anything is done to it", gallery.frames().single().raw)
         gallery.add(frame, listOf(More(grainy(2).jpeg), More(grainy(3).jpeg)))
         gallery.show(frame, 200)
         assertTrue("looking at it does not wait for that", gallery.frames().single().raw)
         assertEquals(3, gallery.finish(frame).frame.note.merged)
         assertEquals(3, gallery.frames().single().note.merged)
+        gallery.frames().single().note.let { assertTrue(it.dark); assertTrue("the steps are kept for the phone report", it.work!!.startsWith("merge")) }
         fun files() = File(RuntimeEnvironment.getApplication().filesDir, "photos/${frame.id}").list()!!.toSet()
         assertTrue("all of them stay until it is saved, should its shape turn out wrong", "more-2.jpg" in files())
         gallery.change(frame.copy(edit = Edit(auto = .5f)))

@@ -73,6 +73,11 @@ interface CameraEngine {
     fun enhance(kind: Enhance) = Unit
     /** The camera, sizes and lens in use now. */
     val source: Source? get() = null
+    /**
+     * Takes photos in the sensor's own 16:9 size, if it has one, instead of 4:3. A camera that squeezes a 16:9 cut into 4:3 files has nothing
+     * to squeeze there. Only for a shape the user just chose: the live view may blink. False if it stays as it was.
+     */
+    suspend fun tall(on: Boolean): Boolean = false
     /** A test photo to compare with the live picture, never kept or shown. Null if the camera is busy: a real photo never waits for one to start. */
     suspend fun probe(): Film? = null
     /** Called off the main thread with a small upright copy of the live picture about ten times a second, while set. Not reused soon. */

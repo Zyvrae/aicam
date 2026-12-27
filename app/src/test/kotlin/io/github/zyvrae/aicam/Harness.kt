@@ -115,8 +115,10 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
         val from = if (squeezes == null) null else source!!
         if (from == null || !squeezed) return film(raw, from, w, h)
         // As some phones do: a 16:9 cut of the sensor, squeezed into a 4:3 file. The sensor lies on its side.
-        val cut = Bitmap.createBitmap(raw, 0, raw.height / 8, raw.width, raw.height * 3 / 4)
-        return film(Bitmap.createScaledBitmap(cut, raw.width, raw.height, true), from, w, h)
+        val high = (raw.height * keeps).roundToInt()
+        val cut = Bitmap.createBitmap(raw, 0, (raw.height - high) / 2, raw.width, high)
+        // In the sensor's own size there is nothing to squeeze.
+        return if (tall) film(cut, from, w, h) else film(Bitmap.createScaledBitmap(cut, raw.width, raw.height, true), from, w, h)
     }
 
     /** What the camera sends besides the photo to compare it with. */
@@ -124,9 +126,15 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
     var squeezes: Sends? = null
     /** Whether its photos are a 16:9 cut squeezed into 4:3, and what its live picture shows of the view: all of it, the 4:3 piece of that same cut, or the cut, squeezed too. */
     var squeezed = true
+    /** How much of the sensor's short side its cut keeps. */
+    var keeps = .75f
+    /** Photos in the sensor's own 16:9 size, if this phone has one. */
+    var tall = false
+    var hasTall = false
+    override suspend fun tall(on: Boolean): Boolean { if (on && !hasTall || on == tall) return false; tall = on; return true }
     enum class Live { Whole, Piece, Squeezed }
     var sees = Live.Whole
-    override val source get() = squeezes?.let { io.github.zyvrae.aicam.engine.Source(if (front) "front" else if (enhanced != null) "back hdr" else "back", "large", "1.0x", "photo large") }
+    override val source get() = squeezes?.let { io.github.zyvrae.aicam.engine.Source(if (front) "front" else if (enhanced != null) "back hdr" else "back", "large", "1.0x", "photo large", listOfNotNull("dim".takeIf { dim }, "zoomed".takeIf { lastZoom > 1.03f }, "16:9".takeIf { tall }).joinToString(" ")) }
     override var brackets = false
     override val lit get() = .01f
     val lights = mutableListOf<Float>()

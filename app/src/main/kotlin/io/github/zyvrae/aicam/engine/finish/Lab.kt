@@ -19,9 +19,9 @@ object Lab {
      * the first photo into a picture once more, for that. [spent] is told how long each step took, in milliseconds.
      */
     fun develop(base: Pixels, more: List<Extra>, enlarged: Float, alive: () -> Boolean = { true }, spent: (String, Long) -> Unit = { _, _ -> }, again: ((Pixels) -> Unit)? = null) =
-        develop(base, more, enlarged, alive, spent, again, true, true, null)
+        develop(base, more, enlarged, alive, spent, again, true, Clean.Light.Everywhere, null)
 
-    private fun develop(base: Pixels, more: List<Extra>, enlarged: Float, alive: () -> Boolean, spent: (String, Long) -> Unit, again: ((Pixels) -> Unit)?, merges: Boolean, light: Boolean, known: Grain?): Done {
+    private fun develop(base: Pixels, more: List<Extra>, enlarged: Float, alive: () -> Boolean, spent: (String, Long) -> Unit, again: ((Pixels) -> Unit)?, merges: Boolean, light: Clean.Light, known: Grain?): Done {
         fun <T> timed(name: String, work: () -> T): T { val t = System.nanoTime(); return work().also { spent(name, (System.nanoTime() - t) / 1_000_000) } }
         val before = Grain.guess(base)
         val proof = Proof(base)
@@ -40,17 +40,17 @@ object Lab {
         }
         // Cleaned before the bright parts come in, as those have a grain of their own.
         val share = sqrt(1 / merge.depth() + .03f)
-        val dirty = max(if (light) grain.total else 0f, grain.colour) * share >= if (light || merge.used > 1) Visible else Visible * 2f
+        val dirty = max(if (light != Clean.Light.Nowhere) grain.total else 0f, grain.colour) * share >= if (light != Clean.Light.Nowhere || merge.used > 1) Visible else Visible * 4f
         var told = if (merge.used > 1) "merge $merged" else "one photo"
         if (dirty && alive()) {
             timed("clean") { Clean.run(base, grain, merge::depth, enlarged, alive, light) }
             val clean = proof.of(base, grain, merge::depth, merged)
-            told += if (light) ", clean $clean" else ", colour only"
-            // Taking out a little grain is not worth any detail. Then only specks of colour go, which hold none.
+            told += when (light) { Clean.Light.Everywhere -> ", clean $clean"; Clean.Light.Flat -> ", flat places $clean"; else -> ", colour only" }
+            // Taking out a little grain is not worth any detail. One photo alone cannot tell a flat place from a faint pattern. Then only flat places are cleaned, or only specks of colour go, which hold none.
             val little = clean.grain > merged.grain * .85f && (clean.detail < merged.detail - .015f || clean.texture < merged.texture - .04f)
-            if (light && merged.sure && again != null && alive() && (little || clean.detail < merged.detail - .05f || clean.texture < merged.texture - if (clean.grain < merged.grain * .5f) .22f else .12f)) {
+            if (light != Clean.Light.Nowhere && merged.sure && again != null && alive() && (little || clean.detail < merged.detail - .05f || clean.texture < merged.texture - if (light == Clean.Light.Flat) .05f else if (clean.grain < merged.grain * .5f) .22f else .12f)) {
                 again(base)
-                return develop(base, more, enlarged, alive, spent, again, merges, false, known ?: merge.grain).let { Done(it.merged, it.left, it.before, it.after, it.bright, it.cleaned, "$told skipped, ${it.told}") }
+                return develop(base, more, enlarged, alive, spent, again, merges, if (light == Clean.Light.Everywhere && merge.used > 1) Clean.Light.Flat else Clean.Light.Nowhere, known ?: merge.grain).let { Done(it.merged, it.left, it.before, it.after, it.bright, it.cleaned, "$told skipped, ${it.told}") }
             }
         }
         var bright = false
@@ -62,7 +62,7 @@ object Lab {
 
     /** Less grain than this nobody sees, in steps of 255: in one photo, and after merging. */
     private const val Little = 1f
-    private const val Visible = 1.4f
+    private const val Visible = .7f
 
     /** A single photo tells its grain only roughly, and grass must not be taken for it. Where it is strong there is no doubt. */
     private const val Alone = .75f

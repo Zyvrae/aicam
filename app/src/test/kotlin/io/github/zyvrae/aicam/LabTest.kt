@@ -105,8 +105,8 @@ class LabTest {
     @Test fun `more photos where there is little light or the photo is seen enlarged, fewer on a hot phone`() {
         assertEquals(3, Burst.plan(false, false, 1f, .01f, true).photos)
         assertEquals("Full", 4, Burst.plan(false, false, 1.67f, .01f, true).photos)
-        assertEquals(5, Burst.plan(true, false, 1f, .05f, true).photos)
-        assertEquals(6, Burst.plan(true, true, 1f, .1f, true).photos)
+        assertEquals("dim", 8, Burst.plan(true, false, 1f, .05f, true).photos)
+        assertEquals(8, Burst.plan(true, true, 1f, .1f, true).photos)
         assertEquals("nobody holds still that long", 3, Burst.plan(true, true, 1f, .5f, true).photos)
         assertEquals("hot", 3, Burst.plan(true, true, 1f, .1f, false).photos)
         val grey = ByteArray(1000) { 120 }

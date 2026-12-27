@@ -4,14 +4,15 @@
     testset/bursts.py <folder with the test pictures> <folder for the bursts> [sharp]
 
 With `sharp` every pixel holds detail of its own, as from a good lens. Without it the pictures are twice as large and softer.
-Needs numpy and opencv-python-headless. Six frames for each scene: the hand moves, someone walks, and one frame is shaken.
-truth.png is the mean of thirty more without movement. Keep the results out of this repo.
+Needs numpy and opencv-python-headless. Eight frames for each scene: the hand moves, someone walks, and one frame is shaken.
+truth.png is the mean of thirty more without movement, or of 200 with TRUTH=deep, to measure what little grain is left. Keep the results out of this repo.
 """
 import cv2,numpy as np,glob,os,sys
 from concurrent.futures import ProcessPoolExecutor
 P=os.path.join(sys.argv[1],'') if len(sys.argv) in (3,4) else sys.exit(__doc__); O=os.path.join(sys.argv[2],'')
 Z=1 if sys.argv[3:]==['sharp'] else 2
 # name: picture, grain (read, shot), clipped highlights?
+deep=os.environ.get('TRUTH')=='deep'  # a mean of 200, whose own grain is far below what is measured
 SC={'day_sky':('7f50b6',.004,.00035,0),'day_leaves':('736a48',.004,.00035,0),'day_bright':('2b681f',.004,.00035,1),'day_face':('5dca02',.005,.0005,0),
     'in_text':('0dbd35',.010,.0016,0),'in_faces':('6fdf51',.010,.0018,0),'in_dark_skin':('a50590',.010,.0016,0),
     'in_cloth':('cloth',.010,.0018,0),
@@ -49,8 +50,8 @@ def one(n):
     if hdr: L=lin.max(2,keepdims=True); lin=lin*(1+4*np.clip((L-.35)/.65,0,1)**2)
     true=enc(lin[24:-24,24:-24]) if not hdr else None
     if hdr: np.save(d+'/hdr.npy',lin[24:-24,24:-24])
-    else: true=sum(frame(lin,rng,read,shot,0,0,0,0,0,1) for _ in range(30))/30; cv2.imwrite(d+'/truth.png',np.round(true*255).astype(np.uint8))
-    moves=[(0,0,0,0,0),(3.4,-2.2,.002,10,0),(-6.7,4.1,-.003,20,0),(9.3,7.6,.004,30,0),(5,5,.001,36,1),(-4.2,-8.3,.002,44,0)]
+    else: true=sum(frame(lin,rng,read,shot,0,0,0,0,0,1) for _ in range(200 if deep else 30))/(200 if deep else 30); cv2.imwrite(d+'/truth.png',np.round(true*255).astype(np.uint8))
+    moves=[(0,0,0,0,0),(3.4,-2.2,.002,10,0),(-6.7,4.1,-.003,20,0),(9.3,7.6,.004,30,0),(5,5,.001,36,1),(-4.2,-8.3,.002,44,0),(2.6,9.1,-.002,48,0),(-8.8,-1.7,.001,52,0)]
     for i,(dx,dy,t,wk,bl) in enumerate(moves):
         f=frame(lin,rng,read,shot,dx,dy,t,wk if 'face' in n or 'bar' in n else 0,bl,1)
         cv2.imwrite(d+f'/f{i}.jpg',np.round(f*255).astype(np.uint8),[cv2.IMWRITE_JPEG_QUALITY,96])

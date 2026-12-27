@@ -42,6 +42,10 @@ data class Note(
     val scene: String? = null, val mood: String? = null,
     /** Held upright, so that a shape measured later is turned the right way. */
     val upright: Boolean = true,
+    /** What each step of merging and cleaning did, in numbers, for the phone report. */
+    val work: String? = null,
+    /** Taken in little light, with many photos. */
+    val dark: Boolean = false,
 )
 
 /** A photo we took, with its untouched original in the app's own storage. */
@@ -95,7 +99,7 @@ interface PhotoStore {
         get() = null
         set(_) {}
     /** As many photos of one moment as this phone can finish in time. */
-    val most: Int get() = 6
+    fun most(dim: Boolean): Int = if (dim) 8 else 6
     /** The photo the user is looking at, which is finished before all others. */
     var open: () -> String?
         get() = { null }

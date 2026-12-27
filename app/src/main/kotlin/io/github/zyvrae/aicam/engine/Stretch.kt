@@ -15,7 +15,7 @@ data class Fit(val wide: Float, val across: Float, val down: Float, val match: F
     val clear get() = match >= .8f && lead >= .3f
 }
 
-/** Cameras squeeze a 16:9 cut into a 4:3 file or the other way round, so only these happen. */
+/** Cameras squeeze a 16:9 cut into a 4:3 file or the other way round, so these are the usual ways. Any amount between is measured too. */
 val Stretches = listOf(.75f, 1f, 4 / 3f)
 
 /**
@@ -48,10 +48,19 @@ fun fit(photo: LumaGrid, live: LumaGrid): Fit? {
         (usual + tries.filter { abs(ln(shape * it.b / it.a / s)) < .075f }.sortedByDescending { it.score }.take(3)).map { t -> closer(t, p, l, 3) { abs(ln(shape * it.b / it.a / s)) < .075f } }.maxByOrNull { it.score }
     }
     val first = best.indices.maxByOrNull { best[it]?.score ?: -1f } ?: return null
-    val win = best[first] ?: return null
+    var win = best[first] ?: return null
+    fun wide(t: Try) = shape * t.b / t.a
+    // The real amount may lie between the usual ones.
+    val between = tries.filter { t -> Stretches.none { abs(ln(wide(t) / it)) < .075f } }.sortedByDescending { it.score }.take(3).map { t -> closer(t, p, l, 3) { wide(it) in .7f..1.43f } }.maxByOrNull { it.score }
+    if (between != null && between.score > win.score + .01f) {
+        val lead = between.score - best.filterNotNull().filter { abs(ln(wide(it) / wide(between))) > .11f }.maxOf { it.score }
+        if (Stretches.any { abs(ln(wide(between) / it)) < .06f }) win = between
+        // Nothing usual, so it takes the strongest proof.
+        else return if (between.score < .85f || lead < .3f || abs(between.x) > l.w * .15f || abs(between.y) > l.h * .15f) null else Fit(wide(between), between.a, between.b, between.score, lead)
+    }
     val lead = win.score - best.indices.filter { it != first }.maxOf { best[it]?.score ?: -1f }
-    val wide = shape * win.b / win.a
-    if (abs(ln(wide / Stretches[first])) > .06f) return null
+    val wide = wide(win)
+    if (abs(ln(wide / Stretches[first])) > .065f) return null
     // To call a photo stretched takes more: real ones match far above this, and a mistake would spoil a good photo.
     if (Stretches[first] == 1f) { if (win.score < .6f || lead < .2f) return null }
     else if (win.score < .72f || lead < .25f || abs(win.x) > l.w * .15f || abs(win.y) > l.h * .15f) return null

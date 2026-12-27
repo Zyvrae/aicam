@@ -215,6 +215,71 @@ class ShapesTest {
         assertTrue("and still does not say it is proven", store.kept.values.last().note.shape!!.waits)
     }
 
+    // ---- Every picture shape, and the real amount ----
+
+    /** A busy wall with a round white sticker with a dark rim in the middle. Drawn by us. */
+    private fun sticker(): Bitmap {
+        val rnd = java.util.Random(5); val b = Bitmap.createBitmap(900, 1200, Bitmap.Config.ARGB_8888); val c = android.graphics.Canvas(b); val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        c.drawColor(0xFF606870.toInt())
+        repeat(260) { p.color = -0x1000000 or (40 + rnd.nextInt(150)).let { v -> v * 0x10101 }; val x = rnd.nextInt(900).toFloat(); val y = rnd.nextInt(1200).toFloat(); c.drawRect(x, y, x + 20 + rnd.nextInt(90), y + 15 + rnd.nextInt(70), p) }
+        p.color = 0xFF101010.toInt(); c.drawCircle(450f, 600f, 150f, p); p.color = -1; c.drawCircle(450f, 600f, 120f, p)
+        return b
+    }
+    /** Its width by its height in the finished cut: 1 is round. */
+    private fun round(): Float {
+        val (film, aspect) = store.films.values.last(); val b = develop(film, aspect)!!
+        fun white(x: Int, y: Int) = b.getPixel(x, y).let { (it and 255) > 200 && (it shr 8 and 255) > 200 }
+        val cx = b.width / 2; val cy = b.height / 2; assertTrue(white(cx, cy))
+        var l = cx; while (l > 0 && white(l - 1, cy)) l--; var r = cx; while (r < b.width - 1 && white(r + 1, cy)) r++
+        var t = cy; while (t > 0 && white(cx, t - 1)) t--; var d = cy; while (d < b.height - 1 && white(cx, d + 1)) d++
+        return (r - l + 1f) / (d - t + 1)
+    }
+
+    @Test fun `a round sticker stays round in every shape, zoomed, in the dark and with a camera that stretches`() {
+        val camera = StillCamera(own = sticker()); open(camera, memory = Memory.Short(saveAll = false).apply { shapes = "back|large|live=1.0" })
+        val wrong = ArrayList<String>()
+        for (own in listOf(false, true)) for (stretches in listOf(true, false)) for (ratio in io.github.zyvrae.aicam.screen.finder.Ratio.entries) for (dim in listOf(false, true)) {
+            compose.runOnIdle { camera.squeezes = StillCamera.Sends.Same; camera.squeezed = stretches; camera.hasTall = own; camera.dim = dim; state.ratio = ratio; if (state.viewing) state.leaveReview() }
+            compose.mainClock.advanceTimeBy(600); compose.waitForIdle()
+            val s = shoot()!!; compose.runOnIdle { state.leaveReview() }
+            val r = round()
+            if (abs(ln(r)) > .05f) wrong += "$ratio, stretches $stretches, own size $own, dim $dim: $r, $s"
+        }
+        assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
+    }
+
+    @Test fun `the real amount is measured, not the nearest usual one`() {
+        for (keeps in listOf(.83f, .87f, .79f)) {
+            val shapes = Shapes().apply { liveIs("back", "a", 1f) }; val whole = sticker()
+            val w = (whole.width * keeps).toInt(); val cut = Bitmap.createScaledBitmap(Bitmap.createBitmap(whole, (whole.width - w) / 2, 0, w, whole.height), whole.width, whole.height, true)
+            repeat(2) { shapes.judge(seen(cut), seen(whole), from()) }
+            val s = shapes.judge(seen(cut), seen(whole), from())
+            assertEquals("$keeps", 1 / keeps, s.stretch, .035f)
+        }
+    }
+
+    @Test fun `what a photo clearly says about itself beats what others said`() {
+        val shapes = Shapes().apply { liveIs("back", "a", 1f) }; val whole = sticker()
+        val cut = Bitmap.createScaledBitmap(Bitmap.createBitmap(whole, whole.width / 8, 0, whole.width * 3 / 4, whole.height), whole.width, whole.height, true)
+        repeat(3) { assertEquals(4 / 3f, shapes.judge(seen(cut), seen(whole), from()).stretch, .001f) }
+        assertEquals("not made narrow by a memory", 1f, shapes.judge(seen(whole), seen(whole), from()).stretch, 0f)
+        assertNull("and now nobody knows about the next one", shapes.proven(from()))
+        assertNull("in another light nothing is taken for granted", shapes.proven(from().copy(way = "dim")))
+    }
+
+    @Test fun `a camera known to stretch uses the sensor's own size for 9 to 16 and Full, a right one is left alone`() {
+        val camera = StillCamera(own = sticker()).apply { squeezes = StillCamera.Sends.Same; hasTall = true }
+        open(camera, memory = Memory.Short(saveAll = false).apply { shapes = "back|large|live=1.0\nback|large|1.0x=1.3333334" })
+        assertFalse(camera.tall)
+        compose.runOnIdle { state.ratio = io.github.zyvrae.aicam.screen.finder.Ratio.Tall }; compose.waitForIdle(); assertTrue(camera.tall)
+        val s = shoot()!!; assertEquals("nothing to correct, and not corrected", 1f, s.stretch, 0f); assertEquals(1f, round(), .03f); compose.runOnIdle { state.leaveReview() }
+        // What the user said about 4:3 photos does not count for these.
+        compose.runOnIdle { state.chooseShape(state.frames.last(), 4 / 3f) }
+        compose.runOnIdle { state.ratio = io.github.zyvrae.aicam.screen.finder.Ratio.Square }; compose.waitForIdle(); assertFalse(camera.tall)
+        assertFalse(Shapes({ "back|a|1.0x=1.0" }).wantsTall("back", "1.0x"))
+        assertFalse("stretched there too", Shapes({ "back|a|1.0x=1.33\nback|a|1.0x~16:9=1.2" }).wantsTall("back", "1.0x"))
+    }
+
     // ---- What the user says ----
 
     @Test fun `the user's choice beats the measuring, counts for that camera and for photos not saved, and can be undone`() {

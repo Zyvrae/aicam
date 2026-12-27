@@ -76,7 +76,7 @@ class Gallery(
     private val disk = Dispatchers.IO
 
     override var times: Times? by roll::times
-    override val most get() = roll.most
+    override fun most(dim: Boolean) = roll.most(dim)
     override var open: () -> String? = { null }
     override var shooting: () -> Boolean = { false }
     /** The photo on the screen first, then one being saved, then the newest. */

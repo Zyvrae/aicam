@@ -123,6 +123,8 @@ enum class Mode(val title: String) {
     val coached get() = this == Photo || this == Night
 }
 
+private const val HoldStill = "Hold still"
+
 /** [portrait] is width over height with the phone upright. */
 enum class Ratio(val title: String, val portrait: Float) { Classic("3:4", 3f / 4), Tall("9:16", 9f / 16), Square("1:1", 1f), /** The whole screen, whatever its shape is. The view's own size says which. */ Full("Full", 9f / 20) }
 
@@ -452,7 +454,7 @@ class FinderState(
             val s = c.source
             // Photos that are as wide as the live picture wait for the turning of the phone. More of them would not help.
             val known = s == null || shapes.proven(s) != null || shapes.alike(shapes.name(s))
-            val here = s?.let { "${it.camera}|${it.setup}|${it.lens}" }
+            val here = s?.let(shapes::name)
             if (here != last) { last = here; tries = 0 }
             if (frames.any { it.note.shape?.waits == true }) settle()
             if (known || !live || c.status != CameraStatus.Running || viewing || settings || taking > 0 || countdown > 0 || recording || coach.active && !coach.phase.tracking) { delay(if (known) 1_000 else 300); continue }
@@ -465,6 +467,13 @@ class FinderState(
             withContext(Dispatchers.Default) { shapes.judge(outline(film), film.seen, from) }
             settle()
         }
+    }
+
+    /** On a camera known to stretch its 4:3 photos, 9:16 and Full use the sensor's own 16:9 size. Asked when the user chooses a shape or the camera starts, never in between. */
+    suspend fun chooseSize() {
+        val c = camera ?: return
+        val s = c.source ?: return
+        c.tall((ratio == Ratio.Tall || ratio == Ratio.Full) && shapes.wantsTall(s.camera, s.lens))
     }
 
     /** Photos that were taken before their shape was known get it now. */
@@ -515,7 +524,7 @@ class FinderState(
         val lens = if (front) null else capabilities.lenses.sorted().lastOrNull { it <= f.note.zoom * 1.02f }
         "${if (front) "front" else "back"}$mode||${"%.1fx".format(java.util.Locale.ROOT, lens ?: 1f)}"
     }
-    private fun sameCamera(a: String, b: String) = a.substringBefore('|') == b.substringBefore('|') && a.substringAfterLast('|') == b.substringAfterLast('|')
+    private fun sameCamera(a: String, b: String) = shapes.lensOf(a) == shapes.lensOf(b)
 
     /** Goes up with every choice, as what was chosen lies elsewhere. */
     private var choices by mutableStateOf(0)
@@ -538,7 +547,8 @@ class FinderState(
                 if (turn != choices) return@launch
                 val one = current(id) ?: continue
                 val was = one.note.shape
-                val to = shapes.proven(camera, one.note.upright)
+                // Without a choice, what the photo said about itself counts first.
+                val to = if (shapes.chosen(camera) != null) shapes.proven(camera, one.note.upright) else was?.measured ?: shapes.proven(was?.from ?: camera, one.note.upright)
                 val next = reshape(one, Shape(to ?: 1f, was?.measured, to != null, was?.sizes, was?.from, to == null && was?.from != null, shapes.chosen(camera) != null)) ?: continue
                 renew(one, next)
                 if (next.raw) { val done = Job(); working[id] = done; try { finish(id, shot?.takeIf { it.frame?.id == id }) } finally { working -= id; done.complete() } }
@@ -556,8 +566,8 @@ class FinderState(
     /** The photo to choose by in the settings: the newest one that still has its original. */
     val sampleOfShape: Frame? get() = frames.firstOrNull { it.saved == null } ?: frames.firstOrNull()
     fun cameraName(f: Frame): String = cameraOf(f).let { n ->
-        val c = n.substringBefore('|'); val lens = n.substringAfterLast('|')
-        c.substringBefore(' ') + " camera" + (if (c.endsWith("hdr")) " with HDR" else if (c.endsWith("night")) " in Night" else if (c.endsWith("auto")) " with the phone's own processing" else "") + (if (c.startsWith("front")) "" else if (lens.startsWith("no.")) ", lens $lens" else ", ${lens.replace(".0x", "x")} lens")
+        val c = n.substringBefore('|'); val lens = n.substringAfterLast('|').substringBefore('~')
+        c.substringBefore(' ') + " camera" + (if (c.endsWith("hdr")) " with HDR" else if (c.endsWith("night")) " in Night" else if (c.endsWith("auto")) " with the phone's own processing" else "") + (if (c.startsWith("front")) "" else if (lens.startsWith("no.")) ", lens $lens" else ", ${lens.replace(".0x", "x")} lens") + if (Shapes.Tall in n) ", 16:9 photos" else ""
     }
 
     private fun zoomRing() = RingState(RingSpec.zoom(capabilities.zoomMarks, capabilities.maxZoom))
@@ -1045,13 +1055,15 @@ class FinderState(
         if (coached) { job?.cancel(); better?.cancel(); send(CoachEvent.Shot) }
         val shape = aspect
         val real = live
-        if (real && mode == Mode.Night) say("Hold still", 1_800)
+        // In little light the camera goes on for a while. Shown until it is done.
+        val dark = real && manyInTheDark()
+        if (dark || real && mode == Mode.Night) say(HoldStill, if (dark) Times.DimCaptureMs + 1_000 else 1_800)
         val edit = Edit(look = look, strength = if (look != null) .8f else LookBook.strength(faces.isNotEmpty()))
         val turn = ++number
         scope.launch { try {
             // First of all: this is the moment the user chose. The camera goes on at once with the others.
             val first = if (real) async(start = CoroutineStart.UNDISPATCHED) { camera?.shoot() } else null
-            val rest = first?.let { async(start = CoroutineStart.UNDISPATCHED) { burst(it, turn, shape, pressed) } }
+            val rest = first?.let { async(start = CoroutineStart.UNDISPATCHED) { burst(it, turn, shape, pressed, dark) } }
             launch { blink.animateTo(1f, tween(55, easing = LinearEasing)); blink.animateTo(0f, tween(65, easing = LinearEasing)) }
             val seen = visible()
             val taken = seen?.let { Shot((shot?.number ?: 0) + 1, it.picture.asImageBitmap(), look.takeIf { !real }, if (real) Kept.Finishing else Kept.Sample) }
@@ -1060,8 +1072,9 @@ class FinderState(
                 launch { flight.snapTo(0f); flight.animateTo(1f, tween(320, easing = FastOutSlowInEasing)) }
             }
             val got = first?.await()
-            if (real) scope.launch { keep(got, rest!!, shape, taken, edit, note.copy(scene = feel.first.takeIf { told }, mood = feel.second.takeIf { told }), pressed) }
+            if (real) scope.launch { keep(got, rest!!, shape, taken, edit, note.copy(scene = feel.first.takeIf { told }, mood = feel.second.takeIf { told }), pressed, dark) }
             rest?.await()
+            if (dark && taking == 1 && said == HoldStill) { noteJob?.cancel(); said = null }
             // Only now: letting go earlier would zoom out before the pictures are taken.
             if (coached && !coach.active) relax()
         } finally { taking--; shooting = taking > 0 } }
@@ -1072,7 +1085,7 @@ class FinderState(
 
 
     /** More of the same moment, laid over the first later on. That is what takes the grain out, by day too. A phone that does this itself needs only one. */
-    private suspend fun burst(first: Deferred<Film?>, turn: Int, shape: Float, pressed: Long): List<More> {
+    private suspend fun burst(first: Deferred<Film?>, turn: Int, shape: Float, pressed: Long, dark: Boolean): List<More> {
         val one = first.await() ?: return emptyList()
         fun time() = now() - pressed
         var each = time()
@@ -1080,10 +1093,10 @@ class FinderState(
         val cam = camera
         if (cam == null || cam.enhanced != null) return emptyList()
         val narrow = minOf(shape, 1 / shape)
-        val plan = Burst.plan(cam.dim && !torch, mode == Mode.Night, maxOf(1f, .75f / narrow) * (zoom.value * coachZoom.value / (lensAt() ?: 1f)).coerceAtLeast(1f), cam.lit, cam.strong, store?.most ?: 6)
+        val plan = Burst.plan(dark, false, maxOf(1f, .75f / narrow) * (zoom.value * coachZoom.value / (lensAt() ?: 1f)).coerceAtLeast(1f), cam.lit, cam.strong, store?.most(dark) ?: 6)
         val more = ArrayList<More>()
-        /** Everything is taken within a second of the press, or the next press if that comes sooner. A slow phone takes fewer. */
-        fun fits(costs: Long) = turn == number && time() + costs <= Times.CaptureMs
+        /** Everything is taken within a second of the press, a little longer in the dark, or until the next press if that comes sooner. A slow phone takes fewer. */
+        fun fits(costs: Long) = turn == number && time() + costs <= if (dark) Times.DimCaptureMs else Times.CaptureMs
         while (more.size + 1 < plan.photos && fits(each)) {
             val t = time()
             more += More((cam.shoot() ?: break).jpeg)
@@ -1098,6 +1111,9 @@ class FinderState(
         return more
     }
 
+    /** Little light, and no processing by the phone itself: many photos then make one. */
+    private fun manyInTheDark() = camera?.let { it.enhanced == null && it.strong && (it.dim && !torch || mode == Mode.Night) && (it.lit ?: 0f) <= .2f } == true
+
     private fun lensAt() = if (camera?.front == true) null else capabilities.lenses.sorted().lastOrNull { it <= zoom.value * coachZoom.value * 1.02f }
 
     /** Photos being merged and cleaned, by their id. */
@@ -1108,7 +1124,7 @@ class FinderState(
     private val gone = HashSet<Any>()
 
     /** The original first, so nothing is lost, and on screen at once. Then the others beside it, and the finished photo in its place. */
-    private suspend fun keep(film: Film?, rest: Deferred<List<More>>, shape: Float, shot: Shot?, edit: Edit, note: Note, pressed: Long) {
+    private suspend fun keep(film: Film?, rest: Deferred<List<More>>, shape: Float, shot: Shot?, edit: Edit, note: Note, pressed: Long, dark: Boolean) {
         val from = store
         fun time() = now() - pressed
         // In the shape that is known already. Looking whether this photo says the same must not keep anyone waiting.
@@ -1118,11 +1134,11 @@ class FinderState(
         fun newest() = this.shot === shot || shot == null
         val quick = if (film == null || !newest()) null else scope.async { from?.quick(film, shape, ThumbSide) }
         val written = now()
-        val result = if (film == null) NoKeep(NotSaved.NoPicture) else from?.keep(film, shape, edit, note.copy(shape = known, upright = shape <= 1f)) ?: NoKeep(NotSaved.Other)
+        val result = if (film == null) NoKeep(NotSaved.NoPicture) else from?.keep(film, shape, edit, note.copy(shape = known, upright = shape <= 1f, dark = dark)) ?: NoKeep(NotSaved.Other)
         times.note(Times.Written, now() - written)
         if (result is NoKeep) {
             shot?.kept = Kept.Failed
-            trouble = Trouble(result.reason, film?.let { { shot?.kept = Kept.Finishing; scope.launch { keep(it, rest, shape, shot, edit, note, now()) } } })
+            trouble = Trouble(result.reason, film?.let { { shot?.kept = Kept.Finishing; scope.launch { keep(it, rest, shape, shot, edit, note, now(), dark) } } })
             return
         }
         val frame = (result as Keep).frame
@@ -1133,6 +1149,8 @@ class FinderState(
             val ready = quick?.await() ?: if (newest()) from!!.show(frame, ThumbSide) else null
             if (ready != null) { shot?.picture = ready.asImageBitmap(); times.note(Times.Seen, time()) }
             if (shot?.kept == Kept.Finishing && !saveAll) shot.kept = Kept.Waiting
+            // The big picture would hide "Hold still", and the phone would be lowered.
+            if (dark) rest.await()
             when {
                 saveAll -> Unit
                 // Photos that take themselves never interrupt.
@@ -1166,7 +1184,7 @@ class FinderState(
         val got = from.finish(current(id) ?: return)
         // Deleted in the meantime, or changed: then only what is new here counts.
         val now = current(id) ?: return
-        val next = now.copy(note = now.note.copy(merged = got.frame.note.merged, left = got.frame.note.left, grain = got.frame.note.grain), width = got.frame.width, height = got.frame.height, raw = false)
+        val next = now.copy(note = now.note.copy(merged = got.frame.note.merged, left = got.frame.note.left, grain = got.frame.note.grain, work = got.frame.note.work), width = got.frame.width, height = got.frame.height, raw = false)
         frames = frames.map { if (it.id == id) next else it }
         if (shot?.frame?.id == id) { shot.frame = next; if (!shown && (this.shot === shot || review == id)) from.show(next, ThumbSide)?.let { shot.picture = it.asImageBitmap() } }
     }
@@ -1303,6 +1321,14 @@ class FinderState(
 
     fun clearWish() { wish = null }
 
+    /** What was done to a photo, for the phone report. Nothing about what it shows. */
+    private fun told(f: Frame): String {
+        fun n(v: Float?) = if (v == null) "not measured" else "%.3f".format(java.util.Locale.ROOT, v)
+        val s = f.note.shape
+        val by = if (s == null) "nobody looked" else if (s.chosen) "chosen by the user" else if (s.waits) "not known yet" else if (s.remembered) "remembered" else if (s.measured != null) "measured on it" else "left as it came"
+        return "Photo, ${if (f.raw) "quick version" else if (f.note.grain == null) "not finished" else "finished"}, ${f.note.merged} merged, ${f.note.left} left out, ${f.note.work ?: "no steps"}. Shape: corrected by ${n(s?.stretch)}, $by, measured ${n(s?.measured)}, ${s?.from ?: "no camera"}, ${s?.sizes ?: "no sizes"}, ${f.width} x ${f.height}"
+    }
+
     /** Text about the phone, for whoever looks into a problem. */
     fun report(context: android.content.Context): String {
         val c = context.resources.configuration
@@ -1311,7 +1337,7 @@ class FinderState(
             "${app.versionName} (${androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(app)})", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}", "Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.VERSION.SDK_INT})",
             camera?.capabilities, camera?.facts().orEmpty(), camera?.photo?.let { "${it.width} x ${it.height}" }, camera?.way, camera?.stats, lastFaces,
             "${c.screenWidthDp} x ${c.screenHeightDp} dp, text ${(c.fontScale * 100).roundToInt()}%", ears.let { if (it?.able != true) "none" else if (it.private) "on the phone" else "the phone's service" },
-            coachEngine?.last, camera?.lastError, camera?.source?.sizes, shapes.lines(), change, times.lines(),
+            coachEngine?.last, camera?.lastError, camera?.source?.sizes, shapes.lines() + frames.take(3).map(::told), change, times.lines(),
         )
     }
 

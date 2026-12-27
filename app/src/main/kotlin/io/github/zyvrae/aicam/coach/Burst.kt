@@ -7,8 +7,8 @@ data class Burst(val photos: Int) {
          * [enlarged] is how much larger than a whole 4:3 photo it will be seen, by its shape or by zoom. [lit] is how long one photo
          * is lit, in seconds. [strong] is false on a hot phone or one with little memory. [most] is what it can finish in time.
          */
-        fun plan(dim: Boolean, night: Boolean, enlarged: Float, lit: Float?, strong: Boolean, most: Int = 6): Burst {
-            var n = if (night) 6 else if (dim) 5 else if (enlarged > 1.25f) 4 else 3
+        fun plan(dim: Boolean, night: Boolean, enlarged: Float, lit: Float?, strong: Boolean, most: Int = 8): Burst {
+            var n = if (night || dim) 8 else if (enlarged > 1.25f) 4 else 3
             // Nobody holds still for seconds.
             if (lit != null && lit > .2f) n = minOf(n, 3)
             if (!strong) n = minOf(n, 3)

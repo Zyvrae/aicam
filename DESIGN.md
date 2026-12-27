@@ -110,6 +110,8 @@ Landscape: card on the thumb side, live view fills the height. Left-handed layou
 
 **Photo shape** (Settings, and a button under "Why this photo"): the same photo three times, equally high, at 75%, 100% and 133% of its width, narrowest first. The one in use has a white rim. One line says which camera and lens it is for, with "Undo" beside it once the user has chosen.
 
+**Little light:** "Hold still" stands under the picture from the press until the last photo is taken, 2.5 seconds at most. The first photo flies to the corner at once. The large view opens after that.
+
 **Find the shot:** the phone's own framing appears within a second, with "The AI is looking too" under the tip while it waits. A better answer glides into its place. There is no failure card, except for the daily limit and a picture without anything to see.
 
 **Mic:** in the line of options, Photo only. Its panel lies over the foot of the live view, never over the shutter: Listening (red mic, the words as they come, Stop), then the words to correct, Say it, Use it. The wish then stays at the top of the live view with a cross.

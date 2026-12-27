@@ -62,12 +62,13 @@ design/study/   drawn reference for the viewfinder. Not app code
 - Ideas from a scan are checked on the phone (`coach/Ideas.kt`) before they are shown. A reason is shown only if the service gave one.
 - Camera, coach, Looks and photo storage each sit behind an engine interface.
 - If camera access is refused, show the sample scene, labelled as a sample, and a way to turn the camera on.
-- **Never correct a photo's shape on a guess,** and no rule for one phone model: only what was measured on that phone (`engine/Shapes.kt`). Test shots are never saved. The camera never starts again for a shape. The user's own choice ("Photo shape") beats every measurement.
+- **Never correct a photo's shape on a guess,** and no rule for one phone model: only what was measured on that phone (`engine/Shapes.kt`). Test shots are never saved. The camera never starts again for a shape. What a photo clearly shows about itself beats what is remembered from others. The user's own choice ("Photo shape") beats every measurement.
 - **The photo shows what was there at the press.** The first frame leads, unless it is blurred and the scene is the same (`Moment`). A step that is not better than the first frame is skipped (`Proof`).
 - **No Look by itself,** unless "Auto Look" is on, and then only gentle ones.
 - **Find the shot never ends in nothing:** the phone's own framing first, the AI's behind it.
 - **Deleting is instant:** hide first, clean up behind. Nothing the user waits for may queue behind photo work (`Turns`).
 - Every feature reads `DeviceCapabilities`. Unsupported modes and lenses are not shown, not greyed out.
+- **Little light:** up to 8 photos in at most 2.5 s, with "Hold still". Otherwise all are taken within a second.
 - **Grain is cleaned before sharpening,** by our own arithmetic. No AI touches a photo's pixels. The order is merge, clean, light and colour, Look, sharpen.
 - **A photo is on disk before it is worked on,** so closing the app loses nothing.
 - **Never show a result that could be mistaken for a real one.** Unwired features are listed in the debug screen, not left as dead buttons.

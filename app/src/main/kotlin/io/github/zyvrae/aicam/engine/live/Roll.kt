@@ -167,7 +167,7 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
     @Volatile private var each = 0f
     @Volatile private var rest = 0f
     /** As many photos as this phone can make one of in good time. Never fewer than three, as that is what takes the grain out: the screen has its copy long before. */
-    val most: Int get() = if (each <= 0f) 6 else (1 + ((Times.WorkMs - rest) / each).toInt()).coerceIn(3, 6)
+    fun most(dim: Boolean): Int = (if (dim) 8 else 6).let { top -> if (each <= 0f) top else (1 + (((if (dim) Times.DimWorkMs else Times.WorkMs) - rest) / each).toInt()).coerceIn(3, top) }
 
     /** The photos of one moment, the one to build on first. */
     private fun moment(id: String, o: JSONObject): List<Pair<File, Float>> {
@@ -176,8 +176,8 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
         val all = (listOf(File(at(id), "original.jpg")) + more(id)).map { it to (stops?.optDouble(it.number(), 0.0)?.toFloat() ?: 0f) }
         val light = all.filter { it.second == 0f }
         val base = o.optString("lead").takeIf { it.isNotEmpty() }?.let { n -> light.find { it.first.name == n } } ?: light[steadier(light.map { it.first.readBytes() })]
-        // Those with other light come last, but one of them says more than a fourth of the same.
-        return listOf(base) + (light - base).let { l -> val odd = all - light.toSet(); (l.take((most - 1 - odd.size).coerceAtLeast(1)) + odd).take(most - 1) }
+        // All that were taken: how many this phone can manage was asked before. Those with other light come last.
+        return listOf(base) + (light - base) + (all - light.toSet())
     }
 
     private fun work(id: String, o: JSONObject, photos: List<Pair<File, Float>>, screen: Boolean, spent: (String, Long) -> Unit) = developed(
@@ -192,10 +192,11 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
         // Should this end the app, it counts as a try.
         write(id) { it.put("tries", 1) }
         val photos = moment(id, o)
+        val noise = grainOf(photos[0].first.readBytes())
         val made = work(id, o, photos, true) { _, _ -> }
         if (id in gone) return false
         if (made != null) File(at(id), "screen.part").apply { writeBytes(made.first) }.let { if (!it.renameTo(File(at(id), Screen))) throw IOException("not moved") }
-        write(id) { n -> n.put("tries", 0); if (photos[0].first.name != "original.jpg") n.put("lead", photos[0].first.name); made?.second?.first?.let { n.put("near", it.after.toDouble()) } }
+        write(id) { n -> n.put("tries", 0); if (photos[0].first.name != "original.jpg") n.put("lead", photos[0].first.name); made?.second?.first?.let { d -> n.put("near", d.after.toDouble()); noise?.let { g -> n.put("noise", g.toDouble()).put("many", d.merged) } } }
         clear { it.id == id }; synchronized(judged) { judged.remove(id) }; synchronized(sights) { sights.remove(id) }
         return made != null
     }
@@ -230,7 +231,7 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
             listOf("raw", "tries", "near").forEach(n::remove)
             // The photo it is built on is the original from now on.
             if (result != null && base != null && base.name != "original.jpg") n.put("lead", base.name)
-            result?.second?.let { (d, size) -> n.put("made", JSONObject().put("merged", d.merged).put("left", d.left).put("steps", d.told).put("before", d.before.toDouble()).put("after", d.after.toDouble()).put("width", size.width).put("height", size.height)) }
+            result?.second?.let { (d, size) -> if (!n.has("many")) grainOf(File(at(id), "original.jpg").readBytes())?.let { g -> n.put("noise", g.toDouble()).put("many", d.merged) }; n.put("made", JSONObject().put("merged", d.merged).put("left", d.left).put("steps", d.told).put("before", d.before.toDouble()).put("after", d.after.toDouble()).put("width", size.width).put("height", size.height)) }
         }
         if (result != null) File(at(id), Screen).delete()
         if (!shown) { synchronized(judged) { judged.remove(id) }; synchronized(sights) { sights.remove(id) } }
@@ -238,6 +239,12 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
     }
 
     private fun level(id: String) = if (File(at(id), "clean.jpg").exists()) 2 else if (File(at(id), Screen).exists()) 1 else 0
+    /** How much the grain of one photo, by how many were merged, asks for care with brightening in little light. The same for every copy, so nothing changes its light when the finished one arrives. */
+    private fun strain(id: String): Float {
+        val o = about(id); if (!o.has("noise") || o.optJSONObject("frame")?.optJSONObject("note")?.optBoolean("dark") != true) return 0f
+        return o.getDouble("noise").toFloat() / kotlin.math.sqrt(o.optInt("many", 1).coerceAtLeast(1).toFloat())
+    }
+
     /** What was left of the grain in the copy [picture] takes. */
     private fun left(id: String): Float? = about(id).let { o -> (o.optJSONObject("made")?.optDouble("after") ?: o.optDouble("near").takeIf { !it.isNaN() && level(id) == 1 })?.toFloat() }
 
@@ -261,7 +268,7 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
         val k = 400f / maxOf(picture.width, picture.height)
         val small = Bitmap.createScaledBitmap(picture, (picture.width * k).toInt().coerceAtLeast(8), (picture.height * k).toInt().coerceAtLeast(8), true)
         val sight = LookBook.sight(BitmapPixels(small), people.isNotEmpty())
-        return Finish.study(BitmapPixels(small), 0f, 0f, people, left ?: 0f).also { synchronized(judged) { judged[id] = it }; synchronized(sights) { sights[id] = sight } }
+        return Finish.study(BitmapPixels(small), 0f, 0f, people, left ?: 0f, strain(id)).also { synchronized(judged) { judged[id] = it }; synchronized(sights) { sights[id] = sight } }
     }
     private val sights = object : LinkedHashMap<String, Sight>(16, .75f, true) { override fun removeEldestEntry(eldest: Map.Entry<String, Sight>) = size > 12 }
 
@@ -345,7 +352,7 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
         private fun write(f: Frame): JSONObject {
             val n = f.note
             val note = JSONObject().put("byItself", n.byItself).putOpt("service", n.service).put("phone", n.phone).putOpt("idea", n.idea).putOpt("reason", n.reason)
-                .putOpt("score", n.score).put("parts", pairs(n.parts)).putOpt("wish", n.wish).putOpt("scene", n.scene).put("upright", n.upright).putOpt("mood", n.mood).put("zoom", n.zoom.toDouble()).putOpt("lens", n.lens).putOpt("way", n.way).put("outOf", n.outOf).put("merged", n.merged)
+                .putOpt("score", n.score).put("parts", pairs(n.parts)).putOpt("wish", n.wish).putOpt("scene", n.scene).put("upright", n.upright).put("dark", n.dark).putOpt("mood", n.mood).put("zoom", n.zoom.toDouble()).putOpt("lens", n.lens).putOpt("way", n.way).put("outOf", n.outOf).put("merged", n.merged)
                 .putOpt("shape", n.shape?.let { s -> JSONObject().put("stretch", s.stretch.toDouble()).putOpt("measured", s.measured?.toDouble()).put("remembered", s.remembered).putOpt("sizes", s.sizes).putOpt("from", s.from).put("waits", s.waits).put("chosen", s.chosen) })
             return JSONObject().put("edit", write(f.edit)).put("note", note).putOpt("saved", f.saved?.toString()).putOpt("savedEdit", f.savedEdit?.let(::write))
                 .put("width", f.width).put("height", f.height).put("steps", pairs(f.steps))
@@ -356,7 +363,7 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
             val made = o.optJSONObject("made")
             val base = copy(raw = o.optBoolean("raw"), interrupted = o.optBoolean("saving"))
             return if (made == null) base else base.copy(
-                note = note.copy(merged = made.getInt("merged"), left = made.getInt("left"), grain = made.getDouble("before").toFloat() to made.getDouble("after").toFloat()),
+                note = note.copy(merged = made.getInt("merged"), left = made.getInt("left"), grain = made.getDouble("before").toFloat() to made.getDouble("after").toFloat(), work = made.optString("steps").ifEmpty { null }),
                 width = if (width > 0 && saved != null) width else made.getInt("width"), height = if (height > 0 && saved != null) height else made.getInt("height"),
             )
         }
@@ -376,7 +383,7 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
                     n.getBoolean("byItself"), n.text("service"), n.getBoolean("phone"), n.text("idea"), n.text("reason"), if (n.isNull("score")) null else n.getInt("score"),
                     n.pairs("parts").map { it.getString(0) to it.getInt(1) }, n.text("wish"), n.getDouble("zoom").toFloat(), n.text("lens"), n.text("way"), n.getInt("outOf"), n.getInt("merged"), 0, null,
                     n.optJSONObject("shape")?.let(::shape),
-                    n.text("scene"), n.text("mood"), n.optBoolean("upright", true),
+                    n.text("scene"), n.text("mood"), n.optBoolean("upright", true), dark = n.optBoolean("dark"),
                 ),
                 o.text("saved")?.let(Uri::parse), o.optJSONObject("savedEdit")?.let(::edit), o.optInt("width"), o.optInt("height"),
                 o.pairs("steps").map { it.getString(0) to it.getString(1) },

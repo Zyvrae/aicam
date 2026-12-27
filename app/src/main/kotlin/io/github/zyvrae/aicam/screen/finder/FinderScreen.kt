@@ -272,6 +272,7 @@ private fun CameraSettings(state: FinderState) {
     if (camera.status != CameraStatus.Running) return
     val turnedTo = androidx.compose.ui.platform.LocalConfiguration.current.orientation
     LaunchedEffect(camera, camera.front, camera.session, turnedTo) { state.watchShape() }
+    LaunchedEffect(camera, camera.front, camera.session, state.ratio) { state.chooseSize() }
     LaunchedEffect(camera, camera.front, camera.session) {
         launch { snapshotFlow { state.zoom.value * state.coachZoom.value }.collect(camera::zoom) }
         launch { snapshotFlow { state.manual }.collect(camera::manual) }
