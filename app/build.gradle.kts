@@ -30,7 +30,8 @@ android {
         }
     }
     buildTypes {
-        debug { applicationIdSuffix = ".debug" }
+        // Same id and key as ever, but not open to a debugger: Android runs such an app without most of its speed.
+        debug { applicationIdSuffix = ".debug"; isDebuggable = false }
         release { isMinifyEnabled = true; isShrinkResources = true }
     }
     buildFeatures { compose = true; buildConfig = true }
@@ -47,6 +48,7 @@ android {
             // The face tests use pictures that are not in this public repo. Without them those tests are skipped.
             providers.gradleProperty("aicam.pictures").orNull?.let { folder -> it.systemProperty("aicam.pictures", folder); it.inputs.dir(folder) }
             providers.gradleProperty("aicam.bursts").orNull?.let { folder -> it.systemProperty("aicam.bursts", folder); it.outputs.upToDateWhen { false } }
+            providers.gradleProperty("aicam.speed").orNull?.let { yes -> it.systemProperty("aicam.speed", yes); it.outputs.upToDateWhen { false } }
             it.testLogging.showStandardStreams = true
         }
     }

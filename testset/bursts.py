@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Pretend bursts of a cheap phone: linear light, colour mosaic, grain, the phone's own light cleaning and sharpening, JPEG.
 
-    testset/bursts.py <folder with the test pictures> <folder for the bursts>
+    testset/bursts.py <folder with the test pictures> <folder for the bursts> [sharp]
 
+With `sharp` every pixel holds detail of its own, as from a good lens. Without it the pictures are twice as large and softer.
 Needs numpy and opencv-python-headless. Six frames for each scene: the hand moves, someone walks, and one frame is shaken.
 truth.png is the mean of thirty more without movement. Keep the results out of this repo.
 """
 import cv2,numpy as np,glob,os,sys
 from concurrent.futures import ProcessPoolExecutor
-P=os.path.join(sys.argv[1],'') if len(sys.argv)==3 else sys.exit(__doc__); O=os.path.join(sys.argv[2],'')
+P=os.path.join(sys.argv[1],'') if len(sys.argv) in (3,4) else sys.exit(__doc__); O=os.path.join(sys.argv[2],'')
+Z=1 if sys.argv[3:]==['sharp'] else 2
 # name: picture, grain (read, shot), clipped highlights?
 SC={'day_sky':('7f50b6',.004,.00035,0),'day_leaves':('736a48',.004,.00035,0),'day_bright':('2b681f',.004,.00035,1),'day_face':('5dca02',.005,.0005,0),
     'in_text':('0dbd35',.010,.0016,0),'in_faces':('6fdf51',.010,.0018,0),'in_dark_skin':('a50590',.010,.0016,0),
@@ -39,7 +41,7 @@ def one(n):
     id_,read,shot,hdr=SC[n]; rng=np.random.default_rng(len(n)*7+3); d=O+n; os.makedirs(d,exist_ok=True)
     p=cv2.imread(glob.glob(P+id_+'*')[0]).astype(np.float32)/255; h,w=p.shape[:2]
     cw,ch=(min(w,824),min(h,624)) if w>h else (min(w,624),min(h,824)); y0=(h-ch)//2 if n!='in_dark_skin' else 40; p=p[y0:y0+ch,(w-cw)//2:(w-cw)//2+cw]
-    p=cv2.resize(p,None,fx=2,fy=2,interpolation=cv2.INTER_CUBIC); lin=dec(np.clip(p,0,1)).astype(np.float32)
+    p=cv2.resize(p,None,fx=Z,fy=Z,interpolation=cv2.INTER_CUBIC); lin=dec(np.clip(p,0,1)).astype(np.float32)
     if n=='night_street': lin*=.5
     if hdr: L=lin.max(2,keepdims=True); lin=lin*(1+4*np.clip((L-.35)/.65,0,1)**2)
     true=enc(lin[24:-24,24:-24]) if not hdr else None

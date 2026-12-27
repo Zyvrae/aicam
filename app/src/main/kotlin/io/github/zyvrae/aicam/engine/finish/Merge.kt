@@ -81,8 +81,10 @@ class Merge(private val base: Pixels) {
     private val w = base.width; private val h = base.height
     private val grey = Grey.of(base, By)
     private val crisp = sharpness(grey)
-    /** How much light went into each pixel, in photos times [Unit]. */
-    private val much = ByteArray(w * h) { Unit.toByte() }
+    /** Two by two pixels are one cell: enough to decide what fits, at a quarter of the work. */
+    private val cw = (w + 1) / 2
+    /** How much light went into each cell, in photos times [Unit]. */
+    private val much = ByteArray(cw * ((h + 1) / 2)) { Unit.toByte() }
     /** Photos in the picture, this one included, and those that did not fit. */
     var used = 1; private set
     var left = 0; private set
@@ -92,7 +94,7 @@ class Merge(private val base: Pixels) {
     /** How many photos' worth of light the place holds, on average over a small square of [side]. */
     fun depth(x: Int, y: Int, side: Int): Float {
         var s = 0; var n = 0
-        var j = y; while (j < min(h, y + side)) { var i = x; while (i < min(w, x + side)) { s += much[j * w + i].toInt() and 255; n++; i += 3 }; j += 3 }
+        var j = y; while (j < min(h, y + side)) { var i = x; while (i < min(w, x + side)) { s += much[j / 2 * cw + i / 2].toInt() and 255; n++; i += 4 }; j += 4 }
         return if (n == 0) 1f else s.toFloat() / n / Unit
     }
 
@@ -116,39 +118,68 @@ class Merge(private val base: Pixels) {
         if (seen.calm < .25f) { left++; return false }
         if (grain == null && stops == 0f) grain = Grain.between(base, other, field, tone)
         val gain = 2f.pow(stops)
-        val strip = 64
+        val strip = 64; val usual = seen.usual
+        // What grain alone makes two single photos differ, squared, for every brightness.
+        val noise = (grain ?: Grain.guess(base)).let { g -> FloatArray(256) { l -> val b = l * Bins / 256; var q = 0f; for (y in g.y) q += y[b] * y[b]; 2 * q + .15f } }
         val share = FloatArray((h + strip - 1) / strip)
         inStrips(base, strip, 2) { top, rows, from, own ->
-            val to = from + own.size / w; val n = to - from
-            val moved = field.fetch(other, from, to)
+            val n = own.size / w; val cn = (n + 1) / 2; val lead = (top - from) / 2
+            val moved = field.fetch(other, from, from + n)
             tone.apply(moved)
-            // Difference over 5 x 5 pixels, each colour for itself: grain cancels out there, a moved edge does not.
-            val dr = FloatArray(n * w); val dg = FloatArray(n * w); val db = FloatArray(n * w)
-            for (i in 0 until n * w) { val a = own[i]; val b = moved[i]; dr[i] = ((a shr 16 and 255) - (b shr 16 and 255)).toFloat(); dg[i] = ((a shr 8 and 255) - (b shr 8 and 255)).toFloat(); db[i] = ((a and 255) - (b and 255)).toFloat() }
-            box5(dr, w, n); box5(dg, w, n); box5(db, w, n)
+            // Difference over 6 x 6 pixels, each colour for itself: grain cancels out there, a moved edge does not.
+            val dr = IntArray(cn * cw); val dg = IntArray(cn * cw); val db = IntArray(cn * cw); val light = IntArray(cn * cw); val apart = IntArray(cn * cw)
+            for (y in 0 until cn) {
+                val r0 = 2 * y * w; val r1 = min(2 * y + 1, n - 1) * w; val o = y * cw
+                for (x in 0 until cw) {
+                    val x0 = 2 * x; val x1 = min(x0 + 1, w - 1)
+                    val a = own[r0 + x0]; val b = own[r0 + x1]; val c = own[r1 + x0]; val d = own[r1 + x1]
+                    val e = moved[r0 + x0]; val f = moved[r0 + x1]; val g = moved[r1 + x0]; val i = moved[r1 + x1]
+                    val r = (a shr 16 and 255) + (b shr 16 and 255) + (c shr 16 and 255) + (d shr 16 and 255)
+                    val q = (a shr 8 and 255) + (b shr 8 and 255) + (c shr 8 and 255) + (d shr 8 and 255)
+                    val v = (a and 255) + (b and 255) + (c and 255) + (d and 255)
+                    dr[o + x] = r - (e shr 16 and 255) - (f shr 16 and 255) - (g shr 16 and 255) - (i shr 16 and 255)
+                    dg[o + x] = q - (e shr 8 and 255) - (f shr 8 and 255) - (g shr 8 and 255) - (i shr 8 and 255)
+                    db[o + x] = v - (e and 255) - (f and 255) - (g and 255) - (i and 255)
+                    // How far single pixels differ: detail that does not lie exactly on itself shows here, and only here.
+                    apart[o + x] = off(a, e) + off(b, f) + off(c, g) + off(d, i)
+                    light[o + x] = if ((e and f and g and i) ushr 24 == 255) (r * 77 + q * 150 + v * 29) shr 10 else -1
+                }
+            }
+            box3(dr, cw, cn); box3(dg, cw, cn); box3(db, cw, cn); box3(apart, cw, cn)
             val out = IntArray(rows * w)
             var sum = 0.0
-            for (y in 0 until rows) for (x in 0 until w) {
-                val i = y * w + x; val j = (y + top - from) * w + x
-                val a = own[j]; val c = moved[j]
-                val l = luma(a)
-                val fine = seen.usual[l]
-                val d = max(abs(dr[j]), max(abs(dg[j]), abs(db[j])))
-                var weight = if (c ushr 24 == 0) 0f else if (d <= fine) 1f else (1 - (d - fine) / fine).coerceAtLeast(0f)
-                if (stops == 0f && weight > 0) weight *= field.fit(x, top + y)
-                if (stops > 0) weight *= gain * ((190 - l) / 110f).coerceIn(0f, 1f)
-                sum += min(1f, weight)
-                val at = (top + y) * w + x
-                val k = much[at].toInt() and 255
-                val add = min((weight * Unit + .5f).toInt(), 255 - k)
-                if (add <= 0) { out[i] = a; continue }
-                // The mean of all so far. What is lost by rounding is far below the grain.
-                val q = add.toFloat() / (k + add)
-                fun mix(s: Int): Int { val v = a shr s and 255; return (v + ((c shr s and 255) - v) * q + .5f).toInt() shl s }
-                out[i] = -0x1000000 or mix(16) or mix(8) or mix(0)
-                much[at] = (k + add).toByte()
+            for (y in 0 until (rows + 1) / 2) {
+                val o = (y + lead) * cw; val m = (top / 2 + y) * cw
+                val y0 = 2 * y; val two = y0 + 1 < rows
+                for (x in 0 until cw) {
+                    val l = light[o + x]
+                    val x0 = 2 * x; val x1 = min(x0 + 1, w - 1)
+                    val i0 = (y0 + top - from) * w; val j0 = y0 * w
+                    var weight = 0f
+                    if (l >= 0) {
+                        val fine = usual[l]
+                        val d = max(abs(dr[o + x]), max(abs(dg[o + x]), abs(db[o + x]))) * (1 / 36f)
+                        weight = if (d <= fine) 1f else (1 - (d - fine) / fine).coerceAtLeast(0f)
+                        if (weight > 0) { if (stops == 0f) weight *= field.fit(x0, top + y0) else if (stops > 0) weight *= gain * ((190 - l) / 110f).coerceIn(0f, 1f) }
+                    }
+                    // Grain gets less with every photo, fine detail gets softer. Only as much is taken as is won.
+                    if (weight > 0) { val own2 = noise[l]; val more = apart[o + x] * (1 / (36f * 16f)) - own2 * 1.15f; if (more > 0) weight *= own2 / (own2 + Blur * more) }
+                    sum += min(1f, weight)
+                    val k = much[m + x].toInt() and 255
+                    val add = min((weight * Unit + .5f).toInt(), 255 - k)
+                    if (add <= 0) {
+                        out[j0 + x0] = own[i0 + x0]; out[j0 + x1] = own[i0 + x1]
+                        if (two) { out[j0 + w + x0] = own[i0 + w + x0]; out[j0 + w + x1] = own[i0 + w + x1] }
+                        continue
+                    }
+                    // The mean of all so far. What is lost by rounding is far below the grain.
+                    val q = (add * 256 + (k + add) / 2) / (k + add)
+                    out[j0 + x0] = mix(own[i0 + x0], moved[i0 + x0], q); out[j0 + x1] = mix(own[i0 + x1], moved[i0 + x1], q)
+                    if (two) { out[j0 + w + x0] = mix(own[i0 + w + x0], moved[i0 + w + x0], q); out[j0 + w + x1] = mix(own[i0 + w + x1], moved[i0 + w + x1], q) }
+                    much[m + x] = (k + add).toByte()
+                }
             }
-            share[top / strip] = (sum / (rows * w)).toFloat()
+            share[top / strip] = (sum / ((rows + 1) / 2 * cw)).toFloat()
             out
         }
         used++
@@ -239,6 +270,9 @@ class Merge(private val base: Pixels) {
         private const val By = 2
         private const val Tile = 32
         private const val Unit = 20
+        private const val Run = 8
+        /** How much a difference in fine detail counts against a photo, compared with grain. */
+        private const val Blur = 3f
         internal const val Bins = 12
         /** From the calmest fifth of pure grain to its middle. */
         private const val Middle = 1.35f
@@ -255,6 +289,36 @@ class Merge(private val base: Pixels) {
             return s / all / 2
         }
         fun sharpness(p: Pixels) = sharpness(Grey.of(p, By))
+
+        /** The square of the difference in light, times 16. */
+        private fun off(a: Int, b: Int): Int { val v = (a shr 16 and 255) - (b shr 16 and 255) + 2 * ((a shr 8 and 255) - (b shr 8 and 255)) + (a and 255) - (b and 255); return v * v }
+
+        /** [q] of 256 parts of [b] into [a], red and blue in one go. */
+        private fun mix(a: Int, b: Int, q: Int): Int {
+            val p = 256 - q
+            return -0x1000000 or (((a and 0xFF00FF) * p + (b and 0xFF00FF) * q + 0x800080) ushr 8 and 0xFF00FF) or (((a and 0xFF00) * p + (b and 0xFF00) * q + 0x8000) ushr 8 and 0xFF00)
+        }
+
+        /** The sums of 3 x 3. What is missing at an edge is repeated. */
+        internal fun box3(v: IntArray, w: Int, h: Int) {
+            val line = IntArray(w)
+            var above = IntArray(w); var here = IntArray(w)
+            for (y in 0 until h) {
+                val o = y * w
+                System.arraycopy(v, o, line, 0, w)
+                v[o] = line[0] * 2 + line[min(1, w - 1)]
+                for (x in 1 until w - 1) v[o + x] = line[x - 1] + line[x] + line[x + 1]
+                if (w > 1) v[o + w - 1] = line[w - 2] + line[w - 1] * 2
+            }
+            System.arraycopy(v, 0, above, 0, w)
+            for (y in 0 until h) {
+                val o = y * w; val n = min(y + 1, h - 1) * w
+                System.arraycopy(v, o, here, 0, w)
+                // The row below has not been changed yet.
+                if (n == o) for (x in 0 until w) v[o + x] = above[x] + here[x] * 2 else for (x in 0 until w) v[o + x] = above[x] + here[x] + v[n + x]
+                val t = above; above = here; here = t
+            }
+        }
 
         internal fun box5(v: FloatArray, w: Int, h: Int) {
         val line = FloatArray(max(w, h))
@@ -337,15 +401,20 @@ class Merge(private val base: Pixels) {
             return mix(fits, j * nx + i, j * nx + i1, j1 * nx + i, j1 * nx + i1, u - i, v - j)
         }
 
-        private fun apart(a: Grey, b: Grey, x0: Int, y0: Int, x1: Int, y1: Int, dx: Int, dy: Int, step: Int): Float {
+        private fun apart(a: Grey, b: Grey, x0: Int, y0: Int, x1: Int, y1: Int, dx: Int, dy: Int, step: Int, most: Float = Float.MAX_VALUE): Float {
+            // Every other row says as much, at half the work.
+            val down = if (y1 - y0 >= 40) max(2, step) else step
             var s = 0f; var n = 0
             val l = max(max(0, x0), -dx); val r = min(min(a.w, x1), b.w - dx)
             var y = max(max(0, y0), -dy); val e = min(min(a.h, y1), b.h - dy)
+            val all = max(1, ((r - l + step - 1) / step) * ((e - y + down - 1) / down)).toFloat()
             while (y < e) {
                 var i = y * a.w + l; var j = (y + dy) * b.w + l + dx
                 var x = l
                 while (x < r) { s += abs(a.v[i] - b.v[j]); n++; x += step; i += step; j += step }
-                y += step
+                // It cannot win any more.
+                if (s > most * all) return 1e9f
+                y += down
             }
             return if (n == 0) 1e9f else s / n
         }
@@ -354,7 +423,7 @@ class Merge(private val base: Pixels) {
             var bx = cx; var by = cy
             // Staying put wins on a tie, so plain areas do not wander.
             var least = apart(a, b, x0, y0, x1, y1, cx, cy, step) * .97f
-            for (y in cy - r..cy + r) for (x in cx - r..cx + r) { val d = apart(a, b, x0, y0, x1, y1, x, y, step); if (d < least) { least = d; bx = x; by = y } }
+            for (y in cy - r..cy + r) for (x in cx - r..cx + r) { if (x == cx && y == cy) continue; val d = apart(a, b, x0, y0, x1, y1, x, y, step, least); if (d < least) { least = d; bx = x; by = y } }
             return bx to by
         }
 
@@ -373,22 +442,27 @@ class Merge(private val base: Pixels) {
             val lo = max(0, from - reach); val hi = min(h, to + reach)
             val far = IntArray((hi - lo) * w).also { o.read(lo, hi - lo, it) }
             val out = IntArray((to - from) * w)
-            for (y in from until to) row(y, w, h) { x, sx, sy ->
-                val c = far[(sy.coerceIn(lo, hi - 1) - lo) * w + sx.coerceIn(0, w - 1)]
-                out[(y - from) * w + x] = if (sx in 0 until w && sy in 0 until h) c else c and 0xFFFFFF
+            for (y in from until to) runs(y, w) { x0, x1, mx, my ->
+                val sy = y + my; val at = (y - from) * w; val row = (sy.coerceIn(lo, hi - 1) - lo) * w
+                if (sy in 0 until h && x0 + mx >= 0 && x1 + mx <= w) System.arraycopy(far, row + x0 + mx, out, at + x0, x1 - x0)
+                else for (x in x0 until x1) { val sx = x + mx; val c = far[row + sx.coerceIn(0, w - 1)]; out[at + x] = if (sx in 0 until w && sy in 0 until h) c else c and 0xFFFFFF }
             }
             return out
         }
 
-        /** For every pixel of row [y], the place it is found in the other photo. The parts' shifts blend into each other. */
-        inline fun row(y: Int, w: Int, h: Int, put: (Int, Int, Int) -> Unit) {
+        /** For every few pixels of row [y], how far off they are in the other photo. The parts' shifts blend into each other. */
+        private inline fun runs(y: Int, w: Int, put: (Int, Int, Int, Int) -> Unit) {
             val t = Tile * by
             val v = ((y + .5f) / t - .5f).coerceIn(0f, ny - 1f); val j = min(v.toInt(), max(0, ny - 2)); val fy = v - j; val j1 = min(j + 1, ny - 1)
-            for (x in 0 until w) {
-                val u = ((x + .5f) / t - .5f).coerceIn(0f, nx - 1f); val i = min(u.toInt(), max(0, nx - 2)); val fx = u - i; val i1 = min(i + 1, nx - 1)
+            var x = 0; var from = 0; var mx = 0; var my = 0
+            while (x < w) {
+                val u = ((x + Run / 2) / t.toFloat() - .5f).coerceIn(0f, nx - 1f); val i = min(u.toInt(), max(0, nx - 2)); val fx = u - i; val i1 = min(i + 1, nx - 1)
                 val a = j * nx + i; val b = j * nx + i1; val c = j1 * nx + i; val d = j1 * nx + i1
-                put(x, x + Math.round(mix(dx, a, b, c, d, fx, fy)), y + Math.round(mix(dy, a, b, c, d, fx, fy)))
+                val px = Math.round(mix(dx, a, b, c, d, fx, fy)); val py = Math.round(mix(dy, a, b, c, d, fx, fy))
+                if (x > 0 && (px != mx || py != my)) { put(from, x, mx, my); from = x }
+                mx = px; my = py; x += Run
             }
+            put(from, w, mx, my)
         }
     }
 }

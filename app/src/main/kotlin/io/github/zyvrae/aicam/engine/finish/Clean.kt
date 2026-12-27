@@ -21,6 +21,10 @@ object Clean {
         // Grain left after laying photos over each other. A little never averages out, being the same in all.
         val left = FloatArray(cw * ch).also { m -> parallel(ch) { y -> for (x in 0 until cw) m[y * cw + x] = sqrt(1 / max(1f, depth(x * Cell, y * Cell, Cell)) + .03f) * more } }.let { smooth(it, cw, ch) }
         val tables = Tables(grain)
+        // Cloth, leaves and skin look much like grain. A little fine grain does no harm, smearing does. So single pixels are cleaned
+        // gently, and only strong grain fully. What is coarser shows as blotches at any size, and holds little of the picture.
+        val strong = ((grain.total * left.average().toFloat() - 1.2f) / 2.3f).coerceIn(0f, 1f)
+        val keep = FloatArray(LightHow.size) { s -> Gentle[s] * (1 - strong) + Firm[s] * strong }
         val across = (w + Core - 1) / Core
         var above = IntArray(0)
         val lanes = java.util.concurrent.ConcurrentLinkedQueue<Lane>()
@@ -34,7 +38,7 @@ object Clean {
             val out = IntArray((end - top) * w)
             parallel(across) { i ->
                 val lane = lanes.poll() ?: Lane()
-                lane.tile(rows, w, from, to, max(0, i * Core - Margin), min(w, (i + 1) * Core + Margin), i * Core, min(w, (i + 1) * Core), top, end, out, tables, left, cw)
+                lane.tile(rows, w, from, to, max(0, i * Core - Margin), min(w, (i + 1) * Core + Margin), i * Core, min(w, (i + 1) * Core), top, end, out, tables, keep, left, cw)
                 lanes += lane
             }
             above = rows.copyOfRange((max(0, end - Margin) - from) * w, (end - from) * w)
@@ -65,7 +69,7 @@ object Clean {
         private val ready = Array(4) { s -> Plane(((Room shr s + 1) + 1) * ((Room shr s + 1) + 1)) }
         private val d = FloatArray(full); private val e = FloatArray(full); private val t = FloatArray(full); private val most = FloatArray(full); private val line = FloatArray(Room + 4); private val sums = FloatArray(Room + 4)
 
-        fun tile(rows: IntArray, w: Int, from: Int, to: Int, l: Int, r: Int, left: Int, right: Int, top: Int, end: Int, out: IntArray, tables: Tables, much: FloatArray, cw: Int) {
+        fun tile(rows: IntArray, w: Int, from: Int, to: Int, l: Int, r: Int, left: Int, right: Int, top: Int, end: Int, out: IntArray, tables: Tables, keep: FloatArray, much: FloatArray, cw: Int) {
             // Colours are looked at in half the size, so both sides are even. What is missing at the edge is repeated.
             val tw = (r - l + 1) / 2 * 2; val th = (to - from + 1) / 2 * 2
             y.size(tw, th); u.size(tw, th); v.size(tw, th)
@@ -74,8 +78,8 @@ object Clean {
                 y.v[k] = b; u.v[k] = (c and 255) - b; v.v[k] = (c shr 16 and 255) - b
             } }
             halve(u, hu); halve(v, hv); halve(y, hy)
-            gentle(y, y, tables.y, LightHow, much, cw, l, from, 1, done)
-            gentle(hu, hy, tables.u, ColourHow, much, cw, l, from, 2, doneU); gentle(hv, hy, tables.v, ColourHow, much, cw, l, from, 2, doneV)
+            gentle(y, y, tables.y, LightHow, keep, much, cw, l, from, 1, done)
+            gentle(hu, hy, tables.u, ColourHow, None, much, cw, l, from, 2, doneU); gentle(hv, hy, tables.v, ColourHow, None, much, cw, l, from, 2, doneV)
             for (i in 0 until tw * th) done.v[i] -= y.v[i]
             for (i in 0 until hu.w * hu.h) { doneU.v[i] -= hu.v[i]; doneV.v[i] -= hv.v[i] }
             val hw = tw / 2
@@ -99,18 +103,23 @@ object Clean {
             for (y in 0 until to.h) for (x in 0 until to.w) { val i = 2 * y * w + 2 * x; to.v[y * to.w + x] = (v[i] + v[i + 1] + v[i + w] + v[i + w + 1]) * .25f } }
 
         /** Splits [a] into scales. In each, what is no stronger than the grain around it is taken out. */
-        private fun gentle(a: Plane, light: Plane, grain: Array<FloatArray>, how: FloatArray, much: FloatArray, cw: Int, l: Int, from: Int, by: Int, to: Plane) {
+        private fun gentle(a: Plane, light: Plane, grain: Array<FloatArray>, how: FloatArray, keep: FloatArray, much: FloatArray, cw: Int, l: Int, from: Int, by: Int, to: Plane) {
             val n = how.size
             fun g(s: Int) = if (s == 0) a else steps[s - 1]
             fun li(s: Int) = if (s == 0) light else if (light === a) steps[s - 1] else lights[s - 1]
             for (s in 0 until n) { half(g(s), steps[s], line); if (light !== a) half(li(s), lights[s], line) }
             // From coarse to fine, each measured against the untouched next one and put back onto the finished one.
             for (s in n - 1 downTo 0) {
-                val p = g(s); val w = p.w; val h = p.h; val b = li(s).v; val lut = grain[min(s, grain.size - 1)]; val k = how[s]; val cell = Cell / by shr s
+                val p = g(s); val w = p.w; val h = p.h; val b = li(s).v; val lut = grain[min(s, grain.size - 1)]; val k = how[s]
                 twice(steps[s], w, h, line) { y, r -> val o = y * w; for (x in 0 until w) { val q = p.v[o + x] - r[x]; d[o + x] = q; e[o + x] = q * q } }
                 for (y in 0 until h) {
                     val row = min((from + y * by * (1 shl s)) / Cell, much.size / cw - 1) * cw; val o = y * w
-                    for (x in 0 until w) most[o + x] = k * lut[b[o + x].toInt().coerceIn(0, 255)] * much[row + min((l + x * by * (1 shl s)) / Cell, cw - 1)]
+                    // Neighbours share a cell, so it is looked up once for all of them.
+                    val wide = by shl s; var x = 0
+                    while (x < w) {
+                        val c = (l + x * wide) / Cell; val end = min(w, ((c + 1) * Cell - l + wide - 1) / wide); val m = k * much[row + min(c, cw - 1)]
+                        while (x < end) { most[o + x] = m * lut[b[o + x].toInt().coerceIn(0, 255)]; x++ }
+                    }
                 }
                 lone(w, h)
                 blur(e, w, h, 2)
@@ -123,7 +132,8 @@ object Clean {
                 }
                 blur(e, w, h, 1)
                 val into = (if (s == 0) to else ready[s - 1]).size(w, h)
-                twice(if (s == n - 1) steps[s] else ready[s], w, h, line) { y, r -> val o = y * w; for (x in 0 until w) into.v[o + x] = r[x] + d[o + x] * e[o + x] }
+                val stay = keep[s]
+                twice(if (s == n - 1) steps[s] else ready[s], w, h, line) { y, r -> val o = y * w; for (x in 0 until w) into.v[o + x] = r[x] + d[o + x] * (stay + (1 - stay) * e[o + x]) }
             }
         }
 
@@ -154,10 +164,14 @@ object Clean {
     }
 
     private const val Cell = 16
-    private const val Core = 384; private const val Margin = 64
+    private const val Core = 640; private const val Margin = 64
     private const val Room = Core + 2 * Margin
     private const val Trace = .1f
     /** How many times the grain counts as grain, from the finest scale to the coarsest. */
     private val LightHow = floatArrayOf(1.1f, 1f, .9f, .8f)
+    /** The share of the light's grain that stays, for little grain and for much. */
+    private val Gentle = floatArrayOf(.7f, .45f, .15f, 0f)
+    private val Firm = floatArrayOf(.3f, .1f, 0f, 0f)
+    private val None = FloatArray(4)
     private val ColourHow = floatArrayOf(1.4f, 1.4f, 1.3f, 1.2f)
 }

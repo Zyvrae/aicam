@@ -4,7 +4,11 @@ import io.github.zyvrae.aicam.engine.finish.ArrayPixels
 import io.github.zyvrae.aicam.engine.finish.Edit
 import io.github.zyvrae.aicam.engine.finish.Extra
 import io.github.zyvrae.aicam.engine.finish.Finish
+import io.github.zyvrae.aicam.engine.finish.Clean
 import io.github.zyvrae.aicam.engine.finish.Lab
+import io.github.zyvrae.aicam.engine.finish.Merge
+import io.github.zyvrae.aicam.engine.finish.Proof
+import io.github.zyvrae.aicam.engine.finish.luma
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -62,5 +66,22 @@ class BurstTest {
             if (done.merged > 1) assertTrue(done.after < done.before * .6f)
         }
         assertEquals("cleaner in every scene and shape", emptyList<String>(), worse)
+    }
+
+    /** What each step does to the finest detail and to the grain, measured against the true picture. */
+    @Test fun steps() {
+        for (d in folder?.listFiles().orEmpty().sorted()) {
+            val t = File(d, "truth.png").takeIf { it.exists() }?.let(::load) ?: continue
+            val f0 = load(File(d, "f0.jpg")); val truth = Proof(t); val own = Proof(f0)
+            fun ArrayPixels.off(): Double { var x = 0.0; for (i in all.indices) { val v = luma(all[i]) - luma(t.all[i]); x += v * v }; return Math.sqrt(x / all.size) }
+            for (n in listOf(3, 6)) {
+                val p = load(File(d, "f0.jpg")); val m = Merge(p)
+                for (i in 1 until n) m.add(load(File(d, "f$i.jpg")))
+                val none = m.grain!!.times(.01f); val g = m.grain!!
+                val merged = own.of(p, g, m::depth); val really = truth.of(p, none); val off = p.off()
+                Clean.run(p, g, m::depth)
+                println("report steps ${d.name} $n: grain %.1f, really first ${truth.of(f0, none)} merged $really clean ${truth.of(p, none)} | told $merged ${own.of(p, g, m::depth, merged)} | off %.2f %.2f %.2f".format(m.grain!!.total, f0.off(), off, p.off()))
+            }
+        }
     }
 }
