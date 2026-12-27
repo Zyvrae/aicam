@@ -24,21 +24,23 @@ import io.github.zyvrae.aicam.engine.Note
 import io.github.zyvrae.aicam.engine.finish.Edges
 import io.github.zyvrae.aicam.engine.finish.Edit
 import io.github.zyvrae.aicam.engine.finish.Finish
+import io.github.zyvrae.aicam.engine.finish.LookBook
 import io.github.zyvrae.aicam.engine.finish.Looks
 import io.github.zyvrae.aicam.engine.NotSaved
 import io.github.zyvrae.aicam.engine.PhotoStore
 import io.github.zyvrae.aicam.engine.SaveResult
 import io.github.zyvrae.aicam.engine.Saved
+import io.github.zyvrae.aicam.engine.Shape
 import io.github.zyvrae.aicam.engine.Shown
+import io.github.zyvrae.aicam.engine.Times
 import io.github.zyvrae.aicam.engine.Tries
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -50,9 +52,9 @@ import java.time.format.DateTimeFormatter
 /** Our album. */
 private const val Folder = "AI Cam"
 
-/** The phone's own gallery, folder `Pictures/AI Cam`. One photo at a time, as a full one takes a lot of memory. */
+/** The phone's own gallery, folder `Pictures/AI Cam`, and the originals. Writing down, deleting and looking never wait for a photo being finished. */
 class Gallery(
-    private val context: Context, faceEngine: FaceEngine? = null, private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+    private val context: Context, faceEngine: FaceEngine? = null, /** For reading pictures: two at a time, as each takes memory. */ private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(2),
 ) : PhotoStore {
     private val ours by lazy { Looks(context.assets.open("looks.bin").use { it.readBytes() }) }
     private val own = OwnLooks(File(context.filesDir, "looks"))
@@ -67,20 +69,32 @@ class Gallery(
     private val roll = Roll(File(context.filesDir, "photos"), table, faces) { phone?.isLowRamDevice == true || (phone?.memoryClass ?: 256) < 160 }
     /** Merging and full photos take a lot of memory and heat, so there is one of them at a time. Looking at photos does not wait for it. */
     private val lab = Dispatchers.Default.limitedParallelism(1)
-    private val heavy = Mutex()
+    private val heavy = Turns()
+    /** For what is quick: writing a file, deleting, asking the phone's gallery. */
+    private val disk = Dispatchers.IO
 
-    override suspend fun add(frame: Frame, more: List<More>, best: Int) { withContext(io + NonCancellable) { quietly { roll.add(frame.id, more, best) } } }
-    override suspend fun finish(frame: Frame): Finished = withContext(NonCancellable) { heavy.withLock { developed(frame) } }
+    override var times: Times? by roll::times
+    override val most get() = roll.most
+    override var open: () -> String? = { null }
+    override var shooting: () -> Boolean = { false }
+    /** The photo on the screen first, then one being saved, then the newest. */
+    private fun rank(id: String, saving: Boolean = false): Long = if (id == open()) Long.MAX_VALUE else if (saving) Long.MAX_VALUE - 1 else id.toLongOrNull() ?: 0
+    /** While photos are being taken the phone has better things to do. */
+    private suspend fun calm() { var n = 0; while (shooting() && n++ < 200) delay(50) }
+
+    override suspend fun add(frame: Frame, more: List<More>) { withContext(disk + NonCancellable) { quietly { roll.add(frame.id, more) } } }
+    override suspend fun reshape(frame: Frame, shape: Shape): Frame = withContext(disk + NonCancellable) { quietly { roll.reshape(frame, shape) } ?: frame }
+    override suspend fun finish(frame: Frame): Finished = withContext(NonCancellable) { calm(); heavy.take({ rank(frame.id) }) { calm(); developed(frame) } }
     private suspend fun developed(frame: Frame) = withContext(lab) { quietly { roll.develop(frame) } ?: Finished(frame) }
 
-    override suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult = withContext(io + NonCancellable) {
+    override suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult = withContext(disk + NonCancellable) {
         try {
             // A picture nobody can read is no photo.
             if (develop(film, aspect, 64) == null) NoKeep(NotSaved.NoPicture) else Keep(roll.put(film, aspect, edit, note))
         } catch (e: Exception) { NoKeep(why(e)) }
     }
 
-    override suspend fun frames(): List<Frame> = withContext(io) { runCatching { roll.all() }.getOrDefault(emptyList()) }
+    override suspend fun frames(): List<Frame> = withContext(disk) { runCatching { roll.all() }.getOrDefault(emptyList()) }
     override suspend fun show(frame: Frame, side: Int): Bitmap? = withContext(io) {
         quietly { roll.lay(frame, side)?.let { d -> if (frame.edit.on) looked(d.made, d.recipe.edges(frame.edit), frame.edit) else d.source } }
     }
@@ -124,6 +138,8 @@ class Gallery(
 
     override suspend fun suits(frame: Frame): String? = withContext(io) { quietly { roll.suits(frame).firstOrNull() } }
 
+    override suspend fun gentle(frame: Frame): String? = withContext(io) { quietly { roll.suits(frame).firstOrNull { name -> table(name)?.let { LookBook.gentle(it) } == true } } }
+
     override suspend fun tries(frame: Frame): Tries? {
         val (desk, best) = withContext(io) { quietly { (roll.ready(frame, 0, any = true) ?: roll.lay(frame, 360))?.let { it to roll.suits(frame) } } } ?: return null
         return withContext(Dispatchers.Default) {
@@ -144,22 +160,22 @@ class Gallery(
 
     override fun rest() { roll.clear(); darkroom.rest() }
     override suspend fun original(frame: Frame, side: Int): Bitmap? = withContext(io) { quietly { roll.picture(frame.id, side, untouched = true) } }
-    override suspend fun change(frame: Frame) { withContext(io + NonCancellable) { quietly { roll.change(frame) } } }
-    override suspend fun forget(frame: Frame) { withContext(io + NonCancellable) { quietly { roll.forget(frame.id) } } }
+    override suspend fun change(frame: Frame) { withContext(disk + NonCancellable) { quietly { roll.change(frame) } } }
+    override suspend fun forget(frame: Frame) { withContext(disk + NonCancellable) { quietly { roll.forget(frame.id) } } }
 
     private inline fun <T> quietly(work: () -> T): T? = try { work() } catch (e: IOException) { null } catch (e: org.json.JSONException) { null } catch (e: OutOfMemoryError) { null }
 
     override suspend fun save(frame: Frame): Pair<Frame, SaveResult> {
         val taken = frame.id.toLongOrNull() ?: System.currentTimeMillis()
         val clock = Instant.ofEpochMilli(taken).atZone(ZoneId.systemDefault()).toLocalDateTime()
-        return withContext(io + NonCancellable) { heavy.withLock {
+        return withContext(lab + NonCancellable) { heavy.take({ rank(frame.id, saving = true) }) {
             quietly { roll.saving(frame.id, true) }
             var made: Uri? = null
             // Finished here first, so the gallery never holds half a photo.
             val draft = File(context.cacheDir, "photo.jpg")
             try {
                 val ready = developed(frame).frame
-                val (picture, steps) = roll.full(ready) ?: return@withLock frame to NotSaved.NoPicture
+                val (picture, steps) = roll.full(ready) ?: return@take frame to NotSaved.NoPicture
                 val width = picture.width; val height = picture.height
                 fun write() = draft.outputStream().use { if (!picture.compress(Bitmap.CompressFormat.JPEG, 95, it)) throw IOException("not written") }
                 write()
@@ -222,7 +238,7 @@ class Gallery(
         to.saveAttributes()
     }
 
-    override suspend fun all(): List<Saved>? = withContext(io) {
+    override suspend fun all(): List<Saved>? = withContext(disk) {
         val (where, what) = if (modern) "${Media.RELATIVE_PATH} = ?" to "${Environment.DIRECTORY_PICTURES}/$Folder/"
         else @Suppress("DEPRECATION") ("${Media.DATA} LIKE ?" to "%/${Environment.DIRECTORY_PICTURES}/$Folder/%")
         // Without permission on old phones this throws; there is then nothing to show.
@@ -245,7 +261,7 @@ class Gallery(
         }.getOrNull()
     }
 
-    override suspend fun delete(photo: Saved): Boolean = withContext(io) { runCatching { files.delete(photo.uri, null, null) > 0 }.getOrDefault(false) }
+    override suspend fun delete(photo: Saved): Boolean = withContext(disk + NonCancellable) { runCatching { files.delete(photo.uri, null, null) > 0 }.getOrDefault(false) }
 
     /** At least [side] pixels on the short side, but never more than every phone can draw. */
     private fun sampleFor(w: Int, h: Int, side: Int) = maxOf(minOf(w, h) / side, (maxOf(w, h) + 4095) / 4096, 1)

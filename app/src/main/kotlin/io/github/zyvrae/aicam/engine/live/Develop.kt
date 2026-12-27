@@ -15,8 +15,14 @@ import io.github.zyvrae.aicam.engine.finish.Done
 import io.github.zyvrae.aicam.engine.finish.Extra
 import io.github.zyvrae.aicam.engine.finish.Lab
 import io.github.zyvrae.aicam.engine.finish.Merge
+import io.github.zyvrae.aicam.engine.finish.Moment
 import io.github.zyvrae.aicam.engine.finish.Pixels
+import io.github.zyvrae.aicam.engine.finish.parallel
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlin.math.roundToInt
 
 /** The middle of a picture of [w] x [h] with the shape [aspect] (width / height), as large as it goes. */
@@ -92,7 +98,7 @@ fun outline(film: Film): LumaGrid? = try {
  * Several photos of one moment as one clean one, already cut to what the finder showed, but still lying as the camera gave it.
  * [small] is a phone with little memory. Null if there is not enough of it, or the photo cannot be read.
  */
-internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boolean): Pair<ByteArray, Pair<Done, Size>>? {
+internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boolean, alive: () -> Boolean = { true }, spent: (String, Long) -> Unit = { _, _ -> }): Pair<ByteArray, Pair<Done, Size>>? {
     val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(film.jpeg, 0, film.jpeg.size, size)
     if (size.outWidth <= 0 || size.outHeight <= 0) return null
@@ -106,24 +112,39 @@ internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boole
         try {
             var base = part(film.jpeg, cut, sample) ?: return null
             if (!base.isMutable) base = base.copy(Bitmap.Config.ARGB_8888, true).also { base.recycle() }
-            val done = Lab.develop(BitmapPixels(base), more.map { m ->
-                Extra(m.stops) { use ->
-                    val b = runCatching { part(m.jpeg, cut, sample) }.getOrNull()
-                    if (b != null) { if (b.width == base.width && b.height == base.height) use(BitmapPixels(b)); b.recycle() }
+            // The next photo is read while this one is laid over the first. In the order the lab asks for them.
+            val order = more.sortedBy { if (it.stops < 0) 99f else it.stops }
+            val ahead = arrayOfNulls<Future<Bitmap?>>(order.size)
+            fun read(i: Int) { if (i < order.size && ahead[i] == null) ahead[i] = Reader.submit(Callable { if (alive()) part(order[i].jpeg, cut, sample) else null }) }
+            val done = try {
+                Lab.develop(BitmapPixels(base), order.mapIndexed { i, m ->
+                    Extra(m.stops) { use ->
+                        read(i); if (!small) read(i + 1)
+                        val b = try { ahead[i]!!.get() } catch (e: ExecutionException) { if (e.cause is OutOfMemoryError) throw e.cause!!; null }
+                        ahead[i] = null
+                        if (b != null) { if (b.width == base.width && b.height == base.height) use(BitmapPixels(b)); b.recycle() }
+                    }
+                }, maxOf(1f, .75f / narrow), alive, spent) { to ->
+                    // The first photo once more, for a step that did not earn its place.
+                    part(film.jpeg, cut, sample)?.let { b -> BitmapPixels(b).let { from -> val rows = IntArray(b.width * 64); for (y in 0 until b.height step 64) { val n = minOf(64, b.height - y); from.read(y, n, rows); to.write(y, n, rows) } }; b.recycle() }
                 }
-            }, maxOf(1f, .75f / narrow))
-            if (done.size < 1) base = Bitmap.createScaledBitmap(base, (base.width * done.size).roundToInt(), (base.height * done.size).roundToInt(), true).also { if (it !== base) base.recycle() }
+            } finally { ahead.forEach { f -> if (f != null) runCatching { f.get()?.recycle() } } }
+            if (!alive()) { base.recycle(); return null }
+            val t0 = System.nanoTime()
             var w = base.width.toFloat(); var h = base.height.toFloat()
             if (film.turn % 180 != 0) { val t = w; w = h; h = t }
             if (film.stretch > 1) w /= film.stretch else h *= film.stretch
             val out = ByteArrayOutputStream(film.jpeg.size)
             if (!base.compress(Bitmap.CompressFormat.JPEG, 97, out)) return null
             base.recycle()
+            spent("pack", (System.nanoTime() - t0) / 1_000_000)
             return out.toByteArray() to (done to Size(w.roundToInt(), h.roundToInt()))
         } catch (e: OutOfMemoryError) { sample *= 2 }
     }
     return null
 }
+
+private val Reader = Executors.newSingleThreadExecutor { Thread(it, "photos").apply { priority = Thread.NORM_PRIORITY - 1; isDaemon = true } }
 
 private fun part(jpeg: ByteArray, cut: Rect, sample: Int): Bitmap? {
     val reader = if (Build.VERSION.SDK_INT >= 31) BitmapRegionDecoder.newInstance(jpeg, 0, jpeg.size)
@@ -131,11 +152,28 @@ private fun part(jpeg: ByteArray, cut: Rect, sample: Int): Bitmap? {
     return try { reader?.decodeRegion(cut, BitmapFactory.Options().apply { inSampleSize = sample; inMutable = true }) } finally { reader?.recycle() }
 }
 
-/** How crisp a photo is, read quickly. 0 if it cannot be read. */
-internal fun crispness(jpeg: ByteArray): Float = try {
-    val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = 2 })
-    if (b == null) 0f else Merge.sharpness(BitmapPixels(b)).also { b.recycle() }
-} catch (e: OutOfMemoryError) { 0f }
+/** A quick small copy, lying as in the file. Null if it cannot be read. */
+internal fun glance(jpeg: ByteArray): Bitmap? = try {
+    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, o)
+    BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = Integer.highestOneBit((minOf(o.outWidth, o.outHeight) / 600).coerceAtLeast(1)) })
+} catch (e: OutOfMemoryError) { null }
+
+/**
+ * Which of these to build on: always the first, the moment the user chose. Another one only if the phone shook in the first and
+ * not in that one, and nothing at all moved in between.
+ */
+internal fun steadier(photos: List<ByteArray>): Int {
+    if (photos.size < 2) return 0
+    val small = arrayOfNulls<Bitmap>(photos.size)
+    parallel(photos.size) { small[it] = glance(photos[it]) }
+    try {
+        val first = small[0] ?: return 0
+        val crisp = small.map { b -> if (b == null) 0f else Merge.sharpness(BitmapPixels(b), 1) }
+        val top = crisp.indices.maxBy { crisp[it] }
+        return if (top > 0 && crisp[top] > crisp[0] * 1.35f && Moment.same(BitmapPixels(first), BitmapPixels(small[top]!!))) top else 0
+    } finally { small.forEach { it?.recycle() } }
+}
 
 /** Rows of a picture, written into [to]. Several threads may read at the same time. */
 class BitmapPixels(private val b: Bitmap, private val to: Bitmap = b) : Pixels {

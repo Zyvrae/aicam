@@ -77,9 +77,9 @@ internal fun glowBitmap(glow: Glow, w: Int, h: Int): ImageBitmap = cache.getOrPu
     Bitmap.createBitmap(pixels, pw, ph, Bitmap.Config.ARGB_8888).asImageBitmap()
 }
 
-/** A squircle card lit from its edge. Changing [glow] is one 240 ms cross-fade, drawn without recomposing. */
+/** A squircle card lit from its edge. [clear] below 1 lets the picture behind it through. Changing [glow] is one 240 ms cross-fade, drawn without recomposing. */
 @Composable
-fun GlowCard(glow: Glow, modifier: Modifier = Modifier, corner: Dp = 34.dp, content: @Composable BoxScope.() -> Unit) {
+fun GlowCard(glow: Glow, modifier: Modifier = Modifier, corner: Dp = 34.dp, clear: Float = 1f, content: @Composable BoxScope.() -> Unit) {
     var from by remember { mutableStateOf(glow) }
     var to by remember { mutableStateOf(glow) }
     val fade = remember { Animatable(1f) }
@@ -99,8 +99,8 @@ fun GlowCard(glow: Glow, modifier: Modifier = Modifier, corner: Dp = 34.dp, cont
             val above = glowBitmap(to, w, h)
             val dst = IntSize(size.width.roundToInt(), size.height.roundToInt())
             onDrawBehind {
-                if (fade.value < 1f) drawImage(below, dstSize = dst)
-                drawImage(above, dstSize = dst, alpha = fade.value)
+                if (fade.value < 1f) drawImage(below, dstSize = dst, alpha = clear)
+                drawImage(above, dstSize = dst, alpha = fade.value * clear)
             }
         },
         content = content,

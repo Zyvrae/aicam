@@ -75,14 +75,12 @@ interface CameraEngine {
     var shapes: Shapes?
         get() = null
         set(_) {}
-    /** What is known about the grain of each photo size. The camera takes the cleanest. */
-    var sizes: Sizes?
-        get() = null
-        set(_) {}
     /** The camera, sizes and lens in use now. */
     val source: Source? get() = null
     /** Starts again with other sizes if those in use turned out to be stretched. */
     fun refit() = Unit
+    /** A test photo to compare with the live picture, never kept or shown. Null if the camera is busy: a real photo never waits for one to start. */
+    suspend fun probe(): Film? = null
     /** Called off the main thread with a small upright copy of the live picture about ten times a second, while set. Not reused soon. */
     var outlines: ((LumaGrid) -> Unit)?
         get() = null

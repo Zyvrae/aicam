@@ -9,27 +9,56 @@ import kotlin.math.sqrt
 /** One more photo of the same moment. [stops] is how much more light it got on purpose. Opened only while it is used. */
 class Extra(val stops: Float, val use: ((Pixels) -> Unit) -> Unit)
 
-/** What was done to a photo: photos in it, photos left out, its grain before and after, and which size holds all it shows. */
-class Done(val merged: Int, val left: Int, val before: Float, val after: Float, val size: Float, val bright: Boolean, /** Grain of one photo by scale, and its brightness-independent middle. */ val single: FloatArray)
+/** What was done to a photo: photos in it, photos left out, its grain before and after, and [told], what each step did to it, for the phone report. */
+class Done(val merged: Int, val left: Int, val before: Float, val after: Float, val bright: Boolean, val cleaned: Boolean, val told: String)
 
 /** From several photos of one moment to one clean one, in place. Everything here happens before light, colour and sharpening. */
 object Lab {
-    fun develop(base: Pixels, more: List<Extra>, enlarged: Float, alive: () -> Boolean = { true }): Done {
+    /**
+     * Every step has to earn its place in each photo: what is not clearly better than the first one is taken back. [again] writes
+     * the first photo into a picture once more, for that. [spent] is told how long each step took, in milliseconds.
+     */
+    fun develop(base: Pixels, more: List<Extra>, enlarged: Float, alive: () -> Boolean = { true }, spent: (String, Long) -> Unit = { _, _ -> }, again: ((Pixels) -> Unit)? = null) =
+        develop(base, more, enlarged, alive, spent, again, true, true)
+
+    private fun develop(base: Pixels, more: List<Extra>, enlarged: Float, alive: () -> Boolean, spent: (String, Long) -> Unit, again: ((Pixels) -> Unit)?, merges: Boolean, cleans: Boolean): Done {
+        fun <T> timed(name: String, work: () -> T): T { val t = System.nanoTime(); return work().also { spent(name, (System.nanoTime() - t) / 1_000_000) } }
         val before = Grain.guess(base)
+        val proof = Proof(base)
         val merge = Merge(base)
-        // Photos with the same light first: they tell how strong the grain is.
-        for (e in more.filter { it.stops >= 0 }.sortedBy { it.stops }) { if (!alive()) break; e.use { merge.add(it, e.stops) } }
+        val same = more.filter { it.stops >= 0 }.sortedBy { it.stops }
+        // Photos with the same light first: they tell how strong the grain is. A photo without grain has nothing to win.
+        val worth = merges && before.total >= Little
+        if (worth) timed("merge") { for (e in same) { if (!alive()) break; e.use { merge.add(it, e.stops) } } }
         val grain = merge.grain ?: before.times(Alone + .35f * ((before.total - 2.5f) / 2.5f).coerceIn(0f, 1f))
+        val merged = proof.of(base, grain, merge::depth)
+        if (merge.used > 1 && merged.sure && again != null && alive() && (merged.detail < .94f || merged.texture < .88f || merged.grain > .95f)) {
+            again(base)
+            return develop(base, more, enlarged, alive, spent, again, false, cleans).let { Done(it.merged, same.size, it.before, it.after, it.bright, it.cleaned, "merge skipped $merged, ${it.told}") }
+        }
         // Cleaned before the bright parts come in, as those have a grain of their own.
-        Clean.run(base, grain, merge::depth, enlarged, alive)
-        var bright = false; var lost = 0
-        for (e in more.filter { it.stops < 0 }) { if (!alive()) break; e.use { if (brights(base, it, e.stops)) bright = true else lost++ } }
+        val share = sqrt(1 / merge.depth() + .03f)
+        val dirty = cleans && max(grain.total, grain.colour) * share >= Visible
+        var told = if (merge.used > 1) "merge $merged" else "one photo"
+        if (dirty && alive()) {
+            timed("clean") { Clean.run(base, grain, merge::depth, enlarged, alive) }
+            val clean = proof.of(base, grain, merge::depth, merged)
+            told += ", clean $clean"
+            if (merged.sure && again != null && alive() && (clean.detail < merged.detail - .05f || clean.texture < merged.texture - .12f)) {
+                again(base)
+                return develop(base, more, enlarged, alive, spent, again, merges, false).let { Done(it.merged, it.left, it.before, it.after, it.bright, false, "$told skipped") }
+            }
+        }
+        var bright = false
+        for (e in more.filter { it.stops < 0 }) { if (!alive()) break; e.use { if (brights(base, it, e.stops)) bright = true } }
         // Between two photos grain is measured, in one it is only told from calm places. Fine sand has none, so what is left is at most what is left after merging.
         val was = merge.grain?.total ?: before.total
-        val rest = Grain.guess(base)
-        val now = min(rest.total, was * sqrt(1 / merge.depth() + .03f))
-        return Done(merge.used + if (bright) 1 else 0, merge.left, was, now, holds(base, min(rest.fine, grain.fine)), bright, FloatArray(grain.y.size) { s -> grain.y[s].sorted()[Merge.Bins / 2] })
+        return Done(merge.used + if (bright) 1 else 0, merge.left, was, min(Grain.guess(base).total, was * share), bright, dirty, told)
     }
+
+    /** Less grain than this nobody sees, in steps of 255: in one photo, and after merging. */
+    private const val Little = 1f
+    private const val Visible = 1.4f
 
     /** A single photo tells its grain only roughly, and grass must not be taken for it. Where it is strong there is no doubt. */
     private const val Alone = .75f
@@ -116,28 +145,4 @@ object Lab {
     }
 
     private fun step(v: Float) = (v + .5f).toInt().coerceIn(0, 255)
-
-    /** The smallest size, as a share of this one, that still shows everything the photo really holds. 1 if every pixel counts. [grain]: what is left of it in single pixels, which is nothing to keep. */
-    internal fun holds(p: Pixels, grain: Float = 0f): Float {
-        val side = 64; if (p.width < side * 4 || p.height < side * 4) return 1f
-        val n = 14; val found = arrayOfNulls<ArrayList<Float>>(n)
-        parallel(n) { j ->
-            val top = (p.height - side) * j / (n - 1); val rows = IntArray(side * p.width).also { p.read(top, side, it) }
-            val a = Plane(side * side); val b = Plane(side * side); val line = FloatArray(side + 2); val list = ArrayList<Float>()
-            for (i in 0 until n) {
-                val left = (p.width - side) * i / (n - 1)
-                a.size(side, side); for (y in 0 until side) for (x in 0 until side) a.v[y * side + x] = Grain.bright(rows[y * p.width + left + x])
-                half(a, b, line)
-                var fine = 0f
-                twice(b, side, side, line) { y, r -> for (x in 0 until side) { val d = a.v[y * side + x] - r[x]; fine += d * d } }
-                list += sqrt(fine / (side * side))
-            }
-            found[j] = list
-        }
-        // What a photo of half the size could not show, where there is most to see. About one step of 255 is what nobody sees.
-        val lost = sqrt(max(0f, found.flatMap { it!! }.sorted()[n * n * 19 / 20].let { it * it } - grain * grain))
-        val size = if (lost < 1.1f) .5f else if (lost < 1.9f) .71f else 1f
-        // Never smaller than a large screen shows.
-        return max(size, min(1f, 2400f / max(p.width, p.height)))
-    }
 }

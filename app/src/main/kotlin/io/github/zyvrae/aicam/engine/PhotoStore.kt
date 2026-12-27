@@ -26,9 +26,9 @@ data class Note(
     val score: Int? = null, val parts: List<Pair<String, Int>> = emptyList(),
     val wish: String? = null,
     val zoom: Float = 1f, val lens: String? = null,
-    /** How the phone took it: "Best quality", "HDR by the phone". */
+    /** How the phone took it: "Full size", "HDR by the phone". */
     val way: String? = null,
-    /** The best of this many, taken in a row. */
+    /** Chosen from this many. Only in photos from before build 9: now it is always the moment of the press. */
     val outOf: Int = 1,
     /** Photos laid over each other. 1 is a single one. */
     val merged: Int = 1,
@@ -40,6 +40,8 @@ data class Note(
     val shape: Shape? = null,
     /** What the scan said the picture shows and how it feels, one word each. */
     val scene: String? = null, val mood: String? = null,
+    /** Held upright, so that a shape measured later is turned the right way. */
+    val upright: Boolean = true,
 )
 
 /** A photo we took, with its untouched original in the app's own storage. */
@@ -60,8 +62,8 @@ data class Frame(
 /** One more photo of the same moment. [stops] is how much more light it got on purpose. */
 class More(val jpeg: ByteArray, val stops: Float = 0f)
 
-/** A photo that is merged and cleaned. [seen] is how strong the camera's own grain looks at the size of a screen, whatever the light was. Null if not measured. */
-class Finished(val frame: Frame, val seen: Float? = null)
+/** A photo that is merged and cleaned. */
+class Finished(val frame: Frame)
 
 sealed interface KeepResult
 data class Keep(val frame: Frame) : KeepResult
@@ -83,11 +85,29 @@ interface PhotoStore {
     suspend fun tries(frame: Frame): Tries? = null
     /** The Look that suits a photo best. */
     suspend fun suits(frame: Frame): String? = null
+    /** The same, but only one that changes little. Null if none does. */
+    suspend fun gentle(frame: Frame): String? = null
 
     /** Puts the original into the app's own storage at once, cut later to [aspect] (width / height). Finishes even if the caller goes away. */
     suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult
-    /** Puts more photos of the same moment beside the first. [best] is the one to build on, or -1 for the first. */
-    suspend fun add(frame: Frame, more: List<More>, best: Int = -1) {}
+    /** Where to write down how long things take. */
+    var times: Times?
+        get() = null
+        set(_) {}
+    /** As many photos of one moment as this phone can finish in time. */
+    val most: Int get() = 6
+    /** The photo the user is looking at, which is finished before all others. */
+    var open: () -> String?
+        get() = { null }
+        set(_) {}
+    /** Photos are being taken right now, so everything heavy waits. */
+    var shooting: () -> Boolean
+        get() = { false }
+        set(_) {}
+    /** The shape of a photo became known. Gives the photo as it is now, to be finished again if that changed it. */
+    suspend fun reshape(frame: Frame, shape: Shape): Frame = frame.copy(note = frame.note.copy(shape = shape))
+    /** Puts more photos of the same moment beside the first. */
+    suspend fun add(frame: Frame, more: List<More>) {}
     /** Lays the photos over each other and cleans them, once. Goes on if the caller goes away, and after a new start of the app if that ends too. */
     suspend fun finish(frame: Frame): Finished = Finished(frame)
     /** Every photo whose original is here, newest first. */

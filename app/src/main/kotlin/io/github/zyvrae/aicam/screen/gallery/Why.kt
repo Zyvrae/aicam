@@ -49,6 +49,7 @@ fun why(f: Frame): List<Pair<String, String>> = buildList {
     n.shape?.let { s ->
         val off = s.measured?.let { m -> "%.2f times too ".format(Locale.ROOT, if (m > 1) m else 1 / m) + if (m > 1) "wide" else "tall" }
         add("Shape" to when {
+            s.waits != null -> "Not known yet. It is being measured"
             s.stretch != 1f && s.measured != null -> "The camera made it $off. Corrected"
             s.stretch != 1f -> "Corrected as measured on an earlier photo with this lens"
             s.measured != null -> "Right, measured (%.2f)".format(Locale.ROOT, s.measured)

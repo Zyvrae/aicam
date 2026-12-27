@@ -75,6 +75,8 @@ sealed interface CoachEvent {
     data object Cancel : CoachEvent
     data class Answered(val result: CoachResult) : CoachEvent
     data object Gathered : CoachEvent
+    /** The AI's answer came after the phone had shown its own. */
+    data class Better(val ideas: List<CoachTarget>) : CoachEvent
     /** Show the next idea from the same scan. After the last comes the first. */
     data object Next : CoachEvent
     /** Sent steadily while tracking. [inView] is whether the middle of the subject is on screen. */
@@ -101,6 +103,16 @@ fun CoachState.on(event: CoachEvent, tuning: CoachTuning = CoachTuning()): Coach
     }
     // A view that is already good needs no guiding.
     CoachEvent.Gathered -> if (phase == CoachPhase.Gathering) copy(phase = if (target?.good == true) CoachPhase.Merged else CoachPhase.Guiding) else this
+    is CoachEvent.Better -> when {
+        event.ideas.isEmpty() || local -> this
+        phase == CoachPhase.Gathering -> copy(ideas = event.ideas)
+        !phase.tracking -> this
+        // The same photo again: nothing jumps.
+        target?.let { it.good == event.ideas[0].good && abs(it.x - event.ideas[0].x) + abs(it.y - event.ideas[0].y) < .06f && it.zoom / event.ideas[0].zoom in .9f..1.1f } == true -> copy(ideas = event.ideas, index = 0)
+        // The user has just lined this one up. The others wait behind it.
+        phase.merged && target?.good == false -> copy(ideas = listOf(target!!) + event.ideas.take(2), index = 0)
+        else -> CoachState(CoachPhase.Gathering, event.ideas)
+    }
     CoachEvent.Next -> if (phase.tracking && ideas.size > 1) CoachState(CoachPhase.Guiding, ideas, (index + 1) % ideas.size, local = local) else this
     is CoachEvent.Distance -> moved(event, tuning)
     is CoachEvent.People -> when {

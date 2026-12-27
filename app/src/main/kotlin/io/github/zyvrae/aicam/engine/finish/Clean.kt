@@ -57,6 +57,8 @@ object Clean {
     internal class Tables(g: Grain) {
         private fun each(a: Array<FloatArray>) = Array(a.size) { s -> FloatArray(256) { l -> val p = ((l + .5f) * Merge.Bins / 256 - .5f).coerceIn(0f, Merge.Bins - 1f); val i = min(p.toInt(), Merge.Bins - 2); a[s][i] + (a[s][i + 1] - a[s][i]) * (p - i) } }
         val y = each(g.y); val u = each(g.u); val v = each(g.v)
+        /** How far apart, squared, two places of one colour may be by grain alone. */
+        val specks = FloatArray(256) { l -> var q = 0f; for (s in u.indices) q += u[s][l] * u[s][l] + v[s][l] * v[s][l]; q * Alike }
     }
 
     /** One thread's room for its work. */
@@ -80,6 +82,7 @@ object Clean {
             halve(u, hu); halve(v, hv); halve(y, hy)
             gentle(y, y, tables.y, LightHow, keep, much, cw, l, from, 1, done)
             gentle(hu, hy, tables.u, ColourHow, None, much, cw, l, from, 2, doneU); gentle(hv, hy, tables.v, ColourHow, None, much, cw, l, from, 2, doneV)
+            even(tables, much, cw, l, from)
             for (i in 0 until tw * th) done.v[i] -= y.v[i]
             for (i in 0 until hu.w * hu.h) { doneU.v[i] -= hu.v[i]; doneV.v[i] -= hv.v[i] }
             val hw = tw / 2
@@ -93,6 +96,30 @@ object Clean {
                     val ny = y.v[i] + dy * (1 - Trace); val nr = ny + v.v[i] + dv; val nb = ny + u.v[i] + du
                     val ng = (ny - .299f * nr - .114f * nb) / .587f
                     out[(j - top) * w + x] = -0x1000000 or (step(nr) shl 16) or (step(ng) shl 8) or step(nb)
+                }
+            }
+        }
+
+        /**
+         * Specks of colour: each place takes the mean colour of those around it that have nearly the same one. Nothing crosses the
+         * edge to another colour, and the light, which holds threads, hair and leaves, is not touched.
+         */
+        private fun even(tables: Tables, much: FloatArray, cw: Int, l: Int, from: Int) {
+            val w = doneU.w; val h = doneU.h; val a = doneU.v; val b = doneV.v
+            System.arraycopy(a, 0, d, 0, w * h); System.arraycopy(b, 0, e, 0, w * h)
+            for (y in 0 until h) {
+                val row = min((from + y * 2) / Cell, much.size / cw - 1) * cw
+                for (x in 0 until w) {
+                    val i = y * w + x; val u0 = d[i]; val v0 = e[i]
+                    val m = much[row + min((l + x * 2) / Cell, cw - 1)]
+                    val near = 1 / (tables.specks[hy.v[i].toInt().coerceIn(0, 255)] * m * m + .5f)
+                    var su = u0; var sv = v0; var n = 1f
+                    for (k in Around.indices step 2) {
+                        val j = (y + Around[k + 1]).coerceIn(0, h - 1) * w + (x + Around[k]).coerceIn(0, w - 1)
+                        val p = d[j] - u0; val q = e[j] - v0; val f = 1 - (p * p + q * q) * near
+                        if (f > 0) { su += (u0 + p) * f; sv += (v0 + q) * f; n += f }
+                    }
+                    a[i] = su / n; b[i] = sv / n
                 }
             }
         }
@@ -166,6 +193,9 @@ object Clean {
     private const val Cell = 16
     private const val Core = 640; private const val Margin = 64
     private const val Room = Core + 2 * Margin
+    private const val Alike = 8f
+    /** Steps across and down, in pairs of pixels: near ones and far ones, as blotches are wide. */
+    private val Around = intArrayOf(1, 0, -1, 0, 0, 1, 0, -1, 3, 1, -3, -1, -1, 3, 1, -3, 5, -2, -5, 2, 2, 5, -2, -5, 8, 3, -8, -3, -3, 8, 3, -8, 5, 6, -5, -6, 6, -5, -6, 5)
     private const val Trace = .1f
     /** How many times the grain counts as grain, from the finest scale to the coarsest. */
     private val LightHow = floatArrayOf(1.1f, 1f, .9f, .8f)

@@ -58,8 +58,8 @@ internal inline fun twice(a: Plane, w: Int, h: Int, line: FloatArray, use: (Int,
 class Grain internal constructor(internal val y: Array<FloatArray>, internal val u: Array<FloatArray>, internal val v: Array<FloatArray>) {
     /** As one number, in steps of 255: all scales of the light at a middle brightness. */
     val total: Float get() = sqrt(y.sumOf { l -> l.sorted()[l.size / 2].let { (it * it).toDouble() } }).toFloat()
-    /** The same for single pixels only. */
-    internal val fine: Float get() = y[0].sorted()[y[0].size / 2]
+    /** The same for colour: all scales, at a middle brightness. */
+    val colour: Float get() = sqrt((u + v).sumOf { l -> l.sorted()[l.size / 2].let { (it * it).toDouble() } }).toFloat()
     internal fun times(f: Float): Grain {
         fun m(a: Array<FloatArray>) = Array(a.size) { i -> FloatArray(a[i].size) { a[i][it] * f } }
         return Grain(m(y), m(u), m(v))
@@ -124,8 +124,8 @@ class Grain internal constructor(internal val y: Array<FloatArray>, internal val
                         if (l == r) each[l]!! else each[l]!! + (each[r]!! - each[l]!!) * (b - l) / (r - l)
                     } }
                 }
-                // Grain gets weaker with every scale. What does not is part of the picture.
-                for (s in 1 until Light) for (b in 0 until Merge.Bins) t[s][b] = min(t[s][b], t[s - 1][b] * if (s == 1) 1.05f else .7f)
+                // Grain gets weaker with every scale. What does not is part of the picture. Colour grain is wide: phones blur it into blotches.
+                for (s in 1 until Light) for (b in 0 until Merge.Bins) t[s][b] = min(t[s][b], t[s - 1][b] * if (s == 1) 1.05f else if (k == 0) .7f else .95f)
                 return t
             }
             return Grain(table(0), table(1), table(2))

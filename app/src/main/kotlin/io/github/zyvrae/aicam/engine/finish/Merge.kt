@@ -1,5 +1,7 @@
 package io.github.zyvrae.aicam.engine.finish
 
+import java.util.concurrent.ForkJoinPool
+import java.util.concurrent.ForkJoinTask
 import java.util.stream.IntStream
 import kotlin.math.abs
 import kotlin.math.max
@@ -21,7 +23,12 @@ class ArrayPixels(override val width: Int, override val height: Int, val all: In
 }
 
 internal fun luma(c: Int) = ((c shr 16 and 255) * 77 + (c shr 8 and 255) * 150 + (c and 255) * 29) shr 8
-internal inline fun parallel(n: Int, crossinline work: (Int) -> Unit) = IntStream.range(0, n).parallel().forEach { work(it) }
+/** Our own threads, below everything the user sees: the live picture and the shutter always go first, and one core stays free for them. */
+private val Crew = ForkJoinPool((Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 7), { pool -> ForkJoinPool.defaultForkJoinWorkerThreadFactory.newThread(pool).apply { priority = Thread.NORM_PRIORITY - 1 } }, null, false)
+internal fun parallel(n: Int, work: (Int) -> Unit) {
+    val all = Runnable { IntStream.range(0, n).parallel().forEach { work(it) } }
+    if (ForkJoinTask.getPool() === Crew) all.run() else Crew.submit(all).join()
+}
 
 /**
  * Works on a photo in strips, in place and on all cores. [work] gets its rows with up to [margin] more above and below, as they
@@ -288,16 +295,10 @@ class Merge(private val base: Pixels) {
             for (b in 1023 downTo 0) { val k = min(take, steep[b]); s += k * (b + .5f); take -= k; if (take == 0) break }
             return s / all / 2
         }
-        fun sharpness(p: Pixels) = sharpness(Grey.of(p, By))
+        fun sharpness(p: Pixels, by: Int = By) = sharpness(Grey.of(p, by))
 
         /** The square of the difference in light, times 16. */
         private fun off(a: Int, b: Int): Int { val v = (a shr 16 and 255) - (b shr 16 and 255) + 2 * ((a shr 8 and 255) - (b shr 8 and 255)) + (a and 255) - (b and 255); return v * v }
-
-        /** [q] of 256 parts of [b] into [a], red and blue in one go. */
-        private fun mix(a: Int, b: Int, q: Int): Int {
-            val p = 256 - q
-            return -0x1000000 or (((a and 0xFF00FF) * p + (b and 0xFF00FF) * q + 0x800080) ushr 8 and 0xFF00FF) or (((a and 0xFF00) * p + (b and 0xFF00) * q + 0x8000) ushr 8 and 0xFF00)
-        }
 
         /** The sums of 3 x 3. What is missing at an edge is repeated. */
         internal fun box3(v: IntArray, w: Int, h: Int) {
@@ -320,26 +321,11 @@ class Merge(private val base: Pixels) {
             }
         }
 
-        internal fun box5(v: FloatArray, w: Int, h: Int) {
-        val line = FloatArray(max(w, h))
-        for (y in 0 until h) {
-            val o = y * w
-            for (x in 0 until w) line[x] = v[o + x]
-            for (x in 0 until w) v[o + x] = (line[max(0, x - 2)] + line[max(0, x - 1)] + line[x] + line[min(w - 1, x + 1)] + line[min(w - 1, x + 2)]) / 5
+        /** [q] of 256 parts of [b] into [a], red and blue in one go. */
+        private fun mix(a: Int, b: Int, q: Int): Int {
+            val p = 256 - q
+            return -0x1000000 or (((a and 0xFF00FF) * p + (b and 0xFF00FF) * q + 0x800080) ushr 8 and 0xFF00FF) or (((a and 0xFF00) * p + (b and 0xFF00) * q + 0x8000) ushr 8 and 0xFF00)
         }
-        val a = Array(5) { FloatArray(w) }
-        fun load(y: Int, to: FloatArray) = System.arraycopy(v, y.coerceIn(0, h - 1) * w, to, 0, w)
-        for (k in 0 until 5) load(k - 2, a[k])
-        val out = FloatArray(w)
-        for (y in 0 until h) {
-            for (x in 0 until w) out[x] = (a[0][x] + a[1][x] + a[2][x] + a[3][x] + a[4][x]) / 5
-            // The row 3 below has not been changed yet.
-            val old = a[0]; a[0] = a[1]; a[1] = a[2]; a[2] = a[3]; a[3] = a[4]; a[4] = old
-            load(y + 3, old)
-            System.arraycopy(out, 0, v, y * w, w)
-        }
-    }
-
     }
 
     /** Where each part of the first photo lies in another one. */

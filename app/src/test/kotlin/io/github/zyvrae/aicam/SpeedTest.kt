@@ -41,7 +41,6 @@ class SpeedTest {
             val m = step("grey") { Merge(p) }
             step("second") { m.add(b) }; step("third") { m.add(c) }
             step("clean") { Clean.run(p, m.grain!!, m::depth) }
-            step("holds") { Lab.holds(p, 1f) }
             step("guess") { Grain.guess(p) }
             step("texture") { Finish.texture(p) }
             step("whole") { Lab.develop(ArrayPixels(w, h, a.all.copyOf()), listOf(Extra(0f) { it(b) }, Extra(0f) { it(c) }), 1f) }

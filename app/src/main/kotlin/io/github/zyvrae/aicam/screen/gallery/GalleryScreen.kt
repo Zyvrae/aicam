@@ -104,7 +104,8 @@ fun GalleryScreen(state: FinderState) {
     var panel by remember { mutableStateOf<Panel?>(null) }
     var menu by remember { mutableStateOf(false) }
     var why by remember { mutableStateOf(false) }
-    DisposableEffect(state) { onDispose(state::rest) }
+    DisposableEffect(state) { onDispose { state.rest(); state.looking = null } }
+    LaunchedEffect(now?.frame?.id) { state.looking = now?.frame?.id }
     BackHandler { if (why) why = false else if (menu) menu = false else state.viewing = false }
     LaunchedEffect(pager.currentPage) { menu = false; why = false }
     val scope = rememberCoroutineScope()
@@ -275,7 +276,7 @@ private fun Actions(state: FinderState, item: Item?, loose: Shot?, page: Int) {
         if (item == null) { if (loose?.kept == Kept.Failed && state.trouble != null) Chip("Try again", true, state::tryAgain) }
         else if (sure) {
             Chip("Keep", false, { sure = false })
-            Chip("Delete", true, { scope.launch { if (!state.delete(item)) trouble = "The phone would not delete it. Try in your gallery app."; sure = false } })
+            Chip("Delete", true, { sure = false; state.delete(item) })
         } else {
             fun open(intent: Intent) = try { context.startActivity(intent) } catch (e: ActivityNotFoundException) { trouble = "No app on this phone can do that." }
             if (frame != null && !saving && (frame.saved == null || frame.edit != frame.savedEdit)) Chip(if (frame.saved == null) "Save" else "Save again", true, { state.save(frame) })

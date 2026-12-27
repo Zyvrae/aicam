@@ -10,7 +10,10 @@ import kotlin.math.sqrt
  * How a photo lies on the live frame of the same moment: it covers [across] of the frame's width and [down] of its height.
  * [wide] is how much too wide the photo is beside the live frame: 1 if both have the same shapes in them.
  */
-data class Fit(val wide: Float, val across: Float, val down: Float, val match: Float, val lead: Float)
+data class Fit(val wide: Float, val across: Float, val down: Float, val match: Float, val lead: Float) {
+    /** So clear that no second photo is needed. */
+    val clear get() = match >= .8f && lead >= .3f
+}
 
 /** Cameras squeeze a 16:9 cut into a 4:3 file or the other way round, so only these happen. */
 val Stretches = listOf(.75f, 1f, 4 / 3f)
@@ -45,7 +48,7 @@ fun fit(photo: LumaGrid, live: LumaGrid): Fit? {
     val wide = shape * win.b / win.a
     if (abs(ln(wide / Stretches[first])) > .06f) return null
     // To call a photo stretched takes more: real ones match far above this, and a mistake would spoil a good photo.
-    if (Stretches[first] == 1f) { if (win.score < .55f || lead < .15f) return null }
+    if (Stretches[first] == 1f) { if (win.score < .6f || lead < .2f) return null }
     else if (win.score < .72f || lead < .25f || abs(win.x) > l.w * .15f || abs(win.y) > l.h * .15f) return null
     return Fit(wide, win.a, win.b, win.score, lead)
 }

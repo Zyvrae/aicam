@@ -2,36 +2,19 @@ package io.github.zyvrae.aicam.engine.face
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
 import io.github.zyvrae.aicam.coach.Face
-import io.github.zyvrae.aicam.coach.bestOf
 import io.github.zyvrae.aicam.engine.FaceEngine
-import io.github.zyvrae.aicam.engine.Film
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 fun faceFinder(context: Context) = FaceFinder(context.assets.open("faces.bin").use(FaceNet::weights))
 
-/** Faces in photos: for a scan, and to choose from a burst. One at a time. */
+/** Faces in photos: for a scan, and for the light on them. One at a time. */
 class PhotoFaces(private val context: Context) : FaceEngine {
     private val one = Dispatchers.Default.limitedParallelism(1)
     private val finder by lazy { faceFinder(context) }
 
     override suspend fun find(picture: Bitmap, least: Float): List<Face> = withContext(one) { finder.find(Pixels(picture), least) }
-
-    override suspend fun best(films: List<Film>): Int = withContext(one) {
-        bestOf(films.map { film -> small(film)?.let { finder.find(Pixels(it)) }.orEmpty() })
-    }
-
-    /** About 1000 pixels are enough to tell open eyes, and quick to read. */
-    private fun small(film: Film): Bitmap? {
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(film.jpeg, 0, film.jpeg.size, o)
-        val read = BitmapFactory.Options().apply { inSampleSize = Integer.highestOneBit((minOf(o.outWidth, o.outHeight) / 700).coerceAtLeast(1)) }
-        val raw = BitmapFactory.decodeByteArray(film.jpeg, 0, film.jpeg.size, read) ?: return null
-        return if (film.turn == 0) raw else Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(film.turn.toFloat()) }, false)
-    }
 }
 
 private class Pixels(b: Bitmap) : FacePicture {

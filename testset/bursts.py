@@ -14,6 +14,7 @@ Z=1 if sys.argv[3:]==['sharp'] else 2
 # name: picture, grain (read, shot), clipped highlights?
 SC={'day_sky':('7f50b6',.004,.00035,0),'day_leaves':('736a48',.004,.00035,0),'day_bright':('2b681f',.004,.00035,1),'day_face':('5dca02',.005,.0005,0),
     'in_text':('0dbd35',.010,.0016,0),'in_faces':('6fdf51',.010,.0018,0),'in_dark_skin':('a50590',.010,.0016,0),
+    'in_cloth':('cloth',.010,.0018,0),
     'night_bar':('48fbe1',.018,.0045,0),'night_street':('926e32',.016,.004,0)}
 def enc(x): x=np.clip(x,0,1); return np.where(x<=.0031308,12.92*x,1.055*x**(1/2.4)-.055)
 def dec(v): return np.where(v<=.04045,v/12.92,((v+.055)/1.055)**2.4)
@@ -39,6 +40,8 @@ def frame(lin,rng,read,shot,dx,dy,turn,walk,blur,gain):
     return np.clip(cv2.cvtColor(yc,cv2.COLOR_YCrCb2BGR),0,1)
 def one(n):
     id_,read,shot,hdr=SC[n]; rng=np.random.default_rng(len(n)*7+3); d=O+n; os.makedirs(d,exist_ok=True)
+    # Cloth in dim light is a picture of your own, cloth.jpg. Without it that scene is left out.
+    if not glob.glob(P+id_+'*'): return (n,'no picture')
     p=cv2.imread(glob.glob(P+id_+'*')[0]).astype(np.float32)/255; h,w=p.shape[:2]
     cw,ch=(min(w,824),min(h,624)) if w>h else (min(w,624),min(h,824)); y0=(h-ch)//2 if n!='in_dark_skin' else 40; p=p[y0:y0+ch,(w-cw)//2:(w-cw)//2+cw]
     p=cv2.resize(p,None,fx=Z,fy=Z,interpolation=cv2.INTER_CUBIC); lin=dec(np.clip(p,0,1)).astype(np.float32)

@@ -72,6 +72,19 @@ object LookBook {
         Character(light(mid, 0) - light(mid, 3), (light(high, 0) - light(low, 0)) / (light(high, 3) - light(low, 3)) - 1, (listOf(low, mid, high).map { it[0] - it[2] }).average().toFloat(), some.map { width(it, 0) / width(it, 3) }.average().toFloat() - 1, skin)
     } }
 
+    /** Whether a Look changes little enough to be put on a photo unasked: light, contrast, colour and skin stay near what they were. */
+    fun gentle(cube: Cube): Boolean {
+        val m = cube.side - 1; var s = 0f; var n = 0
+        for (b in 1..3) for (g in 1..3) for (r in 1..3) {
+            val i = r * m / 4; val j = g * m / 4; val k = b * m / 4; val o = ((k * cube.side + j) * cube.side + i) * 3
+            s += abs(cube.values[o] - i.toFloat() / m) + abs(cube.values[o + 1] - j.toFloat() / m) + abs(cube.values[o + 2] - k.toFloat() / m); n += 3
+        }
+        return s / n < Gentle
+    }
+    private const val Gentle = .045f
+    /** How much of a Look the setting "Auto Look" uses. */
+    const val AutoStrength = .35f
+
     /** Best first, each different from the others. [scene] and [mood] are a scan's words, if there was one. */
     fun forPhoto(s: Sight, scene: Scene?, mood: Mood?, table: (String) -> Cube?, count: Int = 5): List<String> {
         val place = scene ?: when { s.night -> Scene.Night; s.people -> Scene.People; s.green > .28f || s.green + s.blue > .5f -> Scene.Nature; s.warm > .55f && s.vivid > .35f -> Scene.Food; s.vivid < .22f -> Scene.City; else -> Scene.Thing }

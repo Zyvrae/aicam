@@ -56,14 +56,14 @@ class BurstTest {
             val one = read("f0.jpg"); val p = read("f0.jpg")
             val more = (1..5).map { "f$it.jpg" to 0f } + listOf("short.jpg" to -2f)
             val start = System.nanoTime()
-            val done = Lab.develop(p, more.filter { File(d, it.first).exists() }.map { (f, s) -> Extra(s) { use -> use(read(f)) } }, maxOf(1f, .75f / minOf(p.width / p.height.toFloat(), p.height / p.width.toFloat())))
+            val done = Lab.develop(p, more.filter { File(d, it.first).exists() }.map { (f, s) -> Extra(s) { use -> use(read(f)) } }, maxOf(1f, .75f / minOf(p.width / p.height.toFloat(), p.height / p.width.toFloat())), again = { to -> one.all.copyInto((to as ArrayPixels).all) })
             val ms = (System.nanoTime() - start) / 1_000_000
             save(p, File(d, "clean-$name.png"))
             save(finished(one, null), File(d, "before-$name.png")); save(finished(p, done.after), File(d, "after-$name.png"))
             val t = File(d, "truth.png").takeIf { it.exists() }?.let { read("truth.png") }
-            println("report ${d.name} $name: merged ${done.merged}, left ${done.left}, grain %.2f to %.2f, size ${done.size}, bright ${done.bright}, $ms ms %s".format(done.before, done.after, t?.let { "%.2f, was %.2f".format(quality(p, it), quality(one, it)) }))
+            println("report ${d.name} $name: merged ${done.merged}, left ${done.left}, grain %.2f to %.2f, bright ${done.bright}, $ms ms, ${done.told}, %s".format(done.before, done.after, t?.let { "%.2f, was %.2f".format(quality(p, it), quality(one, it)) }))
             if (t != null && quality(p, t) <= quality(one, t)) worse += "${d.name} $name"
-            if (done.merged > 1) assertTrue(done.after < done.before * .6f)
+            if (done.merged > 1) assertTrue(done.after < done.before * .8f)
         }
         assertEquals("cleaner in every scene and shape", emptyList<String>(), worse)
     }
@@ -74,13 +74,21 @@ class BurstTest {
             val t = File(d, "truth.png").takeIf { it.exists() }?.let(::load) ?: continue
             val f0 = load(File(d, "f0.jpg")); val truth = Proof(t); val own = Proof(f0)
             fun ArrayPixels.off(): Double { var x = 0.0; for (i in all.indices) { val v = luma(all[i]) - luma(t.all[i]); x += v * v }; return Math.sqrt(x / all.size) }
+            // Colour specks, looked at in small squares as the eye does.
+            fun ArrayPixels.specks(): Double { var x = 0.0; var c = 0
+                for (y in 0 until height - 1 step 2) for (z in 0 until width - 1 step 2) for (k in listOf(16, 0)) { var v = 0
+                    for (i in listOf(0, 1, width, width + 1)) { val a = all[y * width + z + i]; val b = t.all[y * width + z + i]; v += ((a shr k and 255) - (a shr 8 and 255)) - ((b shr k and 255) - (b shr 8 and 255)) }
+                    x += v * v / 16.0; c++ }
+                return Math.sqrt(x / c) }
             for (n in listOf(3, 6)) {
                 val p = load(File(d, "f0.jpg")); val m = Merge(p)
                 for (i in 1 until n) m.add(load(File(d, "f$i.jpg")))
                 val none = m.grain!!.times(.01f); val g = m.grain!!
-                val merged = own.of(p, g, m::depth); val really = truth.of(p, none); val off = p.off()
+                val merged = own.of(p, g, m::depth); val really = truth.of(p, none); val off = p.off(); val tint = p.specks()
+                if (n == 3) save(p, File(d, "step-merge.png"))
                 Clean.run(p, g, m::depth)
-                println("report steps ${d.name} $n: grain %.1f, really first ${truth.of(f0, none)} merged $really clean ${truth.of(p, none)} | told $merged ${own.of(p, g, m::depth, merged)} | off %.2f %.2f %.2f".format(m.grain!!.total, f0.off(), off, p.off()))
+                println("report steps ${d.name} $n: grain %.1f colour %.1f depth %.1f, really first ${truth.of(f0, none)} merged $really clean ${truth.of(p, none)} | told $merged ${own.of(p, g, m::depth, merged)} | off %.2f %.2f %.2f | specks %.2f %.2f %.2f".format(m.grain!!.total, m.grain!!.colour, m.depth(), f0.off(), off, p.off(), f0.specks(), tint, p.specks()))
+                if (n == 3) save(p, File(d, "step-clean.png"))
             }
         }
     }

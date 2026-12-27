@@ -77,7 +77,6 @@ import io.github.zyvrae.aicam.engine.LongLens
 import io.github.zyvrae.aicam.engine.LumaGrid
 import io.github.zyvrae.aicam.engine.Manual
 import io.github.zyvrae.aicam.engine.Shapes
-import io.github.zyvrae.aicam.engine.Sizes
 import io.github.zyvrae.aicam.engine.Source
 import io.github.zyvrae.aicam.engine.compared
 import io.github.zyvrae.aicam.engine.ManualControls
@@ -166,8 +165,8 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     // ---- The right shape ----
 
     override var shapes: Shapes? = null
-    override var sizes: Sizes? = null
-    override var source: Source? = null; private set
+    private var origin: Source? = null
+    override val source get() = origin?.copy(lens = lens())
     @Volatile override var outlines: ((LumaGrid) -> Unit)? = null
     private var plan: Plan? = null
     /** The lens at work inside a camera of several, if the phone says so. */
@@ -193,11 +192,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     private fun planned(m: Int?): Plan {
         val all = plans()
         val name = shapes?.choose(called(m), all.map { it.name })
-        val right = all.firstOrNull { it.name == name } ?: all[0]
-        // Of those in the right shape, with the same live picture, the one with the cleanest photos.
-        val alike = all.filter { it.live == right.live && it.eye == right.eye }.map { it.name }.let { shapes?.fine(called(m), it) ?: it }
-        val clean = if (alike.size > 1) sizes?.choose(called(m), alike) else null
-        return all.firstOrNull { it.name == clean } ?: right
+        return all.firstOrNull { it.name == name } ?: all[0]
     }
 
     override fun refit() {
@@ -320,7 +315,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         val extra = pick()
         mode = extra
         val sizes = planned(extra)
-        plan = sizes; source = null; inside = null
+        plan = sizes; origin = null; inside = null
         worker.execute { recent.clear() }
         seenFrame = false
         session++
@@ -372,7 +367,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
                 shutters = c.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE); sensitivities = c.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
             }
             val chip = Camera2CameraInfo.from(plain).getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
-            source = Source(
+            origin = Source(
                 called(extra), sizes.name, "", listOf("photo" to still.resolutionInfo, "live" to pre.resolutionInfo, "analysis" to eye.resolutionInfo)
                     .joinToString { (n, r) -> "$n ${r?.resolution?.let { "${it.width} x ${it.height}" } ?: "unknown"}" },
                 chip?.let { maxOf(it.width(), it.height()).toFloat() / minOf(it.width(), it.height()) },
@@ -396,12 +391,12 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
 
     private fun selector() = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
 
-    /** Photos: the largest size the camera takes at its normal speed, with its best quality, whoever pressed the shutter. */
-    override val way get() = enhanced ?: "Best quality"
+    /** Photos: the largest size the camera takes at its normal speed, the very moment the shutter is pressed. The best-quality way of CameraX first focuses and measures again, for up to a second. */
+    override val way get() = enhanced ?: "Full size"
 
     private fun still(plan: Plan): ImageCapture {
         val builder = ImageCapture.Builder().setJpegQuality(97)
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setResolutionSelector(
                 ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO))
                     .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
@@ -510,6 +505,11 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         return oneByOne.withLock { take() }
     }
 
+    override suspend fun probe(): Film? {
+        if (!oneByOne.tryLock()) return null
+        return try { take() } finally { oneByOne.unlock() }
+    }
+
     /** In stops, while such a photo is taken. */
     @Volatile private var bracket = 0f
     override val brackets get() = mode == null && !manual.exposure && !lightHeld && canSetLight && camera?.cameraInfo?.torchState?.value != TorchState.ON
@@ -530,7 +530,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         try {
             // The camera says when the new light has arrived. If it does not, this photo is left out.
             val set = apply()
-            val arrived = if (set == null) false else withTimeoutOrNull(700) { suspendCancellableCoroutine { w -> set.addListener({ if (w.isActive) w.resume(runCatching { set.get() }.isSuccess) }, main) } }
+            val arrived = if (set == null) false else withTimeoutOrNull(300) { suspendCancellableCoroutine { w -> set.addListener({ if (w.isActive) w.resume(runCatching { set.get() }.isSuccess) }, main) } }
             if (arrived == true) take() else null
         } finally { bracket = 0f; apply() }
     }
@@ -539,7 +539,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         val still = capture ?: return null
         if (status != CameraStatus.Running) return null
         val mirror = front
-        val from = source?.copy(lens = lens())
+        val from = source
         val asked = SystemClock.elapsedRealtimeNanos()
         // A phone's own night mode collects light for seconds.
         return withTimeoutOrNull(if (mode == null) 10_000 else 20_000) {

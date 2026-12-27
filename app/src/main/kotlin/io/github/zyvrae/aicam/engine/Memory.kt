@@ -17,8 +17,8 @@ interface Memory {
     var voiceTold: Boolean
     /** Which cameras and sizes give stretched pictures, as [Shapes] wrote it. */
     var shapes: String
-    /** How much grain each photo size has, as [Sizes] wrote it. */
-    var sizes: String
+    /** A Look is put on new photos by itself. */
+    var autoLook: Boolean
     /** Names of favourite Looks, one on each line. */
     var hearts: String
     /** The user has read where photos go. */
@@ -33,7 +33,7 @@ interface Memory {
         override var voiceTold = false
         override var album = true
         override var shapes = ""
-        override var sizes = ""
+        override var autoLook = false
         override var hearts = ""
         override var left = 0
         override var leftDay = 0
@@ -48,12 +48,11 @@ class PhoneMemory(context: Context) : Memory {
     override var saveAll by flag("save_all", false)
     override var voiceTold by flag("voice_told", false)
     override var album by flag("album_told", false)
+    // Under a new name: what builds before 9 wrote down was not always proven.
     override var shapes: String
-        get() = kept.getString("shapes", null).orEmpty()
-        set(v) = kept.edit { putString("shapes", v) }
-    override var sizes: String
-        get() = kept.getString("sizes", null).orEmpty()
-        set(v) = kept.edit { putString("sizes", v) }
+        get() = kept.getString("proven_shapes", null).orEmpty()
+        set(v) = kept.edit { putString("proven_shapes", v); remove("shapes"); remove("sizes") }
+    override var autoLook by flag("auto_look", false)
     override var hearts: String
         get() = kept.getString("hearts", null).orEmpty()
         set(v) = kept.edit { putString("hearts", v) }

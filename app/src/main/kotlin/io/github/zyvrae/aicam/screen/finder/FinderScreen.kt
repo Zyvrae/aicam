@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -58,6 +59,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -118,11 +120,15 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
     val image = ImageBitmap.imageResource(state.scene.image)
     SideEffect { state.picture = image.asAndroidBitmap() }
     var viewAt by remember { mutableStateOf(Rect.Zero) }
+    /** The part of the picture that no control covers. The same as [viewAt] unless the controls lie on the picture. */
+    var freeAt by remember { mutableStateOf(Rect.Zero) }
     var thumbAt by remember { mutableStateOf(Rect.Zero) }
     var rootAt by remember { mutableStateOf(Offset.Zero) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
-    val live = remember(state) { movableContentOf<ImageBitmap, (() -> Unit)?, Modifier> { img, on, m -> LiveView(state, img, on, m) } }
+    val live = remember(state) { movableContentOf<ImageBitmap, (() -> Unit)?, Cover, Modifier> { img, on, c, m -> LiveView(state, img, on, m, c) } }
 
+    val over = state.ratio == Ratio.Full || state.ratio == Ratio.Tall
+    val panels = { (if (over) freeAt else viewAt).translate(-rootAt.x, -rootAt.y) }
     Clocks(state)
     CameraSettings(state)
     BackHandler(state.coach.active) { if (state.coach.local) state.hideFrame() else state.cancelCoach() }
@@ -131,6 +137,18 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
     BackHandler(state.tray) { state.tray = false }
     BackHandler(state.asking) { state.agree(false) }
     Box(modifier.fillMaxSize().background(Ink.Black).onGloballyPositioned { rootAt = it.boundsInRoot().topLeft; rootSize = it.size }) {
+        // As large as the screen allows, under the controls and the phone's own bars.
+        if (over) BoxWithConstraints(Modifier.fillMaxSize()) {
+            val lying = maxWidth > maxHeight
+            val shape = if (state.ratio == Ratio.Full) maxWidth / maxHeight else if (lying) 16f / 9 else 9f / 16
+            val vw = min(maxWidth, maxHeight * shape); val vh = min(maxHeight, maxWidth / shape)
+            val head = with(LocalDensity.current) { WindowInsets.safeDrawing.getTop(this).toDp() }
+            val cover = with(LocalDensity.current) {
+                if (freeAt.isEmpty || viewAt.isEmpty) Cover.None
+                else Cover((freeAt.left - viewAt.left).coerceAtLeast(0f).toDp(), (freeAt.top - viewAt.top).coerceAtLeast(0f).toDp(), (viewAt.right - freeAt.right).coerceAtLeast(0f).toDp(), (viewAt.bottom - freeAt.bottom).coerceAtLeast(0f).toDp(), edge = state.ratio == Ratio.Full)
+            }
+            live(image, onTurnOn, cover, Modifier.align(Alignment.TopCenter).offset(y = min(head, maxHeight - vh)).size(vw, vh).onGloballyPositioned { viewAt = it.boundsInRoot() })
+        }
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             val w = maxWidth
             val h = maxHeight
@@ -138,15 +156,39 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
             val big = font > 1.3f
             val finder = Modifier.onGloballyPositioned { viewAt = it.boundsInRoot() }
             val card: @Composable (Dp, Dp) -> Unit = { cw, ch ->
-                ControlCard(state, cw < 330.dp || big, cw < 380.dp, Modifier.size(cw, ch)) { thumbAt = it }
+                ControlCard(state, cw < 330.dp || big, cw < 380.dp, Modifier.size(cw, ch), over) { thumbAt = it }
             }
-            if (w > h) {
+            val rest = Modifier.onGloballyPositioned { freeAt = it.boundsInRoot() }
+            if (over && w > h) {
+                val cw = min(w * .42f, 300.dp)
+                Row(Modifier.fillMaxSize().padding(Gap), Arrangement.spacedBy(Gap), Alignment.CenterVertically) {
+                    OptionsLine(state, vertical = true, Modifier.width(48.dp).fillMaxHeight().glass())
+                    Box(rest.weight(1f).fillMaxHeight())
+                    Column(Modifier.width(cw).fillMaxHeight(), Arrangement.Center) {
+                        card(cw, min(h - Gap * 3 - Strip, if (big) 330.dp else 264.dp))
+                        Spacer(Modifier.height(Gap))
+                        Box(Modifier.glass()) { ModeStrip(state) }
+                    }
+                }
+            } else if (over) {
+                // As low as the parts allow, so that much of the picture is free.
+                val ch = 184.dp + if (big) 72.dp else if (w - Gap * 2 < 330.dp || state.mode == Mode.Pro) 48.dp else 0.dp
+                Column(Modifier.fillMaxSize().padding(horizontal = Gap), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Spacer(Modifier.height(4.dp))
+                    OptionsLine(state, vertical = false, Modifier.fillMaxWidth().glass().height(48.dp))
+                    Box(rest.weight(1f).fillMaxWidth())
+                    card(w - Gap * 2, ch)
+                    Spacer(Modifier.height(Gap))
+                    Box(Modifier.glass()) { ModeStrip(state) }
+                    Spacer(Modifier.height(4.dp))
+                }
+            } else if (w > h) {
                 val aspect = 1 / state.ratio.portrait
                 val vw = min(w - 48.dp - 244.dp - Gap * 4, (h - Gap * 2) * aspect)
                 val cw = min(w - 48.dp - vw - Gap * 4, 340.dp)
                 Row(Modifier.fillMaxSize().padding(Gap), Arrangement.spacedBy(Gap, Alignment.CenterHorizontally), Alignment.CenterVertically) {
                     OptionsLine(state, vertical = true, Modifier.width(48.dp).fillMaxHeight())
-                    live(image, onTurnOn, finder.size(vw, vw / aspect))
+                    live(image, onTurnOn, Cover.None, finder.size(vw, vw / aspect))
                     Column(Modifier.width(cw).fillMaxHeight(), Arrangement.Center) {
                         card(cw, min(h - Gap * 2 - Strip, if (big) 330.dp else 288.dp))
                         ModeStrip(state)
@@ -163,12 +205,12 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (aside) {
                         Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Gap), Arrangement.spacedBy(Gap), Alignment.CenterVertically) {
-                            live(image, onTurnOn, finder.size(vw, vw / ratio))
+                            live(image, onTurnOn, Cover.None, finder.size(vw, vw / ratio))
                             OptionsLine(state, vertical = true, Modifier.weight(1f).height((vw / ratio).coerceIn(48.dp * 6, room)))
                         }
                     } else {
                         OptionsLine(state, vertical = false, Modifier.fillMaxWidth().height(48.dp).padding(horizontal = Gap))
-                        Box(Modifier.weight(1f), Alignment.Center) { live(image, onTurnOn, finder.size(vw, vw / ratio)) }
+                        Box(Modifier.weight(1f), Alignment.Center) { live(image, onTurnOn, Cover.None, finder.size(vw, vw / ratio)) }
                     }
                     Spacer(Modifier.height(Gap))
                     card(w - Gap * 2, ch)
@@ -176,27 +218,31 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
                 }
             }
         }
-        state.frames.firstOrNull { it.id == state.review }?.let { frame -> Review(state, frame) { viewAt.translate(-rootAt.x, -rootAt.y) } }
+        state.frames.firstOrNull { it.id == state.review }?.let { frame -> Review(state, frame, panels) }
         if (state.talk != null) {
             // Above the keyboard, and never over the shutter.
             val keys = WindowInsets.ime.getBottom(LocalDensity.current)
             val broad = LocalDensity.current.fontScale > 1.3f
-            OverFoot({ viewAt.translate(-rootAt.x, -rootAt.y).let { r ->
+            OverFoot({ panels().let { r ->
                 val foot = kotlin.math.min(r.bottom, (rootSize.height - keys).toFloat())
                 if (broad && rootSize.height > rootSize.width) Rect(0f, r.top, rootSize.width.toFloat(), foot) else Rect(r.left, r.top, r.right, foot)
             } }) { WishPanel(state) }
         }
-        if (state.tray) OverFoot({ viewAt.translate(-rootAt.x, -rootAt.y) }) { Tray(state, onDebug) }
+        if (state.tray) OverFoot(panels) { Tray(state, onDebug) }
         if (state.asking) {
             // Large text needs the full width of a phone held upright.
             val broad = LocalDensity.current.fontScale > 1.3f
-            OverFoot({ viewAt.translate(-rootAt.x, -rootAt.y).let { if (broad && rootSize.height > rootSize.width) Rect(0f, it.top, rootSize.width.toFloat(), it.bottom) else it } }) { FirstUse(state::agree, Modifier.fillMaxWidth()) }
+            OverFoot({ panels().let { if (broad && rootSize.height > rootSize.width) Rect(0f, it.top, rootSize.width.toFloat(), it.bottom) else it } }) { FirstUse(state::agree, Modifier.fillMaxWidth()) }
         }
         Flight(state, { viewAt.translate(-rootAt.x, -rootAt.y) }, { thumbAt.translate(-rootAt.x, -rootAt.y) })
         if (state.viewing) GalleryScreen(state)
         if (state.settings) SettingsScreen(state)
     }
 }
+
+/** Dark glass behind controls that lie on the picture. Dark enough to read on a white wall. Touches stop here. */
+@Composable
+private fun Modifier.glass() = clip(remember { Squircle(24.dp) }).background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures { } }
 
 /** The recording clock and the scripted level. Both stop with the recording. */
 @Composable
@@ -214,6 +260,7 @@ private fun Clocks(state: FinderState) {
 private fun CameraSettings(state: FinderState) {
     LaunchedEffect(state, state.capabilities) { state.fit() }
     val camera = state.camera ?: return
+    LaunchedEffect(camera) { state.prove() }
     LaunchedEffect(camera.status) {
         // Losing the picture mid-way leaves the coach nothing to follow.
         if (state.live && camera.status != CameraStatus.Running) { if (state.coach.active) state.cancelCoach(); state.unfocus() }
@@ -317,9 +364,9 @@ private fun ModeStrip(state: FinderState) {
 
 @Composable
 private fun ControlCard(
-    state: FinderState, stacked: Boolean, narrow: Boolean, modifier: Modifier, onThumb: (Rect) -> Unit,
+    state: FinderState, stacked: Boolean, narrow: Boolean, modifier: Modifier, over: Boolean, onThumb: (Rect) -> Unit,
 ) {
-    GlowCard(state.glow, modifier) {
+    GlowCard(state.glow, if (over) modifier.pointerInput(Unit) { detectTapGestures { } } else modifier, clear = if (over) .68f else 1f) {
         Column(Modifier.fillMaxSize().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
                 when {
@@ -459,7 +506,7 @@ private fun CoachInfo(state: FinderState) = Column(horizontalAlignment = Alignme
         CoachPhase.NothingFound -> "No clear shot here"
         CoachPhase.Offline -> "No connection"
         CoachPhase.LimitReached -> "No scans left today"
-        CoachPhase.Failed -> "That scan did not work"
+        CoachPhase.Failed -> "No picture to look at"
         CoachPhase.TimedOut -> "That took too long"
         CoachPhase.SlowDown -> "Too many scans"
         CoachPhase.SwitchedOff -> "Scanning is switched off"
@@ -482,6 +529,7 @@ private fun CoachInfo(state: FinderState) = Column(horizontalAlignment = Alignme
         CoachPhase.Ready -> if (target?.good == true) target.tip ?: madeUp else madeUp
         else -> madeUp
     }
+    if (under == null && state.improving && phase.tracking && !big) Words("The AI is looking too", Type.Body, Modifier.padding(top = 2.dp), Ink.Muted)
     if (under != null) Words(under, Type.Body, Modifier.padding(top = 2.dp), Color(0xFFE3D6DE))
     if (phase.aligning && !big) Closeness(state::closeness, Modifier.padding(top = 6.dp))
     // The coach has done its part. From here the zoom is the user's again.
@@ -553,7 +601,7 @@ private fun Review(state: FinderState, frame: Frame, view: () -> Rect) {
             }
             if (sure) Words("Delete it for good?", Type.Label)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (sure) { Chip("Keep", false, { sure = false }); Chip("Delete", true, { scope.launch { state.delete(Item(frame, null)) } }) }
+                if (sure) { Chip("Keep", false, { sure = false }); Chip("Delete", true, { state.delete(Item(frame, null)) }) }
                 else { Chip("Save", true, { state.save(frame) }); Chip("Delete", false, { sure = true }); Chip("Later", false, state::leaveReview) }
             }
         }
