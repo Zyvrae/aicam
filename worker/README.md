@@ -10,7 +10,7 @@ A Cloudflare Worker named `aicam`. It takes one small picture, asks an AI what i
 - `src/people.ts`: people and taps come first, whatever the AI says
 - `src/answer.ts`: the instructions for the model, and the checks on its answer
 - `src/crop.ts`: from box to crop and zoom. Pure maths
-- `src/look.ts`: the ten Looks, and the bounds on the automatic one
+- `src/mood.ts`: the words for what a picture shows and how it feels. The phone picks Looks from them
 - `src/try.html`: the page at `/try`
 - `wrangler.jsonc`: every setting, including model names, limits and the switch
 
@@ -35,7 +35,7 @@ The reply is always JSON with a `result`:
 
 | `result` | Status | Also has |
 |---|---|---|
-| `found`, `already_good` | 200 | `ideas`, `look`, `strength`, `adjust`, `provider`, `private`, `ms`, `left`, `test` |
+| `found`, `already_good` | 200 | `ideas`, `place`, `mood`, `provider`, `private`, `ms`, `left`, `test` |
 | `nothing_found` | 200 | `tip`, `provider`, `private`, `ms`, `left`, `test` |
 | `slow_down` | 429 | `again`: too many in a minute |
 | `limit_reached` | 429 | `again`: out for this install, or for everyone |
@@ -47,11 +47,13 @@ The reply is always JSON with a `result`:
 
 With `faces`, the first idea always holds every main face, whole. A main face is at least half as tall as the largest. If the AI has no such idea, the Worker builds one from the faces. With `tap`, the first idea is what was tapped.
 
-`ideas` holds one to three different photos, best first. Each has `subject`, `tip` (can be empty), `tip_kind`, `crop`, `zoom`, `megapixels` (null if `photo` was not sent) and `already_good`. `result` follows the first.
+`ideas` holds one to three different photos, best first. Each has `subject`, `tip` (can be empty), `tip_kind`, `box` (the subject, as shares of the picture: left, top, right, bottom), `kind`, `facing`, `crop`, `zoom`, `megapixels` (null if `photo` was not sent) and `already_good`. `result` follows the first.
 
 `crop` is `x`, `y`, `width`, `height` as shares of the sent picture. It stays inside the picture, except with `zoom=1`, where only turning the phone is left and it may reach outside. `zoom` is relative to the sent view.
 
-`look` is one of our ten names or `none`, `strength` 0 to 100, and `adjust` holds exposure, contrast, highlights, shadows, warmth and saturation, -30 to 30. The app draws them.
+The phone tries framings of its own round each `box` and may show those instead of `crop`.
+
+`place` is people, food, nature, city, night, home, animal or thing, and `mood` calm, cheerful, warm, cool, nostalgic or dramatic. Both can be empty. The AI is never told about Looks.
 
 `test` is for tuning and never shown in the finder. `test.errors` lists what each AI answered when it failed, as a status and short code.
 

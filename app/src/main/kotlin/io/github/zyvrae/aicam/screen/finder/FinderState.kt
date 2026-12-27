@@ -38,7 +38,12 @@ import io.github.zyvrae.aicam.coach.CoachTarget
 import io.github.zyvrae.aicam.coach.CoachTuning
 import io.github.zyvrae.aicam.coach.Face
 import io.github.zyvrae.aicam.coach.FaceTracker
+import io.github.zyvrae.aicam.coach.Framings
+import io.github.zyvrae.aicam.coach.Interest
 import io.github.zyvrae.aicam.coach.PeopleFraming
+import io.github.zyvrae.aicam.coach.SameView
+import io.github.zyvrae.aicam.engine.finish.LookBook
+import io.github.zyvrae.aicam.engine.live.BitmapPixels
 import io.github.zyvrae.aicam.coach.StepCloser
 import io.github.zyvrae.aicam.coach.allowedZoom
 import io.github.zyvrae.aicam.coach.PeopleLight
@@ -165,6 +170,8 @@ private const val FocusMs = 5_000L
 /** A better frame must be there this long before it is shown, and a worse one this long before it counts. */
 private const val AppearMs = 500L
 private const val WorseMs = 900L
+/** An unchanged view keeps its answer this long. */
+private const val SameForMs = 180_000L
 private const val GoneMs = 1_200L
 private const val SpotMs = 10_000L
 private const val ThumbSide = 720
@@ -273,6 +280,11 @@ class FinderState(
 
     // The picture the ideas are about: where the view was, how close, and how much of the scene it showed.
     private var seenAt = Offset.Zero
+    /** The last answer and the view it was about. Only in memory, and never the picture's own colours or shapes in detail. */
+    private class Scanned(val sight: SameView, val asked: CoachFrame, val answer: CoachResult, val at: Long)
+    private var scanned: Scanned? = null
+    /** What the scan said the picture shows and how it feels. */
+    private var feel: Pair<String?, String?> = null to null
     private var seenZoom = 1f
     private var seen = Size(ViewShort, ViewLong)
     /** Where the coach left the ring. If it is somewhere else now, the user turned it, and their zoom wins. */
@@ -636,10 +648,28 @@ class FinderState(
                 wished = wish
                 frame(it.picture, found.orEmpty().filter { f -> f.score >= FaceEngine.Sure }, found == null || found.isNotEmpty() || now() - lastSeen < 2_000, tap)
             }
-            // What comes back is checked here, against the view the user has already.
-            val answer = ask(asked).let { if (asked == null || !live) it else it.checked(asked.faces, asked.picture.width.toFloat() / asked.picture.height, asked = asked.tap != null || asked.wish != null) }
+            val pointed = asked != null && (asked.tap != null || asked.wish != null)
+            // What the phone makes of the picture itself, on a small copy.
+            val (sight, map) = if (asked == null || !live) null to null else withContext(Dispatchers.Default) {
+                val p = asked.picture; val k = 256f / max(p.width, p.height)
+                BitmapPixels(Bitmap.createScaledBitmap(p, max(1, (p.width * k).roundToInt()), max(1, (p.height * k).roundToInt()), true)).let { SameView.of(it) to Interest.of(it) }
+            }
+            // The same view again would only cost a scan and bring the same answer.
+            val before = scanned?.takeIf { s ->
+                asked != null && sight != null && !scripting && now() - s.at < SameForMs && s.asked.tap == null && asked.tap == null && s.asked.wish == asked.wish &&
+                    s.asked.front == asked.front && s.asked.autoZoom == asked.autoZoom && s.asked.faces.size == asked.faces.size && s.sight like sight
+            }
+            val raw = before?.answer ?: ask(asked)
+            if (before != null) say("Same view, no scan used", 2_200)
+            else scanned = if (asked != null && sight != null && !scripting && (raw is CoachResult.Found || raw is CoachResult.NothingFound)) Scanned(sight, asked, raw, now()) else null
+            (raw as? CoachResult.Found)?.ideas?.firstOrNull().let { feel = it?.scene to it?.mood }
+            // The phone tries framings of its own, and everything is checked against the view the user has already.
+            val answer = if (asked == null || !live) raw else {
+                val shape = asked.picture.width.toFloat() / asked.picture.height
+                (if (raw is CoachResult.Found) CoachResult.Found(Framings.best(raw.ideas, asked.faces, shape, if (asked.autoZoom) asked.most ?: 1f else 1f, map, pointed)) else raw).checked(asked.faces, shape, asked = pointed)
+            }
             spot = null
-            coachEngine?.last?.left?.takeIf { !scripting }?.let { memory.left = it; memory.leftDay = today(); scansLeft = it }
+            coachEngine?.last?.left?.takeIf { !scripting && before == null }?.let { memory.left = it; memory.leftDay = today(); scansLeft = it }
             send(CoachEvent.Answered(answer))
             if (coach.phase.message && standIn(answer)) return@launch
             if (coach.phase.message) {
@@ -811,7 +841,8 @@ class FinderState(
 
     fun take(byItself: Boolean = false) {
         val coached = coach.active
-        val suggested = if (coached && !coach.local && !coach.phase.message) coach.target?.look?.let { it to coach.target!!.lookStrength } else null
+        // After a scan the photo gets the Look that suits it best. Without one it is left as it is.
+        val dressed = coached && !coach.local && !coach.phase.message && look == null && (feel.first ?: feel.second) != null
         val people = if (byItself) PeopleFraming.main(faces, subject) else emptyList()
         val rated = score?.takeIf { live && now() - scoreAt < 1_000 }
         val note = noted(byItself, rated)
@@ -827,7 +858,7 @@ class FinderState(
         val shape = aspect
         val real = live
         if (real && mode == Mode.Night) say("Hold still", 1_800)
-        val edit = Edit(look = look ?: suggested?.first, strength = if (look != null) .8f else suggested?.second ?: .6f)
+        val edit = Edit(look = look, strength = if (look != null) .8f else LookBook.strength(faces.isNotEmpty()))
         scope.launch { try {
             // First of all: this is the moment the user chose.
             var rows = 1
@@ -842,7 +873,7 @@ class FinderState(
             val got = film?.await()
             // Only now: letting go earlier would zoom out before the picture is taken.
             if (coached && !coach.active) relax()
-            if (real) keep(got, shape, taken, edit, note.copy(outOf = rows))
+            if (real) keep(got, shape, taken, edit, note.copy(outOf = rows, scene = feel.first.takeIf { dressed }, mood = feel.second.takeIf { dressed }))
         } finally { taking--; refit() } }
     }
 
@@ -883,7 +914,8 @@ class FinderState(
             trouble = Trouble(result.reason, film?.let { { shot?.kept = Kept.Finishing; scope.launch { keep(it, shape, shot, edit, note) } } })
             return
         }
-        val frame = (result as Keep).frame
+        var frame = (result as Keep).frame
+        if (edit.look == null && (note.scene ?: note.mood) != null) from!!.suits(frame)?.let { name -> frame = frame.copy(edit = edit.copy(look = name)); from.change(frame) }
         frames = listOf(frame) + frames
         shot?.frame = frame
         val ready = from!!.show(frame, ThumbSide)
@@ -1126,7 +1158,7 @@ class FinderState(
         val still = quiet?.let { same(it, main, at, size) } == true
         // Someone may be missed for a moment. Only a lasting change counts.
         if (still || quiet == null) otherSince = -1 else { otherSince = since(otherSince); if (t - otherSince > 800) quiet = null }
-        val tip = peopleTip(main, lean.takeIf { mode.coached }, horizon(frame, size), light.steps > 0 && light.steps * capabilities.manual.exposureStep >= 1f)
+        val tip = peopleTip(main, lean.takeIf { mode.coached }, rise.takeIf { camera?.front != true }, horizon(frame, size), light.steps > 0 && light.steps * capabilities.manual.exposureStep >= 1f)
         val idle = coach.phase == CoachPhase.Idle
         hint = if (idle) (plan.hint ?: tip).takeIf { quiet == null } else if (coach.phase == CoachPhase.Ready) tip else null
         framedWell = idle && plan.good && quiet == null
@@ -1193,7 +1225,7 @@ class FinderState(
         val lenses = if (camera?.front == true) emptyList() else capabilities.lenses.sorted()
         val lens = if (camera?.front == true) "front camera" else lenses.lastOrNull { it <= z * 1.02f }?.let { if (it < .95f) "wide lens" else if (it > 1.05f) "long lens" else "main lens" }
         return Note(
-            byItself, coachEngine?.last?.provider.takeIf { idea != null && !coach.local }, idea != null && coach.local, idea?.subject, idea?.let { it.reason },
+            byItself, coachEngine?.last?.provider.takeIf { idea != null && !coach.local }, idea != null && (coach.local || idea.own), idea?.subject, idea?.let { it.reason },
             rated?.total, rated?.parts?.map { (p, v) -> p.title to v }.orEmpty(), wished.takeIf { idea != null && !coach.local }, z, lens, camera?.way,
         )
     }

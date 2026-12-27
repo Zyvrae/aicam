@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readAnswer, type Idea, tipFits } from "../src/answer.ts";
 import { findCrop } from "../src/crop.ts";
-import { adjustments, looks } from "../src/look.ts";
+import { instructions } from "../src/answer.ts";
 import { jpegSize } from "../src/jpeg.ts";
 import { good, idea, jpeg, withIdea } from "./fixtures.ts";
 
@@ -87,27 +87,17 @@ test("a tip that contradicts its shot, or does the app's job, is dropped", () =>
   assert.equal((readAnswer(withIdea({ tip_kind: "horoscope" })) as any).ideas[0].tip, "");
 });
 
-test("the Look: unknown names go, every number is held in bounds", () => {
-  const read = (more: object) => (readAnswer({ ...good, ...more }) as any).look;
-  assert.deepEqual(read({}), { look: "Chalk", strength: 50, adjust: good.adjust });
-  assert.equal(read({ look: "night BUS " }).look, "Night bus");
-  for (const look of ["Velvia", "", 5, null, "constructor", "none"]) assert.deepEqual([read({ look }).look, read({ look }).strength], ["none", 0]);
-  for (const [given, got] of [[900, 100], [-4, 0], ["70", 50], [NaN, 50], [Infinity, 100], [undefined, 50], [66.6, 67]]) assert.equal(read({ strength: given }).strength, got);
-  const wild = read({ adjust: { exposure: 1e9, contrast: -99, highlights: "x", shadows: null, warmth: 30.4, extra: 5 } }).adjust;
-  assert.deepEqual(wild, { exposure: 30, contrast: -30, highlights: 0, shadows: 0, warmth: 30, saturation: 0 });
-  for (const adjust of [undefined, null, 7, [1, 2]]) assert.deepEqual(Object.keys(read({ adjust }).adjust), [...adjustments]);
-  // Colour changes mean nothing in black and white.
-  assert.equal(read({ look: "Pepper", adjust: { warmth: 20 } }).adjust.warmth, 0);
-  assert.equal(Object.keys(looks).length, 10);
+test("the place and the mood: only words the phone knows", () => {
+  const read = (more: object) => (readAnswer({ ...good, ...more }) as any).feel;
+  assert.deepEqual(read({}), { place: "nature", mood: "calm" });
+  assert.deepEqual(read({ place: " Food ", mood: "WARM" }), { place: "food", mood: "warm" });
+  for (const odd of ["Velvia", "", 5, null, undefined, "constructor", ["food"]]) assert.deepEqual(read({ place: odd, mood: odd }), { place: "", mood: "" });
 });
 
-test("with people the skin stays natural, however the model says so", () => {
-  const loud = { look: "Neon", strength: 100, adjust: { exposure: 20, warmth: 30, saturation: -30 } };
-  for (const a of [{ ...good, ...loud, people: true }, { ...withIdea({ kind: "person" }), ...loud }, { ...withIdea({ kind: "group" }), ...loud }]) {
-    const { look } = readAnswer(a) as any;
-    assert.deepEqual([look.look, look.strength, look.adjust.exposure, look.adjust.warmth, look.adjust.saturation], ["none", 0, 20, 10, -10]);
-  }
-  assert.equal((readAnswer({ ...good, ...loud, look: "Brass", people: true }) as any).look.strength, 60);
+test("the instructions stay short, as every scan pays for them, and name no Look", () => {
+  const text = instructions(3);
+  assert.ok(text.length < 2800, `${text.length} letters`);
+  assert.doesNotMatch(text, /Chalk|Pepper|Neon|strength/);
 });
 
 test("Groq's boxes, measured on the longer side, land on the subject. These are its real answers", () => {

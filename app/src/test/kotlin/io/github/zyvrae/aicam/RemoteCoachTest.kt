@@ -77,6 +77,8 @@ class RemoteCoachTest {
         val found = find("200 OK", File("../contract/scan.json").readText()) as CoachResult.Found
         assertEquals(listOf("Red cabin", "Snowy hills", "Pine tree"), found.ideas.map { it.subject })
         assertNull("an empty tip is no tip", found.ideas[2].tip)
+        assertEquals("where the subject is, for the phone's own framings", io.github.zyvrae.aicam.coach.Thing(.62f, .25f, .76f, .4f, io.github.zyvrae.aicam.coach.Kind.Thing), found.ideas[0].thing)
+        assertEquals("Nature" to "Calm", found.ideas[0].scene to found.ideas[0].mood)
         val ask = asks.poll(1, TimeUnit.SECONDS)!!
         assertEquals("POST /v1/scan?shape=0.7500&front=1&photo=3000x4000&most=8.0000&lens=3.0000&lens_photo=12000x1000&private=1&people=1&faces=0,0,100,1000;250,100,500,400&tap=300,200 HTTP/1.1", ask.line)
         assertEquals("image/jpeg", ask.headers["content-type"])

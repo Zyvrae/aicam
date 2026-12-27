@@ -207,10 +207,11 @@ class PeopleTest {
 
     @Test fun `one hint at a time, the most important first`() {
         val f = listOf(face(.5f, .4f, .2f, light = 20f))
-        assertEquals("Hold the phone level", peopleTip(f, 8f, .4f, true))
-        assertEquals("Hold the phone lower", peopleTip(f, 1f, .4f, true))
-        assertEquals("Turn them towards the light", peopleTip(f, 1f, .8f, true))
-        assertNull(peopleTip(f, 1f, .8f)); assertNull(peopleTip(emptyList(), 20f))
+        assertEquals("Hold the phone level", peopleTip(f, 8f, null, .4f, true))
+        assertEquals("Hold the phone lower", peopleTip(f, 1f, null, .4f, true))
+        assertEquals("Turn them towards the light", peopleTip(f, 1f, null, .8f, true))
+        assertNull(peopleTip(f, 1f, null, .8f)); assertNull(peopleTip(emptyList(), 20f))
+        assertEquals("Go lower, to their eyes", peopleTip(f, 1f, -.7f)); assertNull("straight down is meant", peopleTip(f, 1f, -1.4f)); assertNull(peopleTip(f, 1f, -.2f))
         assertNull("on its side on purpose", peopleTip(f, 60f))
     }
 

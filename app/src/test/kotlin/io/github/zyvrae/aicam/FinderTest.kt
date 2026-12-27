@@ -577,8 +577,11 @@ class FinderTest {
         people(camera, engine = engine, chooser = Chooser(people = listOf(face(.5f, .4f, .2f), face(.2f, .4f, .1f).copy(score = .5f))))
         see(camera, 1_000) { someone }
         tap("Hide the frame")
-        tap("Find the shot")
+        // The camera goes on while the picture is compared on another thread, so the clock may not run ahead of it.
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithContentDescription("Find the shot").performClick()
         see(camera, 1_000) { someone }
+        for (n in 1..40) { if (state.coach.local) break; Thread.sleep(25); see(camera, 80) { someone } }
         assertEquals("only faces it is sure of", 1, asked.single().faces.size)
         assertTrue(asked.single().people); assertTrue(asked.single().privateOnly)
         assertTrue(state.coach.local); assertEquals(CoachPhase.Guiding, state.coach.phase)
@@ -722,7 +725,8 @@ class FinderTest {
     }
 
     /** The Worker's own reply, from the file its tests produce. */
-    private fun ideas() = (readReply(JSONObject(File("../contract/scan.json").readText()), ZonedDateTime.now()) as CoachResult.Found).ideas
+    /** The Worker's own crops, as these tests are about reaching a crop. Without the subject's place the phone keeps to them. */
+    private fun ideas() = (readReply(JSONObject(File("../contract/scan.json").readText()), ZonedDateTime.now()) as CoachResult.Found).ideas.map { it.copy(thing = null) }
     private fun crop(i: Int) = JSONObject(File("../contract/scan.json").readText()).getJSONArray("ideas").getJSONObject(i).getJSONObject("crop").let { c ->
         listOf("x", "y", "width", "height").map { c.getDouble(it).toFloat() }
     }
@@ -818,6 +822,32 @@ class FinderTest {
         pass(600)
         assertTrue(memory.autoZoom)
         assertEquals("turned on, it goes as close as a good photo allows", 3f, state.zoom.value, .05f)
+    }
+
+    @Test fun `the same view is not scanned twice, unless something else is asked`() {
+        var scans = 0
+        val thing = io.github.zyvrae.aicam.coach.Thing(.7f, .6f, .9f, .8f, io.github.zyvrae.aicam.coach.Kind.Thing)
+        open({ scans++; CoachResult.Found(listOf(CoachTarget(.5f, .5f, 1f, "Sea", "Go lower", good = true, thing = thing, scene = "Nature", mood = "Calm"))) }, StillCamera())
+        tap("Find the shot"); until(CoachPhase.Guiding, 4000)
+        assertTrue("the phone found a closer framing than the whole view", state.coach.target!!.let { it.own && it.zoom > 1.3f })
+        compose.runOnIdle { state.cancelCoach() }
+        tap("Find the shot"); until(CoachPhase.Guiding, 4000)
+        assertEquals(1, scans); assertEquals("Same view, no scan used", state.said)
+        compose.runOnIdle { state.cancelCoach(); state.type(); state.edit("the boat"); state.useWish() }
+        tap("Find the shot"); until(CoachPhase.Guiding, 4000)
+        assertEquals("a wish is another question", 2, scans)
+    }
+
+    @Test fun `after a scan the photo gets the look that suits it, without one it is left alone`() {
+        val store = StillStore()
+        open({ CoachResult.Found(listOf(CoachTarget(.5f, .5f, 1f, "Sea", null, good = true, scene = "Nature", mood = "Calm"))) }, StillCamera(), store)
+        compose.runOnIdle { state.take() }; pass(1_500)
+        assertNull(state.frames.first().edit.look)
+        tap("Find the shot"); until(CoachPhase.Ready, 4000)
+        compose.runOnIdle { state.take() }; pass(1_500)
+        assertEquals("Brass", state.frames.first().edit.look); assertEquals("Nature", state.frames.first().note.scene)
+        compose.runOnIdle { state.take() }; pass(1_500)
+        assertNull("the next one was not scanned", state.frames.first().edit.look)
     }
 
     @Test fun `a view that is already good goes straight to ready and says so`() {

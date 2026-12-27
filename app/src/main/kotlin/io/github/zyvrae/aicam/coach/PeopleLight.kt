@@ -38,6 +38,8 @@ fun peopleTip(
     faces: List<Face>,
     /** How far the phone leans to one side, in degrees. Null if it lies flat. */
     lean: Float?,
+    /** How far the camera looks up, in radians. Negative looks down. */
+    rise: Float? = null,
     /** Where the horizon runs through the view, 0 at the top, if one is seen there. */
     horizon: Float? = null,
     /** The brightness has been raised as far as it goes. */
@@ -45,6 +47,8 @@ fun peopleTip(
 ): String? = when {
     faces.isEmpty() -> null
     lean != null && abs(lean) in 4f..25f -> "Hold the phone level"
+    // From above, heads grow large and legs short. Straight down is meant.
+    rise != null && rise in -.95f..-.5f && faces.maxOf { it.height } > .1f -> "Go lower, to their eyes"
     // A line through the heads. From lower down they stand against the sky.
     horizon != null && faces.any { horizon in it.top - it.height * .2f..it.bottom } -> "Hold the phone lower"
     litUp && faces.all { it.light in 0f..45f } -> "Turn them towards the light"

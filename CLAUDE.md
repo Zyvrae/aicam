@@ -69,6 +69,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 - Sample photos are drawn by us. No copyrighted pictures in the repo, including design references.
 
 - The coach gets the frame the user sees, answers with a `CoachResult`, and has 8 seconds. Movement counts from the moment that frame was taken.
+- The AI answers with subjects, a scene and a mood, never with Looks. The phone picks Looks (`LookBook`) and tries its own framings (`coach/Framings.kt`). The prompt is paid for by every scan: keep it short, a test holds the limit.
 - `contract/scan.json` is a real reply of the Worker. Worker tests produce it and app tests read it, so both agree on the crop.
 - The scripted coach is for tests and the debug screen only.
 - Keep the camera view on screen under other full-screen views. A CameraX surface request can be used only once.

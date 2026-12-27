@@ -6,6 +6,14 @@
       "tip": "Step left for softer light",
       "tip_kind": "light",
       "reason": "The red stands out from the snow",
+      "box": [
+        0.62,
+        0.25,
+        0.76,
+        0.4
+      ],
+      "kind": "thing",
+      "facing": "none",
       "crop": {
         "x": 0.3567,
         "y": 0.075,
@@ -21,6 +29,14 @@
       "tip": "Wait for the walkers to pass",
       "tip_kind": "timing",
       "reason": "The red stands out from the snow",
+      "box": [
+        0,
+        0.3,
+        0.95,
+        0.7
+      ],
+      "kind": "place",
+      "facing": "none",
       "crop": {
         "x": 0,
         "y": 0,
@@ -36,6 +52,14 @@
       "tip": "",
       "tip_kind": "none",
       "reason": "The red stands out from the snow",
+      "box": [
+        0.1,
+        0.56,
+        0.21,
+        0.8
+      ],
+      "kind": "thing",
+      "facing": "none",
       "crop": {
         "x": 0,
         "y": 0.43,
@@ -47,16 +71,8 @@
       "already_good": false
     }
   ],
-  "look": "Chalk",
-  "strength": 50,
-  "adjust": {
-    "exposure": 5,
-    "contrast": 0,
-    "highlights": -10,
-    "shadows": 10,
-    "warmth": 5,
-    "saturation": 0
-  },
+  "place": "nature",
+  "mood": "calm",
   "provider": "workers_ai",
   "private": true,
   "ms": 0,
