@@ -78,7 +78,7 @@ internal fun WhyCard(state: FinderState, frame: Frame, modifier: Modifier, onClo
             Words(if (shape) "Photo shape" else "Why this photo", Type.Selected, Modifier.weight(1f), align = TextAlign.Start)
             RoundButton(Icon.Close, "Close", onClose)
         }
-        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(end = 10.dp), Arrangement.spacedBy(9.dp)) {
+        Column(Modifier.weight(1f, false).heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(end = 10.dp), Arrangement.spacedBy(9.dp)) {
             if (shape) { PhotoShape(state, frame); return@Column }
             why(frame).forEach { (name, text) ->
                 Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { }, Arrangement.spacedBy(14.dp)) {

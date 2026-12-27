@@ -553,7 +553,7 @@ class FinderState(
     val sampleOfShape: Frame? get() = frames.firstOrNull { it.saved == null } ?: frames.firstOrNull()
     fun cameraName(f: Frame): String = cameraOf(f).let { n ->
         val c = n.substringBefore('|'); val lens = n.substringAfterLast('|')
-        c.substringBefore(' ') + " camera" + (if (c.endsWith("hdr")) " with HDR" else if (c.endsWith("night")) " in Night" else if (c.endsWith("auto")) " with the phone's own processing" else "") + (if (c.startsWith("front")) "" else if (lens.startsWith("no.")) ", lens $lens" else ", $lens lens")
+        c.substringBefore(' ') + " camera" + (if (c.endsWith("hdr")) " with HDR" else if (c.endsWith("night")) " in Night" else if (c.endsWith("auto")) " with the phone's own processing" else "") + (if (c.startsWith("front")) "" else if (lens.startsWith("no.")) ", lens $lens" else ", ${lens.replace(".0x", "x")} lens")
     }
 
     private fun zoomRing() = RingState(RingSpec.zoom(capabilities.zoomMarks, capabilities.maxZoom))

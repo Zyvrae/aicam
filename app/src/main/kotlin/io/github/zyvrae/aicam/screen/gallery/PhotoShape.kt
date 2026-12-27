@@ -49,7 +49,7 @@ internal fun PhotoShape(state: FinderState, frame: Frame, modifier: Modifier = M
     val chosen = state.chosenShape(frame)
     val now = frame.note.shape?.stretch ?: 1f
     val picture by produceState<ImageBitmap?>(null, frame.id) { value = state.unshaped(frame, 360)?.asImageBitmap() }
-    Words("Tap the one that looks right. It counts for the ${state.cameraName(frame)}, also for photos not saved yet.", Type.Body, Modifier.padding(bottom = 10.dp), Ink.Muted, TextAlign.Start)
+    Words("Tap the one that looks right.", Type.Body, Modifier.padding(bottom = 10.dp), Ink.Muted, TextAlign.Start)
     picture?.let { p ->
         val shape = remember { Squircle(12.dp) }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -72,7 +72,7 @@ internal fun PhotoShape(state: FinderState, frame: Frame, modifier: Modifier = M
         }
     }
     Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Words(if (chosen == null) "Now chosen by the app." else "Chosen by you.", Type.Body, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, Ink.Muted, TextAlign.Start)
+        Words((if (chosen == null) "For the " else "Your choice for the ") + state.cameraName(frame), Type.Body, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, Ink.Muted, TextAlign.Start)
         if (chosen != null) Chip("Undo", false, { state.chooseShape(frame, null) })
     }
 }

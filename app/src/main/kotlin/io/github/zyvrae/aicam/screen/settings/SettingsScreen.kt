@@ -87,7 +87,6 @@ fun SettingsScreen(state: FinderState) {
             }
             Block {
                 Words("Photo shape", Type.Selected, align = TextAlign.Start)
-                Small("If your photos look too wide or too narrow, put it right here.")
                 val sample = state.sampleOfShape
                 if (sample == null) Small("Take a photo first, then come back.") else PhotoShape(state, sample, Modifier.padding(top = 6.dp))
             }
