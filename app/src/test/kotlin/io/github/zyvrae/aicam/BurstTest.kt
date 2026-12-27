@@ -63,7 +63,7 @@ class BurstTest {
             val t = File(d, "truth.png").takeIf { it.exists() }?.let { read("truth.png") }
             println("report ${d.name} $name: merged ${done.merged}, left ${done.left}, grain %.2f to %.2f, bright ${done.bright}, $ms ms, ${done.told}, %s".format(done.before, done.after, t?.let { "%.2f, was %.2f".format(quality(p, it), quality(one, it)) }))
             if (t != null && quality(p, t) <= quality(one, t)) worse += "${d.name} $name"
-            if (done.merged > 1) assertTrue(done.after < done.before * .8f)
+            if (done.merged > 1 && "skipped" !in done.told) assertTrue("${d.name} $name ${done.told}", done.after < done.before * .8f)
         }
         assertEquals("cleaner in every scene and shape", emptyList<String>(), worse)
     }

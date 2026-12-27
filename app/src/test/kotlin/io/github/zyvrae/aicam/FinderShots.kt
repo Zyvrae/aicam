@@ -178,6 +178,27 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         compose.onRoot().captureRoboImage("build/shots/measure-$phone-level.png")
     }
 
+    /** The two shapes whose controls lie on the picture. */
+    @Test fun whole() {
+        if (scene !in listOf(SampleScene.Dusk, SampleScene.Snow)) return
+        RuntimeEnvironment.setQualifiers(qualifiers)
+        RuntimeEnvironment.setFontScale(font)
+        val camera = StillCamera(scene)
+        lateinit var state: FinderState
+        val memory = io.github.zyvrae.aicam.engine.Memory.Short()
+        compose.setContent { Finder(scene, camera = camera, now = { compose.mainClock.currentTime }, memory = memory) { state = it } }
+        fun shoot(name: String, set: () -> Unit) {
+            compose.runOnIdle(set); compose.waitForIdle(); compose.mainClock.advanceTimeBy(500); compose.waitForIdle()
+            compose.onRoot().captureRoboImage("build/shots/whole-$phone-${scene.name}-$name.png".lowercase())
+        }
+        for (r in listOf(Ratio.Full, Ratio.Tall)) {
+            listOf(Preset.Idle, Preset.Guiding, Preset.Ready, Preset.Pro).forEach { shoot("${r.name}-$it") { state.ratio = r; runBlocking { state.show(it) } } }
+            shoot("${r.name}-tray") { runBlocking { state.show(Preset.Idle) }; state.tray = true }
+            shoot("${r.name}-review") { state.tray = false; state.take() }
+            compose.runOnIdle { state.leaveReview() }
+        }
+    }
+
     @Test fun refused() {
         if (scene != SampleScene.Dusk && scene != SampleScene.Snow) return
         RuntimeEnvironment.setQualifiers(qualifiers)

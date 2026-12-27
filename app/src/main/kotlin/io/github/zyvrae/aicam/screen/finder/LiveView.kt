@@ -111,7 +111,7 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
                 if (state.grid) thirds()
                 if (state.scan.value > 0f) field.draw(this, state, clock)
                 // Beside the picture lie the options. Nothing of the scene belongs there.
-                clipRect { drawFrames(state, frames, clock); if (state.anyone && !state.coach.active) faceMarks(state, marks) }
+                clipRect { if (cover.bottom == 0.dp && cover.right == 0.dp || state.coach.active) drawFrames(state, frames, clock); if (state.anyone && !state.coach.active) faceMarks(state, marks) }
                 if (state.coach.phase == CoachPhase.Lost) edgeArrow(state.gap(size), mark)
                 state.focus?.let { focusPoint(it, mark, state.capabilities.manual.exposureSteps) }
             }

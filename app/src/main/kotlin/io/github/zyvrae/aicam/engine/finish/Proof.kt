@@ -12,7 +12,7 @@ internal class Proof(p: Pixels) {
      * How much of the first photo is still there: [detail] of edges and letters, [texture] of leaves, cloth and walls, which smear first,
      * and [grain] of its grain. 1 is all of it. [sure]: there was enough in the photo to judge by.
      */
-    class Seen(val detail: Float, val texture: Float, val grain: Float, val sure: Boolean) {
+    class Seen(val detail: Float, val texture: Float, val grain: Float, val sure: Boolean, internal val held: Array<FloatArray>? = null) {
         override fun toString() = "%.2f/%.2f/%.2f".format(java.util.Locale.ROOT, detail, texture, grain)
     }
     private val n = if (min(p.width, p.height) < Side * 4) 0 else 14
@@ -29,11 +29,20 @@ internal class Proof(p: Pixels) {
         val calm = power.indices.sortedBy { power[it] / (own[it] + .05f) }.take(power.size / 8)
         val left = sqrt(calm.sumOf { square(now[it], now[it]).toDouble() } / calm.sumOf { power[it].toDouble() }.coerceAtLeast(1e-6)).toFloat()
         val cleaned = if (merged == null) 1f else left / merged.grain.coerceAtLeast(.01f)
-        fun kept(i: Int): Float { val x = (p.width - Side) * (i % n) / (n - 1); val y = (p.height - Side) * (i / n) / (n - 1)
-            return (square(before[i], now[i]) - own[i] * cleaned / depth(x, y, Side)) / (power[i] - own[i]) }
+        fun across(i: Int) = (p.width - Side) * (i % n) / (n - 1)
+        fun down(i: Int) = (p.height - Side) * (i / n) / (n - 1)
+        fun kept(i: Int): Float = (square(before[i], now[i]) - own[i] * cleaned / depth(across(i), down(i), Side)) / (power[i] - own[i])
         val busy = power.indices.filter { power[it] > own[it] * 9 + 4 }; val soft = power.indices.filter { power[it] > own[it] * 2 + 1 && power[it] <= own[it] * 9 + 4 }
         fun middle(l: List<Int>) = if (l.size < Few) 1f else l.map(::kept).sorted()[l.size / 2]
-        return Seen(middle(busy), middle(soft), left, busy.size >= Few || soft.size >= Few)
+        if (merged?.held != null) {
+            // Threads in dim light are fainter than the grain of one photo, and nothing told whether they were still there. After
+            // merging they stand out, so what cleaning does is seen against that.
+            val from = merged.held; val still = FloatArray(from.size) { i -> own[i] / depth(across(i), down(i), Side) + own[i] * .02f }
+            val all = FloatArray(from.size) { i -> square(from[i], from[i]) }
+            val seen = all.indices.filter { all[it] > still[it] * 2 + .5f }.map { i -> (square(from[i], now[i]) - still[i] * cleaned) / (all[i] - still[i]) }.sorted()
+            if (seen.size >= Few) return Seen(middle(busy), min(middle(soft), merged.texture * seen[seen.size / 2]), left, true)
+        }
+        return Seen(middle(busy), middle(soft), left, busy.size >= Few || soft.size >= Few, if (merged == null) now else null)
     }
 
     private fun square(a: FloatArray, b: FloatArray): Float { var s = 0f; for (k in a.indices) s += a[k] * b[k]; return s / a.size }

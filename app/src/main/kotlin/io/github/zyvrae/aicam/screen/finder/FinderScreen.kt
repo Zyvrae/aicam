@@ -242,7 +242,7 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
 
 /** Dark glass behind controls that lie on the picture. Dark enough to read on a white wall. Touches stop here. */
 @Composable
-private fun Modifier.glass() = clip(remember { Squircle(24.dp) }).background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures { } }
+private fun Modifier.glass() = clip(remember { Squircle(24.dp) }).background(Color(0xB8000000)).pointerInput(Unit) { detectTapGestures { } }
 
 /** The recording clock and the scripted level. Both stop with the recording. */
 @Composable
@@ -366,7 +366,7 @@ private fun ModeStrip(state: FinderState) {
 private fun ControlCard(
     state: FinderState, stacked: Boolean, narrow: Boolean, modifier: Modifier, over: Boolean, onThumb: (Rect) -> Unit,
 ) {
-    GlowCard(state.glow, if (over) modifier.pointerInput(Unit) { detectTapGestures { } } else modifier, clear = if (over) .68f else 1f) {
+    GlowCard(state.glow, if (over) modifier.pointerInput(Unit) { detectTapGestures { } } else modifier, clear = if (over) .8f else 1f) {
         Column(Modifier.fillMaxSize().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
                 when {

@@ -62,15 +62,16 @@ internal class Grey(val w: Int, val h: Int, val v: FloatArray) {
         return Grey(a, b, out)
     }
     companion object {
-        fun of(p: Pixels, by: Int): Grey {
-            val w = p.width / by; val h = p.height / by
+        /** [right] and [down]: how many pixels are left out before the first cell. */
+        fun of(p: Pixels, by: Int, right: Int = 0, down: Int = 0): Grey {
+            val w = (p.width - right) / by; val h = (p.height - down) / by
             val out = FloatArray(w * h)
             parallel(h) { y ->
                 val rows = IntArray(p.width * by)
-                p.read(y * by, by, rows)
+                p.read(y * by + down, by, rows)
                 for (x in 0 until w) {
                     var s = 0
-                    for (j in 0 until by) for (i in 0 until by) s += luma(rows[j * p.width + x * by + i])
+                    for (j in 0 until by) for (i in 0 until by) s += luma(rows[j * p.width + right + x * by + i])
                     out[y * w + x] = s.toFloat() / (by * by)
                 }
             }
@@ -115,7 +116,8 @@ class Merge(private val base: Pixels) {
     fun add(other: Pixels, stops: Float = 0f): Boolean {
         val g = Grey.of(other, By)
         // A moved lamp or face cannot make a photo half as crisp. A shaking hand does.
-        if (stops == 0f && sharpness(g) < crisp * .72f) { left++; return false }
+        // Threads as fine as a cell look softer if they fall between two cells, so before a photo is left out the cells are moved by a pixel.
+        if (stops == 0f && sharpness(g) < crisp * .72f && (1..3).none { sharpness(Grey.of(other, By, it and 1, it shr 1)) >= crisp * .72f }) { left++; return false }
         // Darker or brighter on purpose: about alike first, or nothing would seem to fit.
         if (stops != 0f) { val k = 2f.pow(-stops / 2.2f); for (i in g.v.indices) g.v[i] = min(g.v[i] * k, 255f) }
         if (stops != 0f && sharpness(g) < crisp * .6f) { left++; return false }
@@ -286,10 +288,15 @@ class Merge(private val base: Pixels) {
 
         /** How crisp a photo is, without being fooled by grain: the steepest edges of a small copy. */
         internal fun sharpness(half: Grey): Float {
-            val g = half.half()
-            val steep = IntArray(1024)
-            var n = 0
-            for (y in 0 until g.h - 1) for (x in 0 until g.w - 1) { val i = y * g.w + x; val d = abs(g.v[i] - g.v[i + 1]) + abs(g.v[i] - g.v[i + g.w]); steep[min(1023, (d * 2).toInt())]++; n++ }
+            // Means of 2 x 2 at every place, not on a grid: threads would look crisp or soft by where they happen to fall on it.
+            val w = half.w; val v = half.v; val steep = IntArray(1024); var n = 0
+            val rows = Array(4) { FloatArray(max(0, w - 1)) }
+            fun means(y: Int) { val o = y * w; val to = rows[y and 3]; for (x in 0 until w - 1) to[x] = (v[o + x] + v[o + x + 1] + v[o + w + x] + v[o + w + x + 1]) * .25f }
+            if (half.h > 3) { means(0); means(1) }
+            for (y in 0 until half.h - 3) {
+                means(y + 2); val a = rows[y and 3]; val b = rows[y + 2 and 3]
+                for (x in 0 until w - 3) { val d = abs(a[x] - a[x + 2]) + abs(a[x] - b[x]); steep[min(1023, (d * 2).toInt())]++; n++ }
+            }
             // The mean of the steepest hundredth.
             var take = max(1, n / 100); var s = 0f; val all = take
             for (b in 1023 downTo 0) { val k = min(take, steep[b]); s += k * (b + .5f); take -= k; if (take == 0) break }
@@ -346,6 +353,13 @@ class Merge(private val base: Pixels) {
                 val (x, y) = best(pa[l], pb[l], 0, 0, pa[l].w, pa[l].h, gx, gy, r, if (l == 0) 3 else 1)
                 gx = x; gy = y
             }
+            // On cloth and tiles many places fit alike, and grain picks a far one. A hand hardly moves within a moment, so the near one wins.
+            if (abs(gx) > 2 || abs(gy) > 2) {
+                val (x, y) = best(a, b, 0, 0, a.w, a.h, 0, 0, 2, 3)
+                if (apart(a, b, 0, 0, a.w, a.h, x, y, 3) < apart(a, b, 0, 0, a.w, a.h, gx, gy, 3) * 1.02f) { gx = x; gy = y }
+            }
+            // For each part: how far beyond the step it lies, across and down, and how surely that is known.
+            val near = FloatArray(nx * ny * 3)
             val own = FloatArray(nx * ny); val rough = FloatArray(nx * ny)
             parallel(ny) { j ->
                 for (i in 0 until nx) {
@@ -354,16 +368,32 @@ class Merge(private val base: Pixels) {
                     var x = gx; var y = gy
                     for (l in min(2, pa.size - 1) downTo 0) {
                         val x0 = (i * Tile - 8) shr l; val y0 = (j * Tile - 8) shr l; val x1 = ((i + 1) * Tile + 8) shr l; val y1 = ((j + 1) * Tile + 8) shr l
-                        val near = if (l == 2) best(pa[l], pb[l], x0, y0, x1, y1, Math.round(gx / 4f), Math.round(gy / 4f), 5, 1) else best(pa[l], pb[l], x0, y0, x1, y1, if (l == min(2, pa.size - 1)) gx shr l else x * 2, if (l == min(2, pa.size - 1)) gy shr l else y * 2, 1, 1)
-                        x = near.first; y = near.second
+                        val spot = if (l == 2) best(pa[l], pb[l], x0, y0, x1, y1, Math.round(gx / 4f), Math.round(gy / 4f), 5, 1) else best(pa[l], pb[l], x0, y0, x1, y1, if (l == min(2, pa.size - 1)) gx shr l else x * 2, if (l == min(2, pa.size - 1)) gy shr l else y * 2, 1, 1)
+                        x = spot.first; y = spot.second
                     }
                     val k = j * nx + i
                     val x0 = i * Tile - 8; val y0 = j * Tile - 8; val x1 = (i + 1) * Tile + 8; val y1 = (j + 1) * Tile + 8
                     // The way of the whole wins where it fits about as well.
                     if ((x != gx || y != gy) && apart(a, b, x0, y0, x1, y1, gx, gy, 1) < apart(a, b, x0, y0, x1, y1, x, y, 1) * 1.15f + .15f) { x = gx; y = gy }
-                    val (fx, fy) = finer(a, b, x0, y0, x1, y1, x, y)
-                    dx[k] = (x + fx) * by; dy[k] = (y + fy) * by
-                    own[k] = apart(a, b, i * Tile, j * Tile, (i + 1) * Tile, (j + 1) * Tile, x, y, 1); rough[k] = steps(a, i * Tile, j * Tile)
+                    finer(a, b, x0, y0, x1, y1, x, y, near, k * 3)
+                    dx[k] = x + near[k * 3]; dy[k] = y + near[k * 3 + 1]
+                    rough[k] = steps(a, i * Tile, j * Tile)
+                }
+            }
+            // A hand that shakes moves, turns and nears the whole picture. That is known far better from all parts together than from
+            // one, where grain alone moves the best place by a pixel, and thread by thread cloth would be smeared. So a part goes
+            // its own way only if it fits clearly better there.
+            val all = way(dx, near); val down = way(dy, near)
+            parallel(ny) { j ->
+                for (i in 0 until nx) {
+                    val k = j * nx + i
+                    if (all != null && down != null) {
+                        val mx = all[0] + all[1] * i + all[2] * j; val my = down[0] + down[1] * i + down[2] * j
+                        val x0 = i * Tile - 8; val y0 = j * Tile - 8; val x1 = (i + 1) * Tile + 8; val y1 = (j + 1) * Tile + 8
+                        if (abs(mx - dx[k]) < .75f && abs(my - dy[k]) < .75f || apart(a, b, x0, y0, x1, y1, mx.roundToInt(), my.roundToInt(), 1) < apart(a, b, x0, y0, x1, y1, dx[k].roundToInt(), dy[k].roundToInt(), 1) * 1.15f + .15f) { dx[k] = mx; dy[k] = my }
+                    }
+                    own[k] = apart(a, b, i * Tile, j * Tile, (i + 1) * Tile, (j + 1) * Tile, dx[k].roundToInt(), dy[k].roundToInt(), 1)
+                    dx[k] *= by; dy[k] *= by
                 }
             }
             // What differs in the calmest parts is grain. Elsewhere a little more is fine where there is much to see, as nothing lies exactly on a pixel.
@@ -387,19 +417,19 @@ class Merge(private val base: Pixels) {
             return mix(fits, j * nx + i, j * nx + i1, j1 * nx + i, j1 * nx + i1, u - i, v - j)
         }
 
-        private fun apart(a: Grey, b: Grey, x0: Int, y0: Int, x1: Int, y1: Int, dx: Int, dy: Int, step: Int, most: Float = Float.MAX_VALUE): Float {
-            // Every other row says as much, at half the work.
-            val down = if (y1 - y0 >= 40) max(2, step) else step
+        private fun apart(a: Grey, b: Grey, x0: Int, y0: Int, x1: Int, y1: Int, dx: Int, dy: Int, step: Int, most: Float = Float.MAX_VALUE, all: Boolean = false): Float {
+            // Every other row says as much, at half the work, but not evenly up and down where threads repeat.
+            val down = if (y1 - y0 >= 40 && !all) max(2, step) else step
             var s = 0f; var n = 0
             val l = max(max(0, x0), -dx); val r = min(min(a.w, x1), b.w - dx)
             var y = max(max(0, y0), -dy); val e = min(min(a.h, y1), b.h - dy)
-            val all = max(1, ((r - l + step - 1) / step) * ((e - y + down - 1) / down)).toFloat()
+            val cells = max(1, ((r - l + step - 1) / step) * ((e - y + down - 1) / down)).toFloat()
             while (y < e) {
                 var i = y * a.w + l; var j = (y + dy) * b.w + l + dx
                 var x = l
                 while (x < r) { s += abs(a.v[i] - b.v[j]); n++; x += step; i += step; j += step }
                 // It cannot win any more.
-                if (s > most * all) return 1e9f
+                if (s > most * cells) return 1e9f
                 y += down
             }
             return if (n == 0) 1e9f else s / n
@@ -413,11 +443,35 @@ class Merge(private val base: Pixels) {
             return bx to by
         }
 
-        /** Between two steps, from how the neighbours compare. */
-        private fun finer(a: Grey, b: Grey, x0: Int, y0: Int, x1: Int, y1: Int, x: Int, y: Int): Pair<Float, Float> {
-            val m = apart(a, b, x0, y0, x1, y1, x, y, 1)
-            fun part(l: Float, r: Float): Float { val k = max(l, r) - m; return if (k < .15f) 0f else ((l - r) / (2 * k)).coerceIn(-.5f, .5f) }
-            return part(apart(a, b, x0, y0, x1, y1, x - 1, y, 1), apart(a, b, x0, y0, x1, y1, x + 1, y, 1)) to part(apart(a, b, x0, y0, x1, y1, x, y - 1, 1), apart(a, b, x0, y0, x1, y1, x, y + 1, 1))
+        /** Between two steps, from how the neighbours compare, and how sharply they do. */
+        private fun finer(a: Grey, b: Grey, x0: Int, y0: Int, x1: Int, y1: Int, x: Int, y: Int, to: FloatArray, o: Int) {
+            fun at(i: Int, j: Int) = apart(a, b, x0, y0, x1, y1, i, j, 1, all = true)
+            val m = at(x, y); var sure = Float.MAX_VALUE
+            fun part(l: Float, r: Float): Float { val k = max(l, r) - m; sure = min(sure, k); return if (k < .15f || k > 1e8f) 0f else ((l - r) / (2 * k)).coerceIn(-.5f, .5f) }
+            to[o] = part(at(x - 1, y), at(x + 1, y)); to[o + 1] = part(at(x, y - 1), at(x, y + 1))
+            to[o + 2] = if (sure > 1e8f) 0f else sure.coerceIn(0f, 8f)
+        }
+
+        /** The one movement most parts share, as start, change across and change down. Null if there is none. */
+        private fun way(v: FloatArray, near: FloatArray): FloatArray? {
+            if (nx < 3 || ny < 3) return null
+            fun sure(k: Int) = near[k * 3 + 2]
+            // From the middle one, then without those that go elsewhere.
+            val known = v.indices.filter { sure(it) > .15f }; if (known.size < 9) return null
+            val sorted = known.sortedBy { v[it] }; val whole = known.sumOf { sure(it).toDouble() }; var sum = 0.0
+            var p = floatArrayOf(v[sorted.first { k -> sum += sure(k); sum >= whole / 2 }], 0f, 0f)
+            for (reach in floatArrayOf(4f, 2f, 1f, 1f)) {
+                val m = Array(3) { DoubleArray(4) }; var held = 0.0
+                for (k in known) {
+                    val x = k % nx; val y = k / nx; if (abs(v[k] - p[0] - p[1] * x - p[2] * y) > reach) continue
+                    val w = sure(k).toDouble(); held += w; val r = doubleArrayOf(1.0, x.toDouble(), y.toDouble(), v[k].toDouble())
+                    for (i in 0..2) for (j in 0..3) m[i][j] += w * r[i] * r[j]
+                }
+                if (held < whole * .4) return null
+                for (i in 0..2) { if (abs(m[i][i]) < 1e-6) return null; for (r in 0..2) if (r != i) { val f = m[r][i] / m[i][i]; for (c in i..3) m[r][c] -= f * m[i][c] } }
+                p = FloatArray(3) { (m[it][3] / m[it][it]).toFloat() }
+            }
+            return p
         }
 
         private fun mix(v: FloatArray, a: Int, b: Int, c: Int, d: Int, fx: Float, fy: Float) = (v[a] * (1 - fx) + v[b] * fx) * (1 - fy) + (v[c] * (1 - fx) + v[d] * fx) * fy

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
@@ -1024,9 +1025,10 @@ class FinderTest {
         assertEquals(CoachPhase.Idle, state.coach.phase)
     }
 
-    private fun touchTargets(qualifiers: String) {
+    private fun touchTargets(qualifiers: String, ratio: io.github.zyvrae.aicam.screen.finder.Ratio = io.github.zyvrae.aicam.screen.finder.Ratio.Classic) {
         RuntimeEnvironment.setQualifiers(qualifiers)
         open(camera = StillCamera())
+        compose.runOnIdle { state.ratio = ratio }; compose.waitForIdle()
         Preset.entries.forEach { preset ->
             show(preset)
             val clickable = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick)).fetchSemanticsNodes()
@@ -1049,6 +1051,25 @@ class FinderTest {
     @Test fun `targets are 48 dp on a tall phone`() = touchTargets("w412dp-h915dp-xhdpi")
     @Test fun `targets are 48 dp on a short phone`() = touchTargets("w360dp-h640dp-xhdpi")
     @Test fun `targets are 48 dp in landscape`() = touchTargets("w915dp-h412dp-land-xhdpi")
+    @Test fun `targets are 48 dp with controls on the picture`() = touchTargets("w360dp-h640dp-xhdpi", io.github.zyvrae.aicam.screen.finder.Ratio.Full)
+    @Test fun `targets are 48 dp with controls on the picture, in landscape`() = touchTargets("w640dp-h360dp-land-xhdpi", io.github.zyvrae.aicam.screen.finder.Ratio.Tall)
+
+    @Test fun `Full is the whole screen, and the photo is what it shows`() = whole("w412dp-h915dp-xhdpi")
+    @Test fun `the same on a short phone`() = whole("w360dp-h640dp-xhdpi")
+    private fun whole(qualifiers: String) {
+        RuntimeEnvironment.setQualifiers(qualifiers)
+        val store = StillStore()
+        open(camera = StillCamera(), store = store)
+        run {
+            compose.runOnIdle { state.ratio = io.github.zyvrae.aicam.screen.finder.Ratio.Full }; compose.waitForIdle()
+            val root = compose.onRoot().fetchSemanticsNode().size
+            assertEquals(root.width.toFloat(), state.viewSize.width, 1f); assertEquals(root.height.toFloat(), state.viewSize.height, 1f)
+            compose.runOnIdle { state.take() }; pass(1_500)
+            assertEquals(root.width.toFloat() / root.height, store.films.values.last().second, .002f)
+            compose.runOnIdle { state.ratio = io.github.zyvrae.aicam.screen.finder.Ratio.Tall }; compose.waitForIdle()
+            assertEquals("as wide as the screen", root.width.toFloat(), state.viewSize.width, 1f); assertEquals(9f / 16, state.viewSize.width / state.viewSize.height, .002f)
+        }
+    }
     @Test fun `targets are 48 dp in small landscape`() = touchTargets("w640dp-h360dp-land-xhdpi")
 
     @Test fun `names come from the ai, and made-up answers over the live camera say so`() {

@@ -76,6 +76,32 @@ class LabTest {
         assertTrue(p.all.contentEquals(before))
     }
 
+    @Test fun `cloth in dim light keeps its threads and loses its coloured specks`() {
+        val w = 640; val h = 480
+        // Threads over and under each other, about four pixels wide, in soft folds. Grey, so that any colour is a speck.
+        val clean = drawn(w, h) { x, y -> val over = ((x / 4) + (y / 4)) % 2 == 0; val v = 74 + 12 * sin(x / 90f + y / 140f) + (if (over) 9 * sin((x % 4 + .5f) * 3.14f / 4) else 9 * sin((y % 4 + .5f) * 3.14f / 4) - 9); floatArrayOf(v, v, v) }
+        /** Fine grain in each pixel, colour in blots of two, as photos hold colour in half the size. */
+        fun taken(seed: Int): ArrayPixels {
+            val r = Random(seed.toLong()); val blot = Array(3) { FloatArray((w / 2) * (h / 2)) { r.nextGaussian().toFloat() * 6 } }
+            return ArrayPixels(w, h, IntArray(w * h) { i -> val g = r.nextGaussian().toFloat() * 4; var p = -0x1000000; val b = i / w / 2 * (w / 2) + i % w / 2; for (c in 0..2) p = p or ((clean[i][c] + g + if (c == 1) 0f else blot[c][b]).plus(.5f).toInt().coerceIn(0, 255) shl 16 - 8 * c); p })
+        }
+        val base = taken(1); val first = ArrayPixels(w, h, base.all.copyOf())
+        val done = Lab.develop(base, (2..5).map { n -> Extra(0f) { use -> use(taken(n)) } }, 1f) { to -> first.all.copyInto((to as ArrayPixels).all) }
+        /** How much of the threads is left: 1 is all of them. */
+        fun threads(p: ArrayPixels): Double { var a = 0.0; var b = 0.0; for (y in 8 until h - 8) for (x in 8 until w - 8) { val i = y * w + x; val t = (clean[i][1] - clean[i + 4][1]).toDouble(); a += t * (p.at(i, 1) - p.at(i + 4, 1)); b += t * t }; return a / b }
+        /** How far red and blue lie from green. */
+        fun specks(p: ArrayPixels): Double { var s = 0.0; for (i in p.all.indices) for (c in listOf(0, 2)) { val d = (p.at(i, c) - p.at(i, 1)).toDouble(); s += d * d }; return sqrt(s / p.all.size / 2) }
+        // A hand moves a little between two photos. That must not cost the threads either, wherever they fall on the pixels.
+        for ((mx, my) in listOf(1 to 0, 3 to 2, -2 to 5, 4 to -7)) {
+            val one = taken(1); val away = (2..5).map { n -> taken(n).let { t -> ArrayPixels(w, h, IntArray(w * h) { i -> t.all[(i / w + my).coerceIn(0, h - 1) * w + (i % w + mx).coerceIn(0, w - 1)] }) } }
+            val d = Lab.develop(one, away.map { a -> Extra(0f) { use -> use(a) } }, 1f) { to -> taken(1).all.copyInto((to as ArrayPixels).all) }; println("cloth: threads moved $mx $my: ${threads(one)}, ${d.merged} photos, ${d.told}")
+            assertTrue("moved $mx $my: threads ${threads(one)} of ${d.merged}", threads(one) > .75)
+        }
+        println("cloth: threads ${threads(first)} to ${threads(base)}, specks ${specks(first)} to ${specks(base)}, ${done.told}")
+        assertTrue("threads ${threads(base)}", threads(base) > .88)
+        assertTrue("specks ${specks(first)} to ${specks(base)}", specks(base) < specks(first) * .3)
+    }
+
     @Test fun `more photos where there is little light or the photo is seen enlarged, fewer on a hot phone`() {
         assertEquals(3, Burst.plan(false, false, 1f, .01f, true).photos)
         assertEquals("Full", 4, Burst.plan(false, false, 1.67f, .01f, true).photos)

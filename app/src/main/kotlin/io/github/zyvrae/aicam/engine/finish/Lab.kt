@@ -32,7 +32,8 @@ object Lab {
         if (worth) timed("merge") { for (e in same) { if (!alive()) break; e.use { merge.add(it, e.stops) } } }
         val grain = merge.grain ?: before.times(Alone + .35f * ((before.total - 2.5f) / 2.5f).coerceIn(0f, 1f))
         val merged = proof.of(base, grain, merge::depth)
-        if (merge.used > 1 && merged.sure && again != null && alive() && (merged.detail < .94f || merged.texture < .88f || merged.grain > .95f)) {
+        // Grain hides in texture and is hard to tell from it, so a little less texture is only believed where little grain went.
+        if (merge.used > 1 && merged.sure && again != null && alive() && (merged.detail < .94f || merged.grain > .95f || merged.texture < if (merged.grain < .7f) .78f else .88f)) {
             again(base)
             return develop(base, more, enlarged, alive, spent, again, false, cleans).let { Done(it.merged, same.size, it.before, it.after, it.bright, it.cleaned, "merge skipped $merged, ${it.told}") }
         }
@@ -44,7 +45,7 @@ object Lab {
             timed("clean") { Clean.run(base, grain, merge::depth, enlarged, alive) }
             val clean = proof.of(base, grain, merge::depth, merged)
             told += ", clean $clean"
-            if (merged.sure && again != null && alive() && (clean.detail < merged.detail - .05f || clean.texture < merged.texture - .12f)) {
+            if (merged.sure && again != null && alive() && (clean.detail < merged.detail - .05f || clean.texture < merged.texture - if (clean.grain < merged.grain * .5f) .22f else .12f)) {
                 again(base)
                 return develop(base, more, enlarged, alive, spent, again, merges, false).let { Done(it.merged, it.left, it.before, it.after, it.bright, false, "$told skipped") }
             }
