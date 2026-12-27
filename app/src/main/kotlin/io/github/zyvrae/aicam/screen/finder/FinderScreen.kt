@@ -242,7 +242,7 @@ fun FinderScreen(state: FinderState, onTurnOn: (() -> Unit)? = null, onDebug: ((
 
 /** Dark glass behind controls that lie on the picture. Dark enough to read on a white wall. Touches stop here. */
 @Composable
-private fun Modifier.glass() = clip(remember { Squircle(24.dp) }).background(Color(0xB8000000)).pointerInput(Unit) { detectTapGestures { } }
+private fun Modifier.glass() = clip(remember { Squircle(24.dp) }).background(Color(0xCC000000)).pointerInput(Unit) { detectTapGestures { } }
 
 /** The recording clock and the scripted level. Both stop with the recording. */
 @Composable

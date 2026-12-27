@@ -92,7 +92,7 @@ Stops are never closer than their word plus 10, or 48. Choices such as white bal
 ## Viewfinder layout
 Tall phone (412x915): status, top line 48, live view 396 wide at the photo's ratio, gap 8, control card 212, mode strip.
 The mode dot sits 10 above the foot of the strip, clear of the phone's gesture bar.
-**Full and 9:16:** the picture lies under the controls. Full is the whole screen, edge to edge, in its own shape, with square corners. 9:16 is as wide or as high as fits. The top line, card and mode strip are see-through black (72 to 80%), so words stay readable over snow. Hints and the ghost frame's buttons keep to the free part. The resting corner marks are left out, as they would run under the card.
+**Full and 9:16:** the picture lies under the controls. Full is the whole screen, edge to edge, in its own shape, with square corners. 9:16 is as wide or as high as fits. The top line, card and mode strip are see-through black (80%), so words stay readable over snow. Hints and the ghost frame's buttons keep to the free part. The resting corner marks are left out, as they would run under the card.
 Pro adds 48 to the card for the row of dials. On narrow cards the coach button drops its icon so the words fit on one line.
 Short phone (360x640): the top line becomes a column beside the live view. Otherwise a 3:4 picture leaves no room for controls.
 At text sizes above 130%, and on cards under 330 wide, the coach button takes its own full-width row above the shutter.
