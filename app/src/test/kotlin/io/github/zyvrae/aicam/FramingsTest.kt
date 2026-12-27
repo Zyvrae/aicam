@@ -55,6 +55,7 @@ class FramingsTest {
         assertTrue("$busy", busy[0].let { !it.good && it.zoom > 1.1f && it.x > .5f && it.y > .5f && it.own && it.subject == null })
         for (m in listOf(map(1f), null)) assertTrue(Framings.alone(emptyList(), .75f, 4f, m).single().good)
         assertTrue("without zoom", Framings.alone(emptyList(), .75f, 1f, map(2.5f)).isNotEmpty())
+        if (PictureSet.folder == null) return
         // How often it only says "stay" on real pictures without people.
         val all = PictureSet.entries.filterIndexed { i, _ -> i % 5 == 0 }.map { BitmapFactory.decodeFile(it.file.path) }
         val own = all.map { b -> val k = 256f / maxOf(b.width, b.height); Framings.alone(emptyList(), b.width / b.height.toFloat(), 3f, Interest.of(BitmapPixels(Bitmap.createScaledBitmap(b, (b.width * k).toInt(), (b.height * k).toInt(), true)))) }

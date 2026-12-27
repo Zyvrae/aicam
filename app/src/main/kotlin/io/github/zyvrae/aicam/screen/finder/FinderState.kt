@@ -469,7 +469,9 @@ class FinderState(
 
     /** Photos that were taken before their shape was known get it now. */
     private suspend fun settle() {
-        for (f in frames.filter { it.note.shape?.waits == true && it.id !in working && it.id !in saving }) {
+        for (id in frames.map { it.id }) {
+            // As it is now: the user may have chosen or deleted while another one was at work.
+            val f = current(id)?.takeIf { it.note.shape?.waits == true && it.id !in working && it.id !in saving } ?: continue
             val next = shaped(f)
             if (next != null) {
                 if (next.raw) finish(f.id, shot?.takeIf { it.frame?.id == f.id })
@@ -540,6 +542,8 @@ class FinderState(
                 val next = reshape(one, Shape(to ?: 1f, was?.measured, to != null, was?.sizes, was?.from, to == null && was?.from != null, shapes.chosen(camera) != null)) ?: continue
                 renew(one, next)
                 if (next.raw) { val done = Job(); working[id] = done; try { finish(id, shot?.takeIf { it.frame?.id == id }) } finally { working -= id; done.complete() } }
+                // Its copy in the phone's gallery follows, where the user wants all photos there.
+                if (saveAll) current(id)?.takeIf(::settled)?.let(::save)
             }
         }
     }

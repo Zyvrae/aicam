@@ -106,7 +106,9 @@ Landscape: card on the thumb side, live view fills the height. Left-handed layou
 | Ember | recording |
 
 **Auto button:** beside the shutter, "Auto" over "on" or "off". White when on. It is the only switch for the auto shutter. In large text it stands on the other side of the shutter. The button to switch cameras is in the line of options.
-**After a photo** the finished picture covers the live view only, with Save, Delete and Later below it. The shutter below stays free. A small number on the last photo counts what is not saved yet.
+**After a photo** the finished picture covers the live view only, with Save, Delete and Later below it. The shutter below stays free. A small number on the last photo counts what is not saved yet. The first frame shows at once, and the finished photo fades in over it in 350 ms.
+
+**Photo shape** (Settings, and a button under "Why this photo"): the same photo three times, equally high, at 75%, 100% and 133% of its width, narrowest first. The one in use has a white rim. One line says which camera and lens it is for, with "Undo" beside it once the user has chosen.
 
 **Find the shot:** the phone's own framing appears within a second, with "The AI is looking too" under the tip while it waits. A better answer glides into its place. There is no failure card, except for the daily limit and a picture without anything to see.
 

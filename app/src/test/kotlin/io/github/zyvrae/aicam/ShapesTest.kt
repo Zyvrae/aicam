@@ -239,6 +239,14 @@ class ShapesTest {
         assertNull(state.chosenShape(f)); assertEquals("", memory.ownShapes)
     }
 
+    @Test fun `with automatic saving the copy in the gallery follows the choice`() {
+        val camera = StillCamera().apply { squeezes = StillCamera.Sends.Same; sees = StillCamera.Live.Piece }
+        open(camera); shoot(); prove { store.kept.values.single().saved != null }
+        val before = store.photos.values.first().let { it.width.toFloat() / it.height }
+        compose.runOnIdle { state.chooseShape(state.frames.single(), .75f) }
+        prove { store.photos.size == 1 && store.photos.values.first().let { it.width.toFloat() / it.height } > before * 1.2f }
+    }
+
     @Test fun `a choice counts for a phone held either way`() {
         val shapes = Shapes(); shapes.choose("back|a|1.0x", 4 / 3f)
         assertEquals(.75f, shapes.proven("back|b|1.0x", false)!!, 0f); assertEquals(4 / 3f, shapes.proven("back|b|1.0x", true)!!, 0f)

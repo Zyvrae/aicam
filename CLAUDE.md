@@ -62,7 +62,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 - Ideas from a scan are checked on the phone (`coach/Ideas.kt`) before they are shown. A reason is shown only if the service gave one.
 - Camera, coach, Looks and photo storage each sit behind an engine interface.
 - If camera access is refused, show the sample scene, labelled as a sample, and a way to turn the camera on.
-- **Never correct a photo's shape on a guess,** and no rule for one phone model: only what was measured on that phone (`engine/Shapes.kt`). Photos use only a setup proven right by test shots, which are never saved.
+- **Never correct a photo's shape on a guess,** and no rule for one phone model: only what was measured on that phone (`engine/Shapes.kt`). Test shots are never saved. The camera never starts again for a shape. The user's own choice ("Photo shape") beats every measurement.
 - **The photo shows what was there at the press.** The first frame leads, unless it is blurred and the scene is the same (`Moment`). A step that is not better than the first frame is skipped (`Proof`).
 - **No Look by itself,** unless "Auto Look" is on, and then only gentle ones.
 - **Find the shot never ends in nothing:** the phone's own framing first, the AI's behind it.
