@@ -58,6 +58,7 @@ import org.json.JSONObject
 import java.io.File
 import java.time.ZonedDateTime
 import kotlin.math.abs
+import kotlinx.coroutines.delay
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -189,6 +190,20 @@ class FinderTest {
         val shape = seen.single().picture.let { it.width.toFloat() / it.height }
         assertEquals("cropped to what the user sees", state.viewSize.width / state.viewSize.height, shape, .01f)
     }
+
+    private fun nothing(wait: Long, answer: CoachResult) {
+        var asked = 0
+        open(engine = { asked++; delay(wait); answer }, camera = StillCamera())
+        tap("Find the shot"); found()
+        val first = state.coach.ideas
+        assertTrue(first.isNotEmpty() && first.all { it.own })
+        pass(5_000)
+        assertEquals("the AI has answered", 1, asked); assertFalse(state.improving)
+        assertEquals("and the phone's framing is still there", first, state.coach.ideas); assertTrue(state.coach.phase.tracking)
+    }
+    @Test fun `nothing found leaves the phone's own framing`() = nothing(0, CoachResult.NothingFound())
+    @Test fun `nothing found after three seconds leaves it too`() = nothing(2_999, CoachResult.NothingFound("Turn on a light"))
+    @Test fun `so does an empty answer`() = nothing(500, CoachResult.Found(emptyList()))
 
     @Test fun `every answer is shown, the camera stays usable, and messages leave by themselves`() {
         open()
@@ -766,6 +781,7 @@ class FinderTest {
         tap("Find the shot"); pass(600)
         assertEquals("my mum in front of the temple", asked.single().wish)
         tap("Clear the wish"); assertNull(state.wish)
+        compose.runOnIdle { state.cancelCoach() }; pass(400)
         // Told once.
         tap("Say what you want"); assertTrue(ears.listening)
         tap("Cancel"); assertFalse("never in the background", ears.listening); assertNull(state.talk)

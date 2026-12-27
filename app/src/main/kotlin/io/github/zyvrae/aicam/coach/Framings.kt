@@ -58,6 +58,19 @@ class Interest(val width: Int, val height: Int, private val cells: FloatArray) {
         return top.second.takeIf { it.width * it.height in .02f.. .45f && max(it.width, it.height) < .8f }
     }
 
+    /** Where most is to be seen, even if nothing stands out. Null on a bare wall, where every place is as good as the next. */
+    fun liveliest(): Thing? {
+        var best: Thing? = null; var most = 0f
+        for (size in floatArrayOf(.3f, .42f)) for (j in 0..6) for (i in 0..6) {
+            val x = (1 - size) * i / 6; val y = (1 - size) * j / 6
+            // How much more than its share. A larger part has it harder, so it gets a little credit.
+            val v = within(x, y, x + size, y + size) / total / (size * size) * (1 + size * .2f)
+            if (v > most) { most = v; best = Thing(x, y, x + size, y + size, Kind.Thing) }
+        }
+        return best.takeIf { most > 1.25f }
+    }
+    private val total = within(0f, 0f, 1f, 1f)
+
     companion object {
         fun of(p: Pixels): Interest {
             val w = if (p.width < p.height) 24 else 32; val h = if (p.width < p.height) 32 else 24
@@ -207,9 +220,10 @@ object Framings {
 
     /** Without knowing what it looks at, the phone moves the user only for a clear gain. */
     private const val Sure = 8f
+    private const val Mild = 1.6f
 
     /**
-     * The phone's own answer, without any AI: people by the rules for people, otherwise closer to the one place where most is to be
+     * The phone's own answer, without any AI: people by the rules for people, otherwise closer to the place where most is to be
      * seen, otherwise the view as it is. Never says what is in the picture, as it does not know. Never empty.
      * @param tap what the user tapped, in shares of the view
      */
@@ -219,8 +233,11 @@ object Framings {
             val ideas = PeopleFraming.plan(faces, shape, { min(it, most) }).ideas.filter { it.good || it.zoom <= most * 1.01f }
             if (ideas.isNotEmpty()) return ideas.map { it.copy(own = true) }
         }
-        val spot = tap?.let { (x, y) -> Thing(max(0f, x - .16f), max(0f, y - .16f), min(1f, x + .16f), min(1f, y + .16f), Kind.Thing) } ?: map?.spot() ?: return listOf(asIs)
-        return best(listOf(asIs.copy(thing = spot)), faces, shape, most, map, tap != null, if (tap != null) Better else Sure).map { it.copy(own = true) }
+        val tapped = tap?.let { (x, y) -> Thing(max(0f, x - .16f), max(0f, y - .16f), min(1f, x + .16f), min(1f, y + .16f), Kind.Thing) }
+        val clear = tapped ?: map?.spot()
+        val spot = clear ?: map?.liveliest() ?: return listOf(asIs)
+        // A part that is only livelier than the rest is a mild improvement at best, so the phone only offers a mild one: never much closer.
+        return best(listOf(asIs.copy(thing = spot)), faces, shape, if (clear == null) min(most, Mild) else most, map, tapped != null, if (tapped != null || clear == null) Better else Sure).map { it.copy(own = true) }
     }
 
     private val Seats = floatArrayOf(1 / 3f, .5f, 2 / 3f)

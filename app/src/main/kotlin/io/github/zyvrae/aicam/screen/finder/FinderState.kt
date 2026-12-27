@@ -767,7 +767,9 @@ class FinderState(
             seenZoom = zoom.value
             baseZoom = seenZoom
             seen = shown()
-            val glimpse = visible()
+            // Right after opening or turning the camera round there is no picture yet. It comes within a moment.
+            var glimpse = visible(); var tries = 0
+            while (glimpse == null && live && tries++ < 25) { delay(100); glimpse = visible() }
             val tap = tapped?.takeIf { live && glimpse != null }?.let { it - trail.place(glimpse!!.at, pan) }
                 ?.let { Offset(it.x / seen.width + .5f, it.y / seen.height + .5f) }?.takeIf { it.x in 0f..1f && it.y in 0f..1f }
             // The answer will be about this moment. Movement counts from here, also what came while the picture was on its way.

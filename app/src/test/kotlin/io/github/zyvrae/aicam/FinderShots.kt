@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.github.takahirom.roborazzi.captureRoboImage
 import io.github.zyvrae.aicam.debug.DebugTools
 import io.github.zyvrae.aicam.engine.CameraStatus
@@ -139,6 +140,13 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         compose.onNodeWithContentDescription("Look").performClick(); set("photo-look") { state.heart("Slate"); state.change(state.frames.first(), io.github.zyvrae.aicam.engine.finish.Edit(look = "Pepper")) }
         compose.onNodeWithContentDescription("More about this photo").performClick(); set("photo-menu") { }
         compose.onNodeWithContentDescription("Why this photo").performClick(); set("photo-why") { }
+        fun wait(what: () -> Boolean) = compose.waitUntil(10_000) { compose.mainClock.advanceTimeBy(100); what() }
+        fun there(name: String) = wait { compose.onAllNodes(androidx.compose.ui.test.hasContentDescription(name, substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Photo shape").performClick(); there("As it came"); set("photo-shape") { }
+        compose.onNodeWithContentDescription("75% wide").performClick(); wait { !state.busy && store.kept.values.last().note.shape?.chosen == true }; set("photo-shape-chosen") { }
+        compose.runOnIdle { state.chooseShape(state.frames.first(), null); state.viewing = false; state.settings = true }; there("As it came")
+        compose.onNodeWithContentDescription("As it came", substring = true).performScrollTo(); set("settings-shape") { }
+        set("closed") { state.settings = false }
         compose.runOnIdle { state.viewing = false; state.chooseSaveAll(false); state.take() }; compose.waitForIdle(); compose.mainClock.advanceTimeBy(400); set("review") { }
         compose.runOnIdle { state.take() }; compose.waitForIdle(); compose.mainClock.advanceTimeBy(400)
         set("waiting") { state.leaveReview() }

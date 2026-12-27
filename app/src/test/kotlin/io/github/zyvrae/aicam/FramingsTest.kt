@@ -44,6 +44,24 @@ class FramingsTest {
         assertTrue(best[0].good); assertEquals(1f, best[0].zoom)
     }
 
+    @Test fun `the phone alone always has an answer, also where nothing stands out`() {
+        /** Texture everywhere, more of it in one part. */
+        fun map(strong: Float, x: Float = .7f, y: Float = .6f): Interest {
+            val r = java.util.Random(4); val b = Bitmap.createBitmap(192, 256, Bitmap.Config.ARGB_8888)
+            for (v in 0 until 256) for (u in 0 until 192) { val near = kotlin.math.abs(u / 192f - x) < .28f && kotlin.math.abs(v / 256f - y) < .28f; val c = (120 + r.nextGaussian() * if (near) 10 * strong else 10f).toInt().coerceIn(0, 255); b.setPixel(u, v, android.graphics.Color.rgb(c, c, c)) }
+            return Interest.of(BitmapPixels(b))
+        }
+        val busy = Framings.alone(emptyList(), .75f, 4f, map(2.5f))
+        assertTrue("$busy", busy[0].let { !it.good && it.zoom > 1.1f && it.x > .5f && it.y > .5f && it.own && it.subject == null })
+        for (m in listOf(map(1f), null)) assertTrue(Framings.alone(emptyList(), .75f, 4f, m).single().good)
+        assertTrue("without zoom", Framings.alone(emptyList(), .75f, 1f, map(2.5f)).isNotEmpty())
+        // How often it only says "stay" on real pictures without people.
+        val all = PictureSet.entries.filterIndexed { i, _ -> i % 5 == 0 }.map { BitmapFactory.decodeFile(it.file.path) }
+        val own = all.map { b -> val k = 256f / maxOf(b.width, b.height); Framings.alone(emptyList(), b.width / b.height.toFloat(), 3f, Interest.of(BitmapPixels(Bitmap.createScaledBitmap(b, (b.width * k).toInt(), (b.height * k).toInt(), true)))) }
+        println("report own framing: ${own.count { !it[0].good }} of ${own.size} a framing, the others say stay")
+        assertTrue(own.none { it.isEmpty() })
+    }
+
     @Test fun `room lies where the subject looks`() {
         fun middle(facing: Int) = Framings.best(listOf(idea(.45f, .4f, .55f, .6f, Kind.Animal, facing = facing)), emptyList(), .75f, 4f, null)[0].let { (.5f - it.box()[0]) * it.zoom }
         assertTrue("${middle(-1)} ${middle(1)}", middle(-1) > .43f && middle(1) < .57f)
