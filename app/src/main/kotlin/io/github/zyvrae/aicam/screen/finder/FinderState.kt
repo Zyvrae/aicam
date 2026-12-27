@@ -77,6 +77,7 @@ import io.github.zyvrae.aicam.engine.Memory
 import io.github.zyvrae.aicam.engine.NotSaved
 import io.github.zyvrae.aicam.engine.PhotoStore
 import io.github.zyvrae.aicam.engine.Saved
+import io.github.zyvrae.aicam.engine.Shown
 import io.github.zyvrae.aicam.engine.Shapes
 import io.github.zyvrae.aicam.engine.fake.SampleScene
 import io.github.zyvrae.aicam.engine.fake.SceneHeight
@@ -937,6 +938,7 @@ class FinderState(
     fun change(frame: Frame, edit: Edit) {
         frames = frames.map { if (it.id == frame.id) it.copy(edit = edit) else it }
         val next = current(frame.id) ?: return
+        tapped = System.nanoTime()
         shot?.takeIf { it.frame?.id == frame.id }?.frame = next
         editJob?.cancel()
         editJob = scope.launch { delay(400); store?.change(next) }
@@ -944,6 +946,15 @@ class FinderState(
     private var editJob: Job? = null
 
     suspend fun show(frame: Frame, side: Int = 1080): Bitmap? = store?.show(frame, side)
+    suspend fun show(frame: Frame, side: Int, step: (Shown) -> Unit) { store?.show(frame, side, step) }
+    /** Nobody looks at photos any more. */
+    fun rest() { store?.rest() }
+
+    /** When a finish was last changed, or 0 once the first picture of it was seen. */
+    private var tapped = 0L
+    /** From the last change of a finish to its picture on the screen, in milliseconds, and what drew it. */
+    var change by mutableStateOf<Pair<Int, String>?>(null); private set
+    fun seen(by: String) { if (tapped != 0L) change = ((System.nanoTime() - tapped) / 1_000_000).toInt() to by; tapped = 0 }
     suspend fun original(frame: Frame, side: Int = 1080): Bitmap? = store?.original(frame, side)
 
     /** Saves the photo that failed, or takes a new one if the camera gave none. */
@@ -1003,7 +1014,7 @@ class FinderState(
             "${app.versionName} (${androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(app)})", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}", "Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.VERSION.SDK_INT})",
             camera?.capabilities, camera?.facts().orEmpty(), camera?.photo?.let { "${it.width} x ${it.height}" }, camera?.way, camera?.stats, lastFaces,
             "${c.screenWidthDp} x ${c.screenHeightDp} dp, text ${(c.fontScale * 100).roundToInt()}%", ears.let { if (it?.able != true) "none" else if (it.private) "on the phone" else "the phone's service" },
-            coachEngine?.last, camera?.lastError, camera?.source?.sizes, shapes.lines(),
+            coachEngine?.last, camera?.lastError, camera?.source?.sizes, shapes.lines(), change,
         )
     }
 

@@ -77,6 +77,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 - Sample scenes appear only without camera access. There the flip button steps through them, and tapping the Look name steps through rough colour changes. The real Looks and their carousel come with PR 3.
 - Photos from the camera wait in the app until the user saves them to `Pictures/AI Cam`, or go there at once if the setting says so. Their untouched originals and notes stay in the app's own storage (`Roll`). Photos of a sample scene stay in memory and say so. The gallery shows that album: swipe, share, delete, open in the phone's gallery.
 - Portrait shows the live picture and says what is missing. Night uses the phone's own night mode if it leaves the rest working, else merges several photos.
+- `assets/look.frag` and `Finish.look` draw the same thing: change both or none, then run the `FinishTest` tests and `node scripts/check-shader.cjs`.
 - Coach distances and hold time are tuned in the debug tools; defaults live in `CoachTuning`.
 
 ## Performance (target: 4 to 6 GB RAM, mid-range chip)

@@ -90,12 +90,12 @@ fun merged(film: Film): ByteArray? {
     } catch (e: OutOfMemoryError) { null }
 }
 
-/** Rows of a picture. Several threads may read at the same time. */
-class BitmapPixels(private val b: Bitmap) : Pixels {
+/** Rows of a picture, written into [to]. Several threads may read at the same time. */
+class BitmapPixels(private val b: Bitmap, private val to: Bitmap = b) : Pixels {
     override val width get() = b.width
     override val height get() = b.height
     override fun read(y: Int, rows: Int, into: IntArray) = b.getPixels(into, 0, width, 0, y, width, rows)
-    override fun write(y: Int, rows: Int, from: IntArray) = b.setPixels(from, 0, width, 0, y, width, rows)
+    override fun write(y: Int, rows: Int, from: IntArray) = to.setPixels(from, 0, width, 0, y, width, rows)
 }
 
 private fun develop(film: Film, cut: Rect, sample: Int): Bitmap? {

@@ -3,7 +3,7 @@ package io.github.zyvrae.aicam.engine
 /** What a friend can send when something is wrong with their phone. Only about the phone: no photo, no ID, nothing they said or scanned. */
 fun phoneReport(
     app: String, model: String, android: String, can: DeviceCapabilities?, facts: List<String>, photo: String?, way: String?, stats: CameraStats?,
-    faces: FaceFrame?, screen: String, speech: String, scan: ScanReport?, error: String?, sizes: String? = null, shapes: List<String> = emptyList(),
+    faces: FaceFrame?, screen: String, speech: String, scan: ScanReport?, error: String?, sizes: String? = null, shapes: List<String> = emptyList(), look: Pair<Int, String>? = null,
 ): String = buildList {
     add("AI Cam $app")
     add("Phone: $model, $android")
@@ -24,6 +24,7 @@ fun phoneReport(
     if (shapes.isEmpty()) add("Shape: not measured yet") else addAll(shapes)
     if (stats != null && stats.fps > 0) add("Live view: ${stats.size}, %.0f a second, ${stats.dropped} of ${stats.frames} missed".format(java.util.Locale.ROOT, stats.fps))
     if (faces != null) add("Face finder: ${faces.ms} ms")
+    if (look != null) add("Look change: ${look.first} ms, ${look.second}")
     add("Speech: $speech")
     addAll(facts)
     if (scan != null) add("Last scan: ${scan.answer}, ${scan.ms} ms${if (scan.errors.isEmpty()) "" else ", ${scan.errors}"}")

@@ -21,9 +21,14 @@ import java.io.IOException
  * over each other, and `about.json`. No other app can read them, and they are not part of any backup.
  */
 class Roll(private val folder: File, private val looks: () -> Looks, private val faces: (suspend (Bitmap) -> List<Float>)? = null) {
-    private class Desk(val key: String, val source: Bitmap, val recipe: Recipe)
-    /** The photo being looked at, so that a turn of a dial does not read it again. */
-    private var desk: Desk? = null
+    /** A photo being looked at. [made] is finished up to the Look, with [auto]; [small] is a quick copy of that. */
+    class Desk(val id: String, val side: Int, val source: Bitmap, val recipe: Recipe, val auto: Float, val made: Bitmap) {
+        val small: Bitmap by lazy { smaller(made, QuickSide) }
+    }
+    /** So that a new Look does not read and finish the photo again. The newest last. */
+    private val desks = ArrayDeque<Desk>()
+    /** What was decided for the last few photos. The saved photo gets the very same light and colours as the one on screen. */
+    private val judged = object : LinkedHashMap<String, Recipe>(16, .75f, true) { override fun removeEldestEntry(eldest: Map.Entry<String, Recipe>) = size > 12 }
 
     private fun at(id: String) = File(folder, id)
 
@@ -65,7 +70,7 @@ class Roll(private val folder: File, private val looks: () -> Looks, private val
     /** How many photos went in is known here first. */
     private fun Frame.known(o: JSONObject): Frame = o.getJSONObject("frame").getJSONObject("note").getInt("merged").let { if (it > note.merged) copy(note = note.copy(merged = it)) else this }
 
-    fun forget(id: String) { if (desk?.key?.startsWith("$id/") == true) desk = null; at(id).deleteRecursively() }
+    fun forget(id: String) { clear { it.id == id }; synchronized(judged) { judged.remove(id) }; at(id).deleteRecursively() }
 
     /** Only the newest originals of saved photos stay. */
     fun tidy() = all().filter { it.saved != null }.drop(KeptOriginals).forEach { forget(it.id) }
@@ -94,32 +99,57 @@ class Roll(private val folder: File, private val looks: () -> Looks, private val
         return develop(Film(jpeg, o.getInt("turn"), o.getBoolean("mirror")).apply { stretch = o.optDouble("stretch", 1.0).toFloat() }, o.getDouble("aspect").toFloat(), side)
     }
 
-    private suspend fun study(picture: Bitmap): Recipe {
+    /** Always decided on the same small copy, whatever size is shown or saved. */
+    private suspend fun judge(id: String): Recipe {
+        synchronized(judged) { judged[id] }?.let { return it }
+        val picture = picture(id, 600) ?: throw IOException("not readable")
+        val people = faces?.invoke(smaller(picture, 600)).orEmpty()
         val k = 400f / maxOf(picture.width, picture.height)
         val small = Bitmap.createScaledBitmap(picture, (picture.width * k).toInt().coerceAtLeast(8), (picture.height * k).toInt().coerceAtLeast(8), true)
-        val people = faces?.let { find ->
-            val q = 800f / maxOf(picture.width, picture.height)
-            find(if (q >= 1) picture else Bitmap.createScaledBitmap(picture, (picture.width * q).toInt().coerceAtLeast(8), (picture.height * q).toInt().coerceAtLeast(8), true))
-        }.orEmpty()
-        val (grain, crisp) = Finish.texture(BitmapPixels(picture))
-        return Finish.study(BitmapPixels(small), grain, crisp, people)
+        return Finish.study(BitmapPixels(small), 0f, 0f, people).also { synchronized(judged) { judged[id] = it } }
     }
 
-    suspend fun show(frame: Frame, side: Int): Bitmap? {
-        val key = "${frame.id}/$side"
-        val on = desk?.takeIf { it.key == key } ?: picture(frame.id, side)?.let { Desk(key, it, study(it)) }?.also { desk = it } ?: return null
-        // The one on the desk stays clean for the next change.
-        val copy = on.source.copy(Bitmap.Config.ARGB_8888, true) ?: return null
-        Finish.apply(BitmapPixels(copy), on.recipe, frame.edit, looks().table(frame.edit.look))
-        return copy
+    private suspend fun study(id: String, picture: Bitmap): Recipe = Finish.texture(BitmapPixels(picture)).let { (grain, crisp) -> judge(id).with(grain, crisp) }
+
+    private fun clear(which: (Desk) -> Boolean) = synchronized(desks) { desks.removeAll { which(it) }; Unit }
+    fun clear() = clear { true }
+
+    /** The photo as it lies ready, in this size, or in the nearest other one if [any]. Null if it has to be [lay]ed out first. */
+    fun ready(frame: Frame, side: Int, any: Boolean = false): Desk? = synchronized(desks) {
+        val mine = desks.filter { it.id == frame.id && (it.auto == frame.edit.auto || !frame.edit.on) }
+        mine.find { it.side == side } ?: if (any) mine.maxByOrNull { it.side } else null
+    }
+
+    /** Reads the photo and finishes it up to the Look. [quick] gets a small one first if only the strength of Auto changed. Null if it cannot be read, or if nobody waits for it any more. */
+    suspend fun lay(frame: Frame, side: Int, alive: () -> Boolean = { true }, quick: (suspend (Desk) -> Unit)? = null): Desk? {
+        ready(frame, side)?.let { return it }
+        val old = synchronized(desks) { desks.find { it.id == frame.id && it.side == side } }
+        val source = old?.source ?: picture(frame.id, side) ?: return null
+        val recipe = old?.recipe ?: study(frame.id, source)
+        fun desk(from: Bitmap): Desk {
+            val made = Bitmap.createBitmap(from.width, from.height, Bitmap.Config.ARGB_8888)
+            Finish.before(BitmapPixels(from, made), recipe, frame.edit, alive)
+            return Desk(frame.id, side, from, recipe, frame.edit.auto, made)
+        }
+        if (old != null && quick != null) quick(desk(smaller(source, QuickSide)))
+        if (!alive()) return null
+        val new = desk(source)
+        if (!alive()) return null
+        // Thumbnails are not kept. Of the sharpest size there is only one, as it takes a lot of memory.
+        if (side > QuickSide) synchronized(desks) {
+            desks.removeAll { it.id == frame.id && it.side == side || side > ScreenSide && it.side > ScreenSide }
+            desks.addLast(new)
+            while (desks.size > 3) desks.removeFirst()
+        }
+        return new
     }
 
     /** Every pixel, finished, and what was done. */
     suspend fun full(frame: Frame): Pair<Bitmap, List<Pair<String, String>>>? {
-        desk = null
+        clear { it.side > ScreenSide }
         val raw = picture(frame.id, null) ?: return null
         if (!frame.edit.on) return raw to emptyList()
-        val recipe = study(raw)
+        val recipe = study(frame.id, raw)
         val own = if (raw.isMutable && raw.config == Bitmap.Config.ARGB_8888) raw else raw.copy(Bitmap.Config.ARGB_8888, true).also { raw.recycle() }
         Finish.apply(BitmapPixels(own), recipe, frame.edit, looks().table(frame.edit.look))
         return own to recipe.told(frame.edit)
@@ -127,6 +157,13 @@ class Roll(private val folder: File, private val looks: () -> Looks, private val
 
     private companion object {
         const val About = "about.json"
+        const val QuickSide = 360
+        const val ScreenSide = 1080
+
+        fun smaller(b: Bitmap, side: Int): Bitmap {
+            val k = side.toFloat() / minOf(b.width, b.height)
+            return if (k >= 1) b else Bitmap.createScaledBitmap(b, (b.width * k).toInt().coerceAtLeast(1), (b.height * k).toInt().coerceAtLeast(1), true)
+        }
 
         fun write(e: Edit) = JSONObject().put("on", e.on).put("auto", e.auto.toDouble()).put("strength", e.strength.toDouble()).putOpt("look", e.look)
         fun edit(o: JSONObject) = Edit(o.getBoolean("on"), o.getDouble("auto").toFloat(), o.text("look"), o.getDouble("strength").toFloat())

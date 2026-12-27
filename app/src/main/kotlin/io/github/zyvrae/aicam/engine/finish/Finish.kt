@@ -9,16 +9,19 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
 
+/** A colour table with [side] points for each of red, green and blue. Red changes fastest. */
+class Cube(val side: Int, val values: FloatArray)
+
 /** Our ten Looks as colour tables, made by `scripts/looks.py`. The order is the file's. */
 class Looks(file: ByteArray) {
-    private val tables: List<FloatArray>
+    private val tables: List<Cube>
     init {
         val all = ByteBuffer.wrap(file).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
         val each = Side * Side * Side * 3
         require(all.remaining() == each * Names.size) { "not our Looks" }
-        tables = Names.indices.map { i -> FloatArray(each) { (all.get(i * each + it).toInt() and 0xFFFF) / 65535f } }
+        tables = Names.indices.map { i -> Cube(Side, FloatArray(each) { (all.get(i * each + it).toInt() and 0xFFFF) / 65535f }) }
     }
-    fun table(name: String?): FloatArray? = tables.getOrNull(Names.indexOf(name))
+    fun table(name: String?): Cube? = tables.getOrNull(Names.indexOf(name))
 
     companion object {
         const val Side = 17
@@ -46,6 +49,12 @@ class Recipe internal constructor(
     val contrast: Float, val colour: Float, val sharpen: Float,
     internal val base: Base,
 ) {
+    /** The same decisions for the same photo in another size, where grain and edges are not the same. */
+    fun with(grain: Float, crisp: Float) = Finish.noise(grain).let { n -> Recipe(grain, n, exposure, shadows, highlights, red, blue, black, contrast, colour, Finish.sharpen(crisp, n), base) }
+
+    /** How much edges are sharpened, and which differences are too small to be edges. */
+    fun edges(edit: Edit) = Edges(sharpen * edit.auto.coerceIn(0f, 1f), maxOf(grain, .6f) / 255f * (1.1f - .6f * noise * edit.auto.coerceIn(0f, 1f)))
+
     /** Every step that really changes the photo, in the order it is done, in plain words. */
     fun told(edit: Edit): List<Pair<String, String>> = if (!edit.on) emptyList() else buildList {
         val k = edit.auto
@@ -62,6 +71,8 @@ class Recipe internal constructor(
         part("Sharper", sharpen)
     }
 }
+
+class Edges(val sharp: Float, val core: Float)
 
 /** A small, soft copy of the light in a photo that keeps its edges: value = a x light + b. No halos come from it. */
 internal class Base(val w: Int, val h: Int, val a: FloatArray, val b: FloatArray)
@@ -150,10 +161,12 @@ object Finish {
         }
         val grey = vivid < .03f
         val colour = if (grey) 0f else ((.42f - vivid) * .55f + .05f).coerceIn(.03f, .2f) * (if (people) .65f else 1f)
-        val noise = ((grain - 1.3f) / 4.5f).coerceIn(0f, 1f)
-        val sharpen = (.62f * (1 - (crisp - .16f) / .3f).coerceIn(.15f, 1f) * (1 - noise * .8f)).coerceIn(0f, .62f)
-        return Recipe(grain, noise, ev, shadows, highlights, red, blue, black, contrast, colour, sharpen, base(y, w, h))
+        val noise = noise(grain)
+        return Recipe(grain, noise, ev, shadows, highlights, red, blue, black, contrast, colour, sharpen(crisp, noise), base(y, w, h))
     }
+
+    internal fun noise(grain: Float) = ((grain - 1.3f) / 4.5f).coerceIn(0f, 1f)
+    internal fun sharpen(crisp: Float, noise: Float) = (.62f * (1 - (crisp - .16f) / .3f).coerceIn(.15f, 1f) * (1 - noise * .8f)).coerceIn(0f, .62f)
 
     /** Guided filter by the light itself (He, Sun and Tang), on the small copy. */
     private fun base(y: FloatArray, w: Int, h: Int): Base {
@@ -197,18 +210,23 @@ object Finish {
 
     private const val Margin = 8
 
-    /** Finishes [p] in place. */
-    fun apply(p: Pixels, r: Recipe, edit: Edit, look: FloatArray?) {
+    /** Finishes [p] in place: everything up to the Look, then the Look and the edges. */
+    fun apply(p: Pixels, r: Recipe, edit: Edit, look: Cube?) {
         if (!edit.on) return
+        before(p, r, edit)
+        look(p, look, edit.strength, r.edges(edit))
+    }
+
+    /** Noise, light and colour. The result does not depend on the Look, so it is kept while Looks are tried. */
+    fun before(p: Pixels, r: Recipe, edit: Edit, alive: () -> Boolean = { true }) {
         val k = edit.auto.coerceIn(0f, 1f)
         val curve = curve(r, k)
         val w = p.width; val h = p.height
         val red = 1 + (r.red - 1) * k; val blue = 1 + (r.blue - 1) * k
         val lift = r.shadows * k * 1.9f; val hold = r.highlights * k * 1.2f; val vivid = r.colour * k
-        val sharp = r.sharpen * k; val noise = r.noise * k
-        val much = if (look == null) 0f else edit.strength.coerceIn(0f, 1f)
+        val noise = r.noise * k
         val base = r.base
-        inStrips(p, 128, Margin) { top, rows, from, src ->
+        inStrips(p, 128, Margin, alive) { top, rows, from, src ->
             val n = src.size; val tall = n / w
             val cr = FloatArray(n); val cg = FloatArray(n); val cb = FloatArray(n)
             for (i in 0 until n) { val c = src[i]; cr[i] = (c shr 16 and 255) / 255f; cg[i] = (c shr 8 and 255) / 255f; cb[i] = (c and 255) / 255f }
@@ -247,25 +265,45 @@ object Finish {
                     cr[i] = a.coerceIn(0f, 1f); cg[i] = b.coerceIn(0f, 1f); cb[i] = c.coerceIn(0f, 1f)
                 }
             }
+            val out = IntArray(rows * w)
+            val skip = top - from
+            for (j in 0 until rows) for (x in 0 until w) { val i = (j + skip) * w + x; out[j * w + x] = colour(cr[i], cg[i], cb[i], dither(x, top + j, 0x5bd1e995)) }
+            out
+        }
+    }
+
+    /** The Look, and crisp edges last. `assets/look.frag` does the same on the graphics chip: change both or none. */
+    fun look(p: Pixels, look: Cube?, strength: Float, edges: Edges, alive: () -> Boolean = { true }) {
+        val much = if (look == null) 0f else strength.coerceIn(0f, 1f)
+        val w = p.width
+        if (much <= 0 && edges.sharp <= .01f) return
+        inStrips(p, 128, 2, alive) { top, rows, from, src ->
+            val n = src.size; val tall = n / w
+            val cr = FloatArray(n); val cg = FloatArray(n); val cb = FloatArray(n)
+            for (i in 0 until n) { val c = src[i]; cr[i] = (c shr 16 and 255) / 255f; cg[i] = (c shr 8 and 255) / 255f; cb[i] = (c and 255) / 255f }
             if (look != null && much > 0) through(look, much, cr, cg, cb)
             val out = IntArray(rows * w)
             val skip = top - from
-            val y = if (sharp > .01f) FloatArray(n) { R * cr[it] + G * cg[it] + B * cb[it] } else null
-            val core = r.grain / 255f * (1.1f - .6f * noise)
-            var seed = top * 7919 + 12345
+            val y = if (edges.sharp > .01f) FloatArray(n) { R * cr[it] + G * cg[it] + B * cb[it] } else null
             for (j in 0 until rows) for (x in 0 until w) {
                 val i = (j + skip) * w + x
-                val more = if (y == null) 0f else crisper(y, i, x, j + skip, w, tall, sharp, core)
-                // A trace of grain smaller than one step keeps smooth skies from showing bands.
-                seed = seed * 1103515245 + 12345; val d1 = (seed ushr 16 and 1023) / 1023f
-                seed = seed * 1103515245 + 12345; val d2 = (seed ushr 16 and 1023) / 1023f
-                val dither = .5f + (d1 - d2) * .5f
-                val a = ((cr[i] + more) * 255 + dither).toInt().coerceIn(0, 255); val b = ((cg[i] + more) * 255 + dither).toInt().coerceIn(0, 255); val c = ((cb[i] + more) * 255 + dither).toInt().coerceIn(0, 255)
-                out[j * w + x] = -0x1000000 or (a shl 16) or (b shl 8) or c
+                val more = if (y == null) 0f else crisper(y, i, x, j + skip, w, tall, edges.sharp, edges.core)
+                out[j * w + x] = colour(cr[i] + more, cg[i] + more, cb[i] + more, dither(x, top + j, 0))
             }
             out
         }
     }
+
+    /** A trace of grain smaller than one step keeps smooth skies from showing bands. It depends on the place only, so every way to draw a photo gives the same. */
+    private fun dither(x: Int, y: Int, salt: Int): Float {
+        var h = x * 374761393 + y * 668265263 + salt
+        h = (h xor (h ushr 13)) * 1274126177
+        h = h xor (h ushr 16)
+        return .5f + ((h and 1023) - (h ushr 10 and 1023)) / 1023f * .5f
+    }
+
+    private fun colour(r: Float, g: Float, b: Float, d: Float) =
+        -0x1000000 or ((r * 255 + d).toInt().coerceIn(0, 255) shl 16) or ((g * 255 + d).toInt().coerceIn(0, 255) shl 8) or (b * 255 + d).toInt().coerceIn(0, 255)
 
     /** What to add for a crisper edge. Never past the brightest and darkest neighbour by more than a hair, so no halo appears. */
     private fun crisper(y: FloatArray, i: Int, x: Int, j: Int, w: Int, h: Int, much: Float, core: Float): Float {
@@ -333,8 +371,8 @@ object Finish {
     }
 
     /** The Look: every colour is found between eight of the table's. */
-    private fun through(t: FloatArray, much: Float, r: FloatArray, g: FloatArray, b: FloatArray) {
-        val m = Looks.Side - 1; val sy = Looks.Side * 3; val sz = Looks.Side * sy
+    private fun through(cube: Cube, much: Float, r: FloatArray, g: FloatArray, b: FloatArray) {
+        val t = cube.values; val m = cube.side - 1; val sy = cube.side * 3; val sz = cube.side * sy
         for (i in r.indices) {
             val x = r[i] * m; val y = g[i] * m; val z = b[i] * m
             val x0 = min(x.toInt(), m - 1); val y0 = min(y.toInt(), m - 1); val z0 = min(z.toInt(), m - 1)

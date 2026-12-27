@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -99,6 +101,7 @@ fun GalleryScreen(state: FinderState) {
     var panel by remember { mutableStateOf<Panel?>(null) }
     var menu by remember { mutableStateOf(false) }
     var why by remember { mutableStateOf(false) }
+    DisposableEffect(state) { onDispose(state::rest) }
     BackHandler { if (why) why = false else if (menu) menu = false else state.viewing = false }
     LaunchedEffect(pager.currentPage) { menu = false; why = false }
     val scope = rememberCoroutineScope()
@@ -173,12 +176,23 @@ private fun Picture(item: Item, state: FinderState, active: Boolean) {
     val closer = remember { Closer() }
     var held by remember { mutableStateOf(false) }
     // Three states: being read, read, and gone. A new finish replaces the old one only when it is there.
-    val full by produceState<Result<ImageBitmap?>?>(null, item.frame?.edit, item.saved, closer.near) {
+    val latest by rememberUpdatedState(item)
+    var drawnBy by remember { mutableStateOf("") }
+    // A new save writes the same picture again, so only a photo without its original depends on it.
+    val full by produceState<Result<ImageBitmap?>?>(null, item.frame?.id ?: item.saved, closer.near) {
         // Every pixel the screen can use, once someone looks closely.
         val side = if (closer.near) 2400 else 1080
-        value = Result.success((item.frame?.let { state.show(it, side) } ?: item.saved?.let { state.open(it, side) })?.asImageBitmap())
+        if (latest.frame == null) value = Result.success(latest.saved?.let { state.open(it, side) }?.asImageBitmap())
+        else snapshotFlow { latest.frame?.edit }.collectLatest { edit ->
+            val frame = latest.frame?.copy(edit = edit ?: return@collectLatest) ?: return@collectLatest
+            var some = false
+            state.show(frame, side) { value = Result.success(it.picture.asImageBitmap()); drawnBy = it.by; some = true }
+            if (!some && value == null) value = Result.success(null)
+        }
     }
     val untouched by produceState<ImageBitmap?>(null, item.frame?.id, held) { if (held && value == null) value = item.frame?.let { state.original(it) }?.asImageBitmap() }
+    // It is on the glass when the frame after the one that draws it begins.
+    LaunchedEffect(full) { if (drawnBy != "") { withFrameNanos { }; withFrameNanos { }; state.seen(drawnBy) } }
     val picture = full?.getOrNull()
     Box(Modifier.fillMaxSize(), Alignment.Center) {
         if (picture != null) {
@@ -194,7 +208,7 @@ private fun Finishing(state: FinderState, frame: Frame, open: Panel?, onOpen: (P
     val edit = frame.edit
     val latest by rememberUpdatedState(frame)
     when (open) {
-        Panel.Auto -> PercentDial("Auto", frame.id, edit.auto) { state.change(latest, latest.edit.copy(on = true, auto = it)) }
+        Panel.Auto -> PercentDial("Auto", frame.id, edit.auto, wait = 120) { state.change(latest, latest.edit.copy(on = true, auto = it)) }
         Panel.Look -> {
             if (edit.look != null) PercentDial("Look", frame.id + edit.look, edit.strength) { state.change(latest, latest.edit.copy(on = true, strength = it)) }
             PeekStrip(listOf(None) + Looks.Names, edit.look ?: None, { it }, { name -> state.change(latest, latest.edit.copy(on = true, look = name.takeIf { it != None })) })
@@ -212,10 +226,10 @@ private fun Finishing(state: FinderState, frame: Frame, open: Panel?, onOpen: (P
 private const val None = "No Look"
 
 @Composable
-private fun PercentDial(name: String, id: String, value: Float, onChange: (Float) -> Unit) {
+private fun PercentDial(name: String, id: String, value: Float, wait: Long = 0, onChange: (Float) -> Unit) {
     val ring = remember(name, id) { RingState(RingSpec.percent(name, (value * 100).roundToInt())) }
     val change by rememberUpdatedState(onChange)
-    LaunchedEffect(ring) { snapshotFlow { ring.detent }.drop(1).collectLatest { delay(120); change(it / 20f) } }
+    LaunchedEffect(ring) { snapshotFlow { ring.detent }.drop(1).collectLatest { delay(wait); change(it / 20f) } }
     DotNumber(ring.text, "${ring.text} percent", instant = { ring.moving })
     Ring(ring, Modifier.padding(top = 4.dp))
 }

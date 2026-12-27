@@ -24,9 +24,9 @@ internal inline fun parallel(n: Int, crossinline work: (Int) -> Unit) = IntStrea
 
 /**
  * Works on a photo in strips, in place and on all cores. [work] gets its rows with up to [margin] more above and below, as they
- * were before anything was written: (top row, rows, first row it was given, the rows given) and returns the new rows.
+ * were before anything was written. Once [alive] says no, the rest is left: (top row, rows, first row it was given, the rows given) and returns the new rows.
  */
-internal fun inStrips(p: Pixels, strip: Int, margin: Int, work: (Int, Int, Int, IntArray) -> IntArray) {
+internal fun inStrips(p: Pixels, strip: Int, margin: Int, alive: () -> Boolean = { true }, work: (Int, Int, Int, IntArray) -> IntArray) {
     val w = p.width; val h = p.height
     val n = (h + strip - 1) / strip
     fun bounds(s: Int): IntArray { val top = s * strip; val end = min(h, top + strip); return intArrayOf(top, end, max(0, top - margin), min(h, end + margin)) }
@@ -34,6 +34,7 @@ internal fun inStrips(p: Pixels, strip: Int, margin: Int, work: (Int, Int, Int, 
     val above = Array(n) { s -> bounds(s).let { (top, _, from, _) -> IntArray((top - from) * w).also { if (top > from) p.read(from, top - from, it) } } }
     val below = Array(n) { s -> bounds(s).let { (_, end, _, to) -> IntArray((to - end) * w).also { if (to > end) p.read(end, to - end, it) } } }
     parallel(n) { s ->
+        if (!alive()) return@parallel
         val (top, end, from, to) = bounds(s)
         val own = IntArray((end - top) * w).also { p.read(top, end - top, it) }
         val all = IntArray((to - from) * w)

@@ -51,6 +51,9 @@ sealed interface KeepResult
 data class Keep(val frame: Frame) : KeepResult
 data class NoKeep(val reason: NotSaved) : KeepResult
 
+/** A picture on its way to the screen, and what drew it, in plain words. */
+class Shown(val picture: Bitmap, val by: String)
+
 interface PhotoStore {
     /** Puts the original into the app's own storage at once, cut later to [aspect] (width / height). Finishes even if the caller goes away. */
     suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult
@@ -58,6 +61,10 @@ interface PhotoStore {
     suspend fun frames(): List<Frame>
     /** The photo finished with [Frame.edit], its short side near [side] pixels. Null if it cannot be read. */
     suspend fun show(frame: Frame, side: Int): Bitmap?
+    /** The same for a photo being looked at: [step] gets a quick picture as soon as there is one, then the sharp one. */
+    suspend fun show(frame: Frame, side: Int, step: (Shown) -> Unit) { show(frame, side)?.let { step(Shown(it, "ready")) } }
+    /** Nobody looks at photos any more, so the memory for it can go. */
+    fun rest() {}
     /** As the camera gave it, only cut and turned. */
     suspend fun original(frame: Frame, side: Int): Bitmap?
     /** Remembers [Frame.edit]. */
