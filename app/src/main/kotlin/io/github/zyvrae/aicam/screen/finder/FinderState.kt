@@ -402,11 +402,10 @@ class FinderState(
     }
 
     /** Whether this phone's pictures come out in the right shape. */
-    private val shapes = Shapes({ memory.shapes }) { memory.shapes = it }
+    private val shapes = Shapes({ memory.shapes }, { memory.shapes = it }, { memory.ownShapes }) { memory.ownShapes = it }
     /** How long things take on this phone, for the phone report. */
     val times = Times()
     init {
-        camera?.shapes = shapes
         store?.times = times
         store?.open = { review ?: looking.takeIf { viewing } }
         store?.shooting = { shooting }
@@ -436,25 +435,26 @@ class FinderState(
         shapeAsked = now()
         val s = camera?.source ?: return
         val v = liveShape.wide() ?: return
-        shapes.liveIs(s.camera, s.setup, if (viewSize.width <= viewSize.height) v else 1 / v)
+        shapes.liveIs(s.camera, s.setup, Shapes.turned(v, viewSize.width <= viewSize.height))
         watchShape()
-        if (v != 1f) refit()
+        scope.launch { settle() }
     }
     private var shapeAsked = 0L
 
     /**
-     * Proves that photos come out in the right shape before the user needs one: a test photo beside the live picture, again and again
-     * until it is sure, for each camera, setup and lens in use. No test photo is ever kept or shown.
+     * Finds out whether photos come out in the right shape before the user needs one: a test photo beside the live picture, again and again
+     * until it is sure, for each camera, setup and lens in use. No test photo is ever kept or shown, and the camera never starts again for it.
      */
     suspend fun prove() {
         val c = camera ?: return
         var tries = 0; var last: String? = null
         while (true) {
             val s = c.source
-            val known = s == null || shapes.proven(s) != null
+            // Photos that are as wide as the live picture wait for the turning of the phone. More of them would not help.
+            val known = s == null || shapes.proven(s) != null || shapes.alike(shapes.name(s))
             val here = s?.let { "${it.camera}|${it.setup}|${it.lens}" }
             if (here != last) { last = here; tries = 0 }
-            if (frames.any { it.note.shape?.waits != null }) settle()
+            if (frames.any { it.note.shape?.waits == true }) settle()
             if (known || !live || c.status != CameraStatus.Running || viewing || settings || taking > 0 || countdown > 0 || recording || coach.active && !coach.phase.tracking) { delay(if (known) 1_000 else 300); continue }
             // A plain wall proves nothing, so the pauses get longer. A new view helps more than another photo of the same.
             delay(minOf(250L + tries * 350L, 5_000L))
@@ -464,32 +464,97 @@ class FinderState(
             val from = film?.from ?: continue
             withContext(Dispatchers.Default) { shapes.judge(outline(film), film.seen, from) }
             settle()
-            refit()
         }
     }
 
     /** Photos that were taken before their shape was known get it now. */
     private suspend fun settle() {
-        for (f in frames.filter { it.note.shape?.waits != null && it.id !in working && it.id !in saving }) {
-            val next = shaped(f) ?: continue
-            if (next.raw) finish(f.id, shot?.takeIf { it.frame?.id == f.id })
+        for (f in frames.filter { it.note.shape?.waits == true && it.id !in working && it.id !in saving }) {
+            val next = shaped(f)
+            if (next != null) {
+                if (next.raw) finish(f.id, shot?.takeIf { it.frame?.id == f.id })
+                renew(f, next)
+            }
             // The copy in the gallery had the wrong shape.
-            if (next.raw && f.saved != null || saveAll && f.saved == null) current(f.id)?.let(::save)
+            current(f.id)?.let { c -> if (f.saved != null && next != null && next.note.shape?.stretch != f.note.shape?.stretch || saveAll && f.saved == null && settled(c)) save(c) }
         }
     }
 
     /** The photo with its true shape, or null if that is still not known. */
     private suspend fun shaped(f: Frame): Frame? {
-        val was = f.note.shape ?: return null
-        val v = shapes.proven(was.waits ?: return null, aspectOf(f)) ?: return null
-        val next = store?.reshape(f, Shape(v, null, true, was.sizes)) ?: return null
+        val was = f.note.shape?.takeIf { it.waits } ?: return null
+        val name = was.from ?: return null
+        val v = shapes.proven(name, f.note.upright) ?: return null
+        return reshape(f, Shape(v, null, true, was.sizes, name, chosen = shapes.chosen(name) != null))
+    }
+    private suspend fun reshape(f: Frame, to: Shape): Frame? {
+        val next = store?.reshape(f, to) ?: return null
         frames = frames.map { if (it.id == f.id) next else it }
+        shot?.takeIf { it.frame?.id == f.id }?.frame = next
         return next
     }
-    private fun aspectOf(f: Frame) = f.note.upright
 
-    /** Other sizes, if those in use are stretched. Never while a photo is being taken. */
-    private fun refit() { if (taking == 0 && countdown == 0 && !recording && !coach.active) camera?.refit() }
+    /** Good enough for the phone's gallery without a question. A shape that may still turn out wrong waits, unless this phone has no way to tell. */
+    private fun settled(f: Frame) = f.note.shape.let { s -> s?.waits != true || !capabilities.gyroscope && s.from?.let(shapes::alike) == true }
+
+    /** The picture on the screen follows a new shape. */
+    private suspend fun renew(before: Frame, now: Frame) {
+        if (before.note.shape?.stretch == now.note.shape?.stretch) return
+        val s = shot?.takeIf { it.frame?.id == now.id } ?: return
+        store?.show(current(now.id) ?: return, ThumbSide)?.let { s.picture = it.asImageBitmap() }
+    }
+
+    // ---- "Photo shape", if the measuring is ever wrong ----
+
+    /** The camera and lens a photo came from. Photos from before build 10 did not write it down, but their zoom tells. */
+    private fun cameraOf(f: Frame): String = f.note.shape?.from ?: run {
+        val front = f.note.lens == "front camera"
+        val mode = f.note.way.orEmpty().let { w -> if ("HDR" in w) " hdr" else if ("Night" in w) " night" else if ("Auto" in w) " auto" else "" }
+        val lens = if (front) null else capabilities.lenses.sorted().lastOrNull { it <= f.note.zoom * 1.02f }
+        "${if (front) "front" else "back"}$mode||${"%.1fx".format(java.util.Locale.ROOT, lens ?: 1f)}"
+    }
+    private fun sameCamera(a: String, b: String) = a.substringBefore('|') == b.substringBefore('|') && a.substringAfterLast('|') == b.substringAfterLast('|')
+
+    /** Goes up with every choice, as what was chosen lies elsewhere. */
+    private var choices by mutableStateOf(0)
+    /** How much too wide the user says photos like [f] are, as [f] is held, or null if they said nothing. */
+    fun chosenShape(f: Frame): Float? { choices; return shapes.chosen(cameraOf(f))?.let { Shapes.turned(it, f.note.upright) } }
+
+    /**
+     * The user says how much too wide [f] came out of the camera, or takes that back with null. It counts from now on for that camera and lens, for
+     * all their photos that are not saved, and for [f] itself.
+     */
+    fun chooseShape(f: Frame, v: Float?) {
+        val camera = cameraOf(f)
+        shapes.choose(camera, v?.let { Shapes.turned(it, f.note.upright) })
+        val turn = ++choices
+        scope.launch {
+            for (id in frames.filter { it.id == f.id || it.saved == null && sameCamera(cameraOf(it), camera) }.map { it.id }) {
+                // One that is being finished or saved right now comes after that.
+                working[id]?.join()
+                while (id in saving) delay(50)
+                if (turn != choices) return@launch
+                val one = current(id) ?: continue
+                val was = one.note.shape
+                val to = shapes.proven(camera, one.note.upright)
+                val next = reshape(one, Shape(to ?: 1f, was?.measured, to != null, was?.sizes, was?.from, to == null && was?.from != null, shapes.chosen(camera) != null)) ?: continue
+                renew(one, next)
+                if (next.raw) { val done = Job(); working[id] = done; try { finish(id, shot?.takeIf { it.frame?.id == id }) } finally { working -= id; done.complete() } }
+            }
+        }
+    }
+    /** The photo exactly as wide as the camera sent it, to choose by. */
+    suspend fun unshaped(f: Frame, side: Int): Bitmap? = store?.original(f, side)?.let { b ->
+        val s = current(f.id)?.note?.shape?.stretch ?: 1f
+        // By height, so that all three choices are equally high.
+        if (s == 1f) b else Bitmap.createScaledBitmap(b, (b.width * s).roundToInt().coerceAtLeast(1), b.height, true)
+    }
+    /** The photo to choose by in the settings: the newest one that still has its original. */
+    val sampleOfShape: Frame? get() = frames.firstOrNull { it.saved == null } ?: frames.firstOrNull()
+    fun cameraName(f: Frame): String = cameraOf(f).let { n ->
+        val c = n.substringBefore('|'); val lens = n.substringAfterLast('|')
+        c.substringBefore(' ') + " camera" + (if (c.endsWith("hdr")) " with HDR" else if (c.endsWith("night")) " in Night" else if (c.endsWith("auto")) " with the phone's own processing" else "") + (if (c.startsWith("front")) "" else if (lens.startsWith("no.")) ", lens $lens" else ", $lens lens")
+    }
 
     private fun zoomRing() = RingState(RingSpec.zoom(capabilities.zoomMarks, capabilities.maxZoom))
 
@@ -993,7 +1058,7 @@ class FinderState(
             rest?.await()
             // Only now: letting go earlier would zoom out before the pictures are taken.
             if (coached && !coach.active) relax()
-        } finally { taking--; shooting = taking > 0; refit() } }
+        } finally { taking--; shooting = taking > 0 } }
     }
 
     /** Each photo taken has a number, so that a new one ends the burst of the one before. */
@@ -1040,11 +1105,14 @@ class FinderState(
     private suspend fun keep(film: Film?, rest: Deferred<List<More>>, shape: Float, shot: Shot?, edit: Edit, note: Note, pressed: Long) {
         val from = store
         fun time() = now() - pressed
-        // Before anything else, as everything after it needs the true shape.
-        val measured = film?.from?.let { s -> withContext(Dispatchers.Default) { shapes.judge(outline(film), film.seen, s) } }
-        if (measured != null) { film.stretch = measured.stretch; refit() }
+        // In the shape that is known already. Looking whether this photo says the same must not keep anyone waiting.
+        val known = film?.from?.let { shapes.known(it, shape <= 1f) }
+        if (known != null) film.stretch = known.stretch
+        // The newest is on screen at once. Of photos in a row the earlier ones are not worth reading twice.
+        fun newest() = this.shot === shot || shot == null
+        val quick = if (film == null || !newest()) null else scope.async { from?.quick(film, shape, ThumbSide) }
         val written = now()
-        val result = if (film == null) NoKeep(NotSaved.NoPicture) else from?.keep(film, shape, edit, note.copy(shape = measured, upright = shape <= 1f)) ?: NoKeep(NotSaved.Other)
+        val result = if (film == null) NoKeep(NotSaved.NoPicture) else from?.keep(film, shape, edit, note.copy(shape = known, upright = shape <= 1f)) ?: NoKeep(NotSaved.Other)
         times.note(Times.Written, now() - written)
         if (result is NoKeep) {
             shot?.kept = Kept.Failed
@@ -1056,8 +1124,7 @@ class FinderState(
         try {
             frames = listOf(frame) + frames
             shot?.frame = frame
-            // The newest is on screen at once. Of photos in a row the earlier ones are not worth reading twice.
-            val ready = if (this.shot === shot || shot == null) from!!.show(frame, ThumbSide) else null
+            val ready = quick?.await() ?: if (newest()) from!!.show(frame, ThumbSide) else null
             if (ready != null) { shot?.picture = ready.asImageBitmap(); times.note(Times.Seen, time()) }
             if (shot?.kept == Kept.Finishing && !saveAll) shot.kept = Kept.Waiting
             when {
@@ -1068,30 +1135,34 @@ class FinderState(
                 taking > 1 || shot == null || this.shot !== shot || viewing || settings || ready == null || frame.id in gone -> Unit
                 else -> review = frame.id
             }
+            // While the others are being taken there is time for a look at its shape.
+            val measured = film!!.from?.let { s -> withContext(Dispatchers.Default) { shapes.judge(outline(film), film.seen, s) } }
             val more = rest.await()
             if (more.isNotEmpty()) from!!.add(frame, more)
-            // Its shape is being proven right now. Finishing it in a wrong one would be work for nothing.
-            var waited = 0
-            while (current(frame.id)?.let { it.note.shape?.waits != null && shaped(it) == null } == true && waited++ < 40) delay(150)
-            finish(frame.id, shot)
+            if (measured != null && measured != known) current(frame.id)?.let { f -> reshape(f, measured)?.let { if (it.note.shape?.stretch != known?.stretch && newest()) renew(f, it) } }
+            // Finished in the size of the screen first, which is what everybody waits for.
+            val shown = newest() && from!!.preview(current(frame.id) ?: return)
+            if (shown && (newest() || review == frame.id)) { from!!.show(current(frame.id) ?: return, ThumbSide)?.let { p -> shot?.picture = p.asImageBitmap() }; times.note(Times.Ready, time()) }
+            finish(frame.id, shot, shown)
+            if (!shown) times.note(Times.Ready, time())
             if (autoLook && edit.look == null) from!!.gentle(current(frame.id) ?: return)?.let { name -> current(frame.id)?.takeIf { it.edit.look == null }?.let { change(it, it.edit.copy(look = name, strength = LookBook.AutoStrength)) } }
-            times.note(Times.Ready, time())
+            times.note(Times.Full, time())
         } finally { working -= frame.id; doing -= frame.id; done.complete() }
         // One whose shape nobody knows stays in the app until it is known.
-        if (saveAll) current(frame.id)?.takeIf { it.note.shape?.waits == null }?.let(::save)
+        if (saveAll) current(frame.id)?.takeIf(::settled)?.let(::save)
     }
 
     private fun note(id: String, change: (Note) -> Note) { frames = frames.map { if (it.id == id) it.copy(note = change(it.note)) else it } }
 
     /** Merges and cleans a photo while the first of it is already on screen. */
-    private suspend fun finish(id: String, shot: Shot?) {
+    private suspend fun finish(id: String, shot: Shot?, shown: Boolean = false) {
         val from = store ?: return
         val got = from.finish(current(id) ?: return)
         // Deleted in the meantime, or changed: then only what is new here counts.
         val now = current(id) ?: return
         val next = now.copy(note = now.note.copy(merged = got.frame.note.merged, left = got.frame.note.left, grain = got.frame.note.grain), width = got.frame.width, height = got.frame.height, raw = false)
         frames = frames.map { if (it.id == id) next else it }
-        if (shot?.frame?.id == id) { shot.frame = next; if (this.shot === shot || review == id) from.show(next, ThumbSide)?.let { shot.picture = it.asImageBitmap() } }
+        if (shot?.frame?.id == id) { shot.frame = next; if (!shown && (this.shot === shot || review == id)) from.show(next, ThumbSide)?.let { shot.picture = it.asImageBitmap() } }
     }
 
     /** Goes on with what was left undone when the app was closed. */

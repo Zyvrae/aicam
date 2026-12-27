@@ -76,7 +76,6 @@ import io.github.zyvrae.aicam.engine.Held
 import io.github.zyvrae.aicam.engine.LongLens
 import io.github.zyvrae.aicam.engine.LumaGrid
 import io.github.zyvrae.aicam.engine.Manual
-import io.github.zyvrae.aicam.engine.Shapes
 import io.github.zyvrae.aicam.engine.Source
 import io.github.zyvrae.aicam.engine.compared
 import io.github.zyvrae.aicam.engine.ManualControls
@@ -152,54 +151,24 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
 
     /** Only a mode that lets us go on looking for faces. */
     private fun pick(): Int? = own?.let { m ->
-        enhanceModes(kind).firstOrNull { (front to it) !in broken && !squeezed(it) && runCatching { m.isExtensionAvailable(selector(), it) && m.isImageAnalysisSupported(selector(), it) }.getOrDefault(false) }
-    }
-
-    /** Every way to use the phone's own mode [m] gives stretched photos, and the plain camera has one that does not. */
-    private fun squeezed(m: Int): Boolean {
-        val s = shapes ?: return false
-        val setups = plans().map { it.name }
-        return s.hopeless(called(m), setups) && !s.hopeless(called(null), setups)
+        enhanceModes(kind).firstOrNull { (front to it) !in broken && runCatching { m.isExtensionAvailable(selector(), it) && m.isImageAnalysisSupported(selector(), it) }.getOrDefault(false) }
     }
 
     // ---- The right shape ----
 
-    override var shapes: Shapes? = null
+    // The sizes never change because of a photo's shape: starting the camera again makes the live view black. A stretched photo is corrected.
     private var origin: Source? = null
     override val source get() = origin?.copy(lens = lens())
     @Volatile override var outlines: ((LumaGrid) -> Unit)? = null
-    private var plan: Plan? = null
     /** The lens at work inside a camera of several, if the phone says so. */
     @Volatile private var inside: String? = null
     private var zoomedTo = 1f
 
-    /** Sizes to ask for. Null is the largest there is. */
-    private class Plan(val still: Size?, val live: Size, val eye: Size) { val name = "photo ${still ?: "largest"}, live $live, $eye" }
-
-    /** The best first. The others only matter on a phone that stretches: what goes wrong there depends on which sizes run side by side. */
-    private fun plans(): List<Plan> {
-        val all = runCatching {
-            Camera2CameraInfo.from(provider!!.getCameraInfo(selector())).getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                ?.getOutputSizes(android.graphics.ImageFormat.JPEG)?.map { it.width to it.height }
-        }.getOrNull().orEmpty()
-        val live = Size(1440, 1080); val eye = Size(1280, 960); val small = Size(640, 480)
-        val next = nextSizes(all).map { Size(it.first, it.second) }
-        return listOf(Plan(null, live, eye), Plan(null, live, small)) + next.take(2).flatMap { listOf(Plan(it, live, eye), Plan(it, Size(1280, 960), small)) }
-    }
+    private val liveSize = Size(1440, 1080)
+    private val eyeSize = Size(1280, 960)
+    private val setup = "photo largest, live $liveSize, $eyeSize"
 
     private fun called(m: Int?) = (if (front) "front" else "back") + when (m) { null -> ""; ExtensionMode.AUTO -> " auto"; ExtensionMode.HDR -> " hdr"; ExtensionMode.NIGHT -> " night"; else -> " own $m" }
-
-    private fun planned(m: Int?): Plan {
-        val all = plans()
-        val name = shapes?.choose(called(m), all.map { it.name })
-        return all.firstOrNull { it.name == name } ?: all[0]
-    }
-
-    override fun refit() {
-        if (camera == null) return
-        val m = pick()
-        if (m != mode || planned(m).name != plan?.name) bind()
-    }
 
     private fun lens(): String = inside ?: capabilities?.lenses.orEmpty().sorted().lastOrNull { it <= zoomedTo * 1.02f }.let { "%.1fx".format(java.util.Locale.ROOT, it ?: 1f) }
 
@@ -314,8 +283,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         counter.reset()
         val extra = pick()
         mode = extra
-        val sizes = planned(extra)
-        plan = sizes; origin = null; inside = null
+        origin = null; inside = null
         worker.execute { recent.clear() }
         seenFrame = false
         session++
@@ -324,7 +292,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         fun size(w: Int, h: Int) = ResolutionSelector.Builder().setAspectRatioStrategy(shape).setResolutionStrategy(
             ResolutionStrategy(Size(w, h), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER),
         ).build()
-        val builder = Preview.Builder().setResolutionSelector(size(sizes.live.width, sizes.live.height))
+        val builder = Preview.Builder().setResolutionSelector(size(liveSize.width, liveSize.height))
         Camera2Interop.Extender(builder).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
                 if (compareFaces) theirs = result.get(CaptureResult.STATISTICS_FACES)?.size
@@ -344,9 +312,9 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
                 request = it
             }
         }
-        val eye = ImageAnalysis.Builder().setResolutionSelector(size(sizes.eye.width, sizes.eye.height))
+        val eye = ImageAnalysis.Builder().setResolutionSelector(size(eyeSize.width, eyeSize.height))
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
-        val still = still(sizes)
+        val still = still()
         val mirrored = front
         eye.setAnalyzer(worker) { look(it, mirrored) }
         try {
@@ -366,11 +334,9 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
                 canSetLight = c.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true
                 shutters = c.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE); sensitivities = c.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
             }
-            val chip = Camera2CameraInfo.from(plain).getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             origin = Source(
-                called(extra), sizes.name, "", listOf("photo" to still.resolutionInfo, "live" to pre.resolutionInfo, "analysis" to eye.resolutionInfo)
+                called(extra), setup, "", listOf("photo" to still.resolutionInfo, "live" to pre.resolutionInfo, "analysis" to eye.resolutionInfo)
                     .joinToString { (n, r) -> "$n ${r?.resolution?.let { "${it.width} x ${it.height}" } ?: "unknown"}" },
-                chip?.let { maxOf(it.width(), it.height()).toFloat() / minOf(it.width(), it.height()) },
             )
             watched = cam.cameraInfo
             cam.cameraInfo.cameraState.observe(owner, stateObserver)
@@ -394,13 +360,13 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     /** Photos: the largest size the camera takes at its normal speed, the very moment the shutter is pressed. The best-quality way of CameraX first focuses and measures again, for up to a second. */
     override val way get() = enhanced ?: "Full size"
 
-    private fun still(plan: Plan): ImageCapture {
+    private fun still(): ImageCapture {
         val builder = ImageCapture.Builder().setJpegQuality(97)
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setResolutionSelector(
                 ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO))
                     .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
-                    .apply { plan.still?.let { s -> setResolutionFilter { all, _ -> all.sortedByDescending { it == s } } } }.build(),
+                    .build(),
             )
         // The phone knows its own sensor's grain best. Sharpening is left as it is: ours comes last, after a look at the photo.
         if (mode != null) return builder.build()
@@ -799,13 +765,6 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         if (values.steady) o.setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
         return Camera2CameraControl.from(control).setCaptureRequestOptions(o.build())
     }
-}
-
-/** The 4:3 photo sizes below the largest one, largest first, while they keep at least 60% of its pixels. */
-internal fun nextSizes(all: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
-    val right = all.filter { (w, h) -> abs(w.toFloat() / h - 4 / 3f) < .02f }.distinct().sortedByDescending { (w, h) -> w.toLong() * h }
-    val full = right.firstOrNull()?.let { (w, h) -> w.toLong() * h } ?: return emptyList()
-    return right.drop(1).filter { (w, h) -> w.toLong() * h >= full * .6f }
 }
 
 /** Which of the phone's own modes suit, best first. */

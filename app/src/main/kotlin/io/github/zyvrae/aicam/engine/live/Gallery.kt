@@ -49,6 +49,8 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+private fun small(film: Film, aspect: Float, side: Int) = develop(film, aspect, side)
+
 /** Our album. */
 private const val Folder = "AI Cam"
 
@@ -90,9 +92,14 @@ class Gallery(
     override suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult = withContext(disk + NonCancellable) {
         try {
             // A picture nobody can read is no photo.
-            if (develop(film, aspect, 64) == null) NoKeep(NotSaved.NoPicture) else Keep(roll.put(film, aspect, edit, note))
+            val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeByteArray(film.jpeg, 0, film.jpeg.size, it) }
+            if (size.outWidth <= 0) NoKeep(NotSaved.NoPicture) else Keep(roll.put(film, aspect, edit, note))
         } catch (e: Exception) { NoKeep(why(e)) }
     }
+
+    override suspend fun quick(film: Film, aspect: Float, side: Int): Bitmap? = withContext(Dispatchers.Default) { quietly { small(film, aspect, side) } }
+    // Not in turn with the others: it is small, and someone is looking at the screen.
+    override suspend fun preview(frame: Frame): Boolean = withContext(Dispatchers.Default + NonCancellable) { quietly { roll.preview(frame) } ?: false }
 
     override suspend fun frames(): List<Frame> = withContext(disk) { runCatching { roll.all() }.getOrDefault(emptyList()) }
     override suspend fun show(frame: Frame, side: Int): Bitmap? = withContext(io) {
@@ -195,6 +202,7 @@ class Gallery(
                 made = null
                 val done = ready.copy(interrupted = false, saved = uri, savedEdit = frame.edit, width = width, height = height, steps = steps)
                 roll.change(done)
+                quietly { roll.slim(frame.id) }
                 roll.tidy()
                 done to Saved(uri)
             } catch (e: Exception) {

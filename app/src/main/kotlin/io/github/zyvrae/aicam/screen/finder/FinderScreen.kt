@@ -1,6 +1,9 @@
 package io.github.zyvrae.aicam.screen.finder
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -591,6 +594,11 @@ private fun Review(state: FinderState, frame: Frame, view: () -> Rect) {
     val scope = rememberCoroutineScope()
     var sure by remember(frame.id) { mutableStateOf(false) }
     val picture = state.shot?.takeIf { it.frame?.id == frame.id }?.picture ?: return
+    // The quick photo goes over softly into the finished one.
+    val last = remember(frame.id) { arrayOf(picture, null) }
+    if (last[0] !== picture) { last[1] = last[0]; last[0] = picture }
+    val fade = remember(picture) { Animatable(if (last[1] != null) 1f else 0f) }
+    LaunchedEffect(fade) { fade.animateTo(0f, tween(350)) }
     Box(
         Modifier.offset { IntOffset(at.left.roundToInt(), at.top.roundToInt()) }.size(with(density) { at.width.toDp() }, with(density) { at.height.toDp() })
             .background(Ink.Black).semantics { liveRegion = LiveRegionMode.Polite },
@@ -598,6 +606,7 @@ private fun Review(state: FinderState, frame: Frame, view: () -> Rect) {
         Column(Modifier.fillMaxSize().padding(8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
             Press("Your photo. Open it to change it", { state.start = frame.id; state.leaveReview(); state.viewing = true }, Modifier.weight(1f).fillMaxWidth(), give = .98f) {
                 Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                last[1]?.let { o -> Image(o, null, Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }, contentScale = ContentScale.Fit) }
             }
             if (sure) Words("Delete it for good?", Type.Label)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {

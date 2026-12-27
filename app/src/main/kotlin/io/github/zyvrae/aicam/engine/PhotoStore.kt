@@ -108,6 +108,10 @@ interface PhotoStore {
     suspend fun reshape(frame: Frame, shape: Shape): Frame = frame.copy(note = frame.note.copy(shape = shape))
     /** Puts more photos of the same moment beside the first. */
     suspend fun add(frame: Frame, more: List<More>) {}
+    /** The first photo as it came, only cut, turned and in shape, for the screen, while everything else is still on its way. */
+    suspend fun quick(film: Film, aspect: Float, side: Int): Bitmap? = null
+    /** Finishes the photo in the size of the screen, so that [show] has it long before the whole one is done. False if that was not possible. */
+    suspend fun preview(frame: Frame): Boolean = false
     /** Lays the photos over each other and cleans them, once. Goes on if the caller goes away, and after a new start of the app if that ends too. */
     suspend fun finish(frame: Frame): Finished = Finished(frame)
     /** Every photo whose original is here, newest first. */

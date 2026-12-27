@@ -113,7 +113,7 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
         val h = (picture.height / lastZoom).roundToInt()
         val raw = Bitmap.createBitmap(picture, (picture.width - w) / 2, (picture.height - h) / 2, w, h, Matrix().apply { postRotate(-turn.toFloat()) }, false)
         val from = if (squeezes == null) null else source!!
-        if (from == null || setup in good) return film(raw, from, w, h)
+        if (from == null || !squeezed) return film(raw, from, w, h)
         // As some phones do: a 16:9 cut of the sensor, squeezed into a 4:3 file. The sensor lies on its side.
         val cut = Bitmap.createBitmap(raw, 0, raw.height / 8, raw.width, raw.height * 3 / 4)
         return film(Bitmap.createScaledBitmap(cut, raw.width, raw.height, true), from, w, h)
@@ -122,21 +122,21 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
     /** What the camera sends besides the photo to compare it with. */
     enum class Sends { Same, Plain, Moving }
     var squeezes: Sends? = null
-    /** Sizes this pretend phone gets right. */
-    var good = setOf<String>()
-    val setups = listOf("large", "next", "small")
-    var setup = "large"
-    override var shapes: io.github.zyvrae.aicam.engine.Shapes? = null
-    override val source get() = squeezes?.let { io.github.zyvrae.aicam.engine.Source(if (front) "front" else if (enhanced != null) "back hdr" else "back", setup, "1.0x", "photo $setup", 4 / 3f) }
+    /** Whether its photos are a 16:9 cut squeezed into 4:3, and what its live picture shows of the view: all of it, the 4:3 piece of that same cut, or the cut, squeezed too. */
+    var squeezed = true
+    enum class Live { Whole, Piece, Squeezed }
+    var sees = Live.Whole
+    override val source get() = squeezes?.let { io.github.zyvrae.aicam.engine.Source(if (front) "front" else if (enhanced != null) "back hdr" else "back", "large", "1.0x", "photo large") }
     override var brackets = false
     override val lit get() = .01f
     val lights = mutableListOf<Float>()
     override suspend fun shoot(stops: Float): Film? { lights += stops; return shoot().also { shots-- } }
-    var refits = 0
-    override fun refit() { val next = shapes!!.choose((source ?: return).camera, setups); if (next != setup) { setup = next; refits++ } }
 
     private fun film(raw: Bitmap, from: io.github.zyvrae.aicam.engine.Source?, w: Int, h: Int): Film {
         var send = raw; var live = Bitmap.createBitmap(picture, (picture.width - w) / 2, (picture.height - h) / 2, w, h)
+        // Upright the cut is the narrower one.
+        if (sees != Live.Whole) live = Bitmap.createBitmap(live, live.width / 8, if (sees == Live.Piece) live.height / 8 else 0, live.width * 3 / 4, if (sees == Live.Piece) live.height * 3 / 4 else live.height)
+            .let { if (sees == Live.Piece) it else Bitmap.createScaledBitmap(it, live.width, live.height, true) }
         if (squeezes == Sends.Plain) { send = raw.copy(Bitmap.Config.ARGB_8888, true).apply { eraseColor(0xFF808890.toInt()) }; live = live.copy(Bitmap.Config.ARGB_8888, true).apply { eraseColor(0xFF808890.toInt()) } }
         if (squeezes == Sends.Moving) live = Bitmap.createBitmap(live, 0, 0, live.width, live.height, Matrix().apply { postScale(-1f, -1f) }, true)
         return Film(ByteArrayOutputStream().also { send.compress(Bitmap.CompressFormat.JPEG, 98, it) }.toByteArray(), turn, front, seen = from?.let { seen(live) }, from = from)
@@ -173,8 +173,8 @@ class StillStore : PhotoStore {
     /** Holds finishing up until it opens. */
     var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     override suspend fun reshape(frame: Frame, shape: io.github.zyvrae.aicam.engine.Shape): Frame {
-        val (film, aspect) = films.getValue(frame.id); film.stretch = shape.stretch
-        return kept.getValue(frame.id).copy(raw = true, note = kept.getValue(frame.id).note.copy(shape = shape)).also { kept[frame.id] = it; films[frame.id] = film to aspect }
+        val (film, aspect) = films.getValue(frame.id); val again = film.stretch != shape.stretch; film.stretch = shape.stretch
+        return kept.getValue(frame.id).copy(raw = again || kept.getValue(frame.id).raw, note = kept.getValue(frame.id).note.copy(shape = shape)).also { kept[frame.id] = it; films[frame.id] = film to aspect }
     }
     /** Whether the phone's own gallery lets go of a photo. */
     var holdsOn = false

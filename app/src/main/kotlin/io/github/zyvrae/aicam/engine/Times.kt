@@ -15,8 +15,8 @@ class Times {
 
     companion object {
         const val First = "press to first photo"; const val Last = "press to last photo"; const val Written = "write down"; const val Seen = "press to photo on screen"
-        const val Ready = "press to finished photo"; const val Work = "finish one photo"; const val Delete = "delete"; const val Framed = "find the shot, by the phone"; const val Answered = "find the shot, by the AI"
-        /** All photos of one press are taken by then, and this is about how long finishing them may take. */
-        const val CaptureMs = 1_000L; const val WorkMs = 3_000
+        const val Ready = "press to finished photo on screen"; const val Full = "press to finished photo in full size"; const val Work = "finish one photo"; const val Delete = "delete"; const val Framed = "find the shot, by the phone"; const val Answered = "find the shot, by the AI"
+        /** All photos of one press are taken by then, and this is about how long finishing them in full size may take, behind the finished one on the screen. */
+        const val CaptureMs = 1_000L; const val WorkMs = 4_000
     }
 }

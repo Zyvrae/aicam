@@ -144,7 +144,7 @@ fun GalleryScreen(state: FinderState) {
             foot()
         }
         if (menu && now?.frame != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 52.dp)) { Chip("Why this photo", true, { menu = false; why = true }) }
-        if (why && now?.frame != null) WhyCard(now.frame, if (wide) Modifier.align(Alignment.BottomEnd).width(side) else Modifier.align(Alignment.BottomCenter)) { why = false }
+        if (why && now?.frame != null) WhyCard(state, now.frame, if (wide) Modifier.align(Alignment.BottomEnd).width(side) else Modifier.align(Alignment.BottomCenter)) { why = false }
     }
 }
 
@@ -157,7 +157,7 @@ private fun WaitingRow(state: FinderState, chosen: String?, onChoose: (String) -
     LazyRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (chosen == null || state.waiting.none { it.id == chosen }) item { Words("Not saved yet", Type.Label, Modifier.padding(horizontal = 6.dp), Ink.Muted) }
         items(state.waiting, { it.id }) { f ->
-            val picture by produceState<ImageBitmap?>(null, f.id) { value = state.original(f, 160)?.asImageBitmap() }
+            val picture by produceState<ImageBitmap?>(null, f.id, f.note.shape?.stretch) { value = state.original(f, 160)?.asImageBitmap() }
             Press("Photo that is not saved yet", { onChoose(f.id) }) {
                 Box(Modifier.size(52.dp).clip(shape).background(Ink.Surface).border(if (f.id == chosen) 2.dp else 0.dp, if (f.id == chosen) Ink.White else Ink.Surface, shape)) {
                     picture?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = if (f.id == chosen) 1f else .5f) }
@@ -194,14 +194,14 @@ private fun Picture(item: Item, state: FinderState, active: Boolean) {
         // Every pixel the screen can use, once someone looks closely.
         val side = if (closer.near) 2400 else 1080
         if (latest.frame == null) value = Result.success(latest.saved?.let { state.open(it, side) }?.asImageBitmap())
-        else snapshotFlow { latest.frame?.let { it.edit to it.raw } }.collectLatest { now ->
+        else snapshotFlow { latest.frame?.let { Triple(it.edit, it.raw, it.note.shape?.stretch) } }.collectLatest { now ->
             val frame = latest.frame?.copy(edit = now?.first ?: return@collectLatest) ?: return@collectLatest
             var some = false
             state.show(frame, side) { if (raw && !frame.raw) older = value?.getOrNull(); raw = frame.raw; value = Result.success(it.picture.asImageBitmap()); drawnBy = it.by; some = true }
             if (!some && value == null) value = Result.success(null)
         }
     }
-    val untouched by produceState<ImageBitmap?>(null, item.frame?.id, held) { if (held && value == null) value = item.frame?.let { state.original(it) }?.asImageBitmap() }
+    val untouched by produceState<ImageBitmap?>(null, item.frame?.id, held, item.frame?.note?.shape?.stretch) { if (held) value = item.frame?.let { state.original(it) }?.asImageBitmap() }
     // It is on the glass when the frame after the one that draws it begins.
     LaunchedEffect(full) { if (drawnBy != "") { withFrameNanos { }; withFrameNanos { }; state.seen(drawnBy) } }
     val picture = full?.getOrNull()

@@ -1,5 +1,6 @@
 package io.github.zyvrae.aicam.engine
 
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ln
 
@@ -12,78 +13,105 @@ data class Source(
     val lens: String,
     /** The sizes that came, in words. */
     val sizes: String,
-    /** Long side by short side of the sensor, or null if the phone does not say. */
-    val sensor: Float?,
 )
 
 /** What is known about the shapes in one photo. */
 data class Shape(
-    /** How much too wide the photo is, held upright. It is corrected by this. 1 leaves it as it is. */
+    /** How much too wide the photo is, as it is held. It is corrected by this. 1 leaves it as it is. */
     val stretch: Float = 1f,
     /** What was measured on this very photo, or null if that was not possible. */
     val measured: Float? = null,
     /** [stretch] comes from an earlier photo with the same lens. */
     val remembered: Boolean = false,
     val sizes: String? = null,
-    /** Nobody knows the shape yet: [stretch] is then no answer. This names the camera, setup and lens it waits for. */
-    val waits: String? = null,
+    /** The camera, setup and lens it was taken with, as [Shapes.name] says it. Null for photos from before build 10. */
+    val from: String? = null,
+    /** Nobody knows the shape yet: [stretch] is then no answer. */
+    val waits: Boolean = false,
+    /** The user chose [stretch]. Nothing measured may change it. */
+    val chosen: Boolean = false,
 )
 
 /**
  * Whether photos come out in the right shape, by camera, setup and lens. Everything here was measured on this phone;
- * nothing depends on its maker or model. Something counts as proven once a photo says so very clearly, or two agree. Only that
- * is kept, in [kept] between two starts of the app. What is not proven is never taken for right.
+ * nothing depends on its maker or model. Kept in [kept] between two starts of the app is only what was measured: how wide photos are
+ * beside the live picture, and how wide the live picture is by the turning of the phone. What follows from that is worked out anew each time.
+ *
+ * What goes wrong is always the same: a 16:9 cut of the sensor is squeezed into a 4:3 file. Held upright that makes a picture too
+ * wide, never too tall. So a photo wider than the live picture is itself the stretched one, and a photo narrower than it proves
+ * that the live picture is. If they are alike, both can be wrong, and only the turning of the phone tells.
+ *
+ * What the user chose for a camera and lens, in [own], beats all of this.
  */
-class Shapes(private val kept: () -> String = { "" }, private val keep: (String) -> Unit = {}) {
-    private val sure = LinkedHashMap<String, Float>().apply {
-        kept().lineSequence().forEach { l -> l.substringAfterLast('=').toFloatOrNull()?.takeIf { it in Stretches }?.let { put(l.substringBeforeLast('='), it) } }
+class Shapes(private val kept: () -> String = { "" }, private val keep: (String) -> Unit = {}, own: () -> String = { "" }, private val keepOwn: (String) -> Unit = {}) {
+    private val sure = read(kept())
+    private val chosen = read(own())
+    private fun read(text: String) = LinkedHashMap<String, Float>().apply {
+        text.lineSequence().forEach { l -> l.substringAfterLast('=').toFloatOrNull()?.let { v -> Stretches.find { abs(it - v) < .01f } }?.let { put(l.substringBeforeLast('='), it) } }
     }
+    private fun text(m: Map<String, Float>) = m.entries.joinToString("\n") { "${it.key}=${it.value}" }
 
     /** What single photos said that is not enough yet. */
     private val hints = HashMap<String, Float>()
 
-    private fun key(s: Source, upright: Boolean) = "${s.camera}|${s.setup}|${s.lens}|${if (upright) "u" else "s"}"
+    fun name(s: Source) = "${s.camera}|${s.setup}|${s.lens}"
     private fun liveKey(camera: String, setup: String) = "$camera|$setup|live"
-
-    /** Kept for a phone held upright. Held sideways, wide is tall. */
-    private fun turned(v: Float, upright: Boolean) = if (upright) v else Stretches[2 - Stretches.indexOf(v)]
+    private fun lensOf(name: String) = name.substringBefore('|') + "|" + name.substringAfterLast('|')
 
     @Synchronized private fun learn(key: String, v: Float) {
         if (sure[key] == v) return
         sure.remove(key); sure[key] = v
         while (sure.size > 60) sure.remove(sure.keys.first())
-        keep(sure.entries.joinToString("\n") { "${it.key}=${it.value}" })
+        keep(text(sure))
     }
 
-    /** What [s] does to a photo held upright, if that is proven. */
-    @Synchronized fun proven(s: Source): Float? = sure[key(s, true)]
-    /** The same for what a photo [Shape.waits] for. [upright] is how that photo is held. */
-    @Synchronized fun proven(waits: String, upright: Boolean): Float? = sure[waits]?.let { turned(it, upright) }
-
-    /** The live picture's own stretch, measured against the turning of the phone. */
-    @Synchronized fun live(camera: String, setup: String): Float? = sure[liveKey(camera, setup)]
-    /** What was called right beside a live picture that is itself stretched was not proven after all. */
-    @Synchronized fun liveIs(camera: String, setup: String, wide: Float) {
-        if (wide != 1f && sure[liveKey(camera, setup)] != wide) { sure.keys.filter { it.startsWith("$camera|$setup|") }.forEach { sure -= it }; hints.clear() }
-        learn(liveKey(camera, setup), wide)
+    /** What the camera does to a photo held upright, if that is proven or was chosen. [name] as [name] says it. */
+    @Synchronized fun proven(name: String): Float? = chosen[lensOf(name)] ?: when (sure[name]) {
+        null -> null
+        Wide -> Wide
+        1f -> live(name.substringBeforeLast('|'))
+        else -> 1f
     }
+    fun proven(s: Source): Float? = proven(name(s))
+    /** The same as the photo is held. */
+    fun proven(name: String, upright: Boolean): Float? = proven(name)?.let { turned(it, upright) }
+
+    /** Photos are as wide as the live picture, but nobody knows whether that is right. More photos would not tell. */
+    @Synchronized fun alike(name: String) = proven(name) == null && sure[name] == 1f
+
+    /** The live picture's own stretch, held upright: from the photos beside it, or else from the turning of the phone. */
+    fun live(camera: String, setup: String): Float? = live("$camera|$setup")
+    @Synchronized private fun live(setup: String): Float? {
+        val told = sure.filter { (k, v) -> v != 1f && k.startsWith("$setup|") && !k.endsWith("|live") }.values.map { if (it == Wide) 1f else Wide }.distinct()
+        return if (told.size > 1) null else told.firstOrNull() ?: sure["$setup|live"]
+    }
+
+    /** What the turning of the phone says about the live picture. Too tall is not possible, so that is a mistake and says nothing. */
+    fun liveIs(camera: String, setup: String, wide: Float) { if (wide != .75f) learn(liveKey(camera, setup), wide) }
+
+    /** What the user chose for this camera and lens, held upright, or null. */
+    @Synchronized fun chosen(name: String): Float? = chosen[lensOf(name)]
+    /** [v] is how much too wide its photos are, held upright. Null takes the choice back. */
+    @Synchronized fun choose(name: String, v: Float?) {
+        if (v == null) chosen -= lensOf(name) else chosen[lensOf(name)] = v
+        keepOwn(text(chosen))
+    }
+
+    /** What is known already about a photo from [s], without a look at it. */
+    fun known(s: Source, upright: Boolean): Shape = name(s).let { n -> proven(n, upright).let { v -> Shape(v ?: 1f, null, v != null, s.sizes, n, v == null, chosen(n) != null) } }
 
     /** [photo] and [seen] are the photo and the live frame of the same moment, both upright. */
     fun judge(photo: LumaGrid?, seen: LumaGrid?, from: Source): Shape {
         val upright = (photo ?: seen)?.let { it.width < it.height } ?: true
-        val key = key(from, true)
+        val name = name(from)
         val fit = if (photo != null && seen != null && (photo.width < photo.height) == (seen.width < seen.height)) fit(photo, seen) else null
-        val own = fit?.let { truth(it, live(from.camera, from.setup)?.let { v -> turned(v, upright) }, from.sensor) }
-        if (own != null && counts(key, turned(own.first, upright), fit.clear)) {
-            // The photo is right and the live picture is not. That shows here even without a gyroscope.
-            own.second?.let { learn(liveKey(from.camera, from.setup), turned(it, upright)) }
-            return Shape(own.first, fit.wide * (own.second ?: live(from.camera, from.setup)?.let { turned(it, upright) } ?: 1f), false, from.sizes)
-        }
-        val before = synchronized(this) { sure[key] }
-        return Shape(before?.let { turned(it, upright) } ?: 1f, null, before != null, from.sizes, key.takeIf { before == null })
+        val beside = fit?.let { f -> Stretches.minBy { abs(ln(f.wide / it)) } }
+        if (beside == null || !counts(name, turned(beside, upright), fit.clear)) return known(from, upright)
+        val live = live(from.camera, from.setup)?.let { turned(it, upright) }
+        return known(from, upright).let { k -> if (live == null) k else k.copy(measured = fit.wide * live, remembered = false) }
     }
 
-    /** One very clear photo is enough, or two that say the same. What was proven before needs the same to be overturned. */
+    /** One very clear photo is enough, or two that say the same. What was measured before needs the same to be overturned. */
     @Synchronized private fun counts(key: String, v: Float, clear: Boolean): Boolean {
         if (sure[key] == v) { hints -= key; return true }
         if (!(clear && sure[key] == null) && hints[key] != v) { hints[key] = v; return false }
@@ -92,37 +120,20 @@ class Shapes(private val kept: () -> String = { "" }, private val keep: (String)
         return true
     }
 
-    /** The photo's own stretch, and that of the live frame if this photo proves it. Null if it is not clear which of the two is wrong. */
-    private fun truth(f: Fit, live: Float?, sensor: Float?): Pair<Float, Float?>? {
-        val beside = Stretches.minBy { abs(ln(f.wide / it)) }
-        if (live != null) return Stretches.firstOrNull { abs(ln(it / (beside * live))) < .02f }?.let { it to null }
-        if (beside == 1f) return 1f to null
-        // One of them is a 16:9 cut squeezed into 4:3. On a 4:3 sensor that cut shows less than a right picture. On a 16:9 sensor it shows more.
-        val less = f.across * f.down
-        val cutShowsLess = when { sensor == null -> null; sensor < 1.45f -> true; sensor > 1.65f -> false; else -> null } ?: return null
-        return when {
-            less < .87f -> if (cutShowsLess) beside to null else 1f to 1 / beside
-            less > 1.15f -> if (cutShowsLess) 1f to 1 / beside else beside to null
-            else -> null
-        }?.let { (p, l) -> p to l?.let { v -> Stretches.minBy { abs(ln(v / it)) } } }
+    /** For the phone report. */
+    @Synchronized fun lines(): List<String> {
+        fun said(v: Float?) = if (v == null) "not proven" else if (v == 1f) "right" else "%.2f times too wide, held upright".format(Locale.ROOT, v)
+        return sure.keys.filter { !it.endsWith("|live") }.map { k ->
+            val (camera, setup, lens) = k.split('|')
+            "Shape, $camera, $setup, lens $lens: photo " + said(proven(k)) + ", live view " + said(live(camera, setup)) + ". Photo beside live view: %.2f".format(Locale.ROOT, sure[k])
+        } + sure.filterKeys { it.endsWith("|live") }.map { (k, v) -> "Shape, ${k.split('|')[0]}, live view by turning the phone: " + said(v) } +
+            chosen.map { (k, v) -> "Shape, ${k.replace("|", ", lens ")}, chosen by the user: " + said(v) }
     }
 
-    /**
-     * The setup to use out of [setups], best first: one that is proven right. Without one, the first with nothing against it, which
-     * then has to be proven. If each is wrong for some lens, the best one, and photos get corrected.
-     */
-    @Synchronized fun choose(camera: String, setups: List<String>): String =
-        setups.firstOrNull { right(camera, it) } ?: setups.firstOrNull { !bad(camera, it) } ?: setups.first()
-
-    @Synchronized fun hopeless(camera: String, setups: List<String>) = setups.isNotEmpty() && setups.all { bad(camera, it) }
-
-    private fun right(camera: String, setup: String) = !bad(camera, setup) && sure.any { (k, v) -> v == 1f && k.startsWith("$camera|$setup|") && !k.endsWith("|live") }
-    private fun bad(camera: String, setup: String) = sure.any { (k, v) -> v != 1f && k.startsWith("$camera|$setup|") }
-
-    /** For the phone report. */
-    @Synchronized fun lines(): List<String> = sure.map { (k, v) ->
-        val (camera, setup, lens) = k.split('|')
-        "Shape, $camera, $setup, ${if (lens == "live") "live view" else "lens $lens"}: " + if (v == 1f) "right" else "%.2f times too wide, held upright".format(java.util.Locale.ROOT, v)
+    companion object {
+        private const val Wide = 4 / 3f
+        /** Kept for a phone held upright. Held sideways, wide is tall. */
+        fun turned(v: Float, upright: Boolean) = if (upright) v else Stretches[2 - Stretches.indexOf(v)]
     }
 }
 
@@ -176,6 +187,7 @@ class LiveShape {
     @Synchronized fun wide(): Float? {
         val s = middle(side) ?: return null; val u = middle(up) ?: return null
         val wide = s / u
+        // Too tall is not possible, so this says only that something went wrong.
         return Stretches.firstOrNull { abs(ln(wide / it)) < .08f }
     }
 

@@ -42,6 +42,7 @@ import io.github.zyvrae.aicam.design.Words
 import io.github.zyvrae.aicam.engine.KeptOriginals
 import io.github.zyvrae.aicam.engine.ScansADay
 import io.github.zyvrae.aicam.screen.finder.FinderState
+import io.github.zyvrae.aicam.screen.gallery.PhotoShape
 
 @Composable
 fun SettingsScreen(state: FinderState) {
@@ -83,6 +84,12 @@ fun SettingsScreen(state: FinderState) {
                     Chip("On", state.autoLook, { state.chooseAutoLook(true) })
                 }
                 Small(if (state.autoLook) "New photos get a gentle Look that suits them, at low strength. You can take it off." else "New photos keep their natural colours. Looks are only suggested.")
+            }
+            Block {
+                Words("Photo shape", Type.Selected, align = TextAlign.Start)
+                Small("If your photos look too wide or too narrow, put it right here.")
+                val sample = state.sampleOfShape
+                if (sample == null) Small("Take a photo first, then come back.") else PhotoShape(state, sample, Modifier.padding(top = 6.dp))
             }
             Block {
                 Words("Photos", Type.Selected, align = TextAlign.Start)

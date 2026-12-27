@@ -27,17 +27,18 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Originals in the app's own storage, one folder each: `original.jpg` as the camera gave it, `more-1.jpg` and so on of the same
- * moment until they are laid over each other, `clean.jpg` with the result, and `about.json`. No other app can read them, and they are not part of any backup.
+ * moment until it is saved, `screen.jpg` with all of them laid over each other in the size of a screen, `clean.jpg` with the same in full, and `about.json`. No other app can read them, and they are not part of any backup.
  */
 class Roll(private val folder: File, private val table: (String?) -> Cube?, private val faces: (suspend (Bitmap) -> List<Float>)? = null, private val small: () -> Boolean = { false }) {
     var times: Times? = null
     /** Deleted ones. What is being done to them ends at the next chance. */
     private val gone: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     /** A photo being looked at. [made] is finished up to the Look, with [auto]; [small] is a quick copy of that. */
-    class Desk(val id: String, val side: Int, val source: Bitmap, val recipe: Recipe, val auto: Float, val made: Bitmap, /** From the merged and cleaned photo. */ val clean: Boolean) {
+    class Desk(val id: String, val side: Int, val source: Bitmap, val recipe: Recipe, val auto: Float, val made: Bitmap, /** Made from the photo as it came, from its finished copy for the screen, or from the whole finished photo. */ val level: Int) {
         val small: Bitmap by lazy { smaller(made, QuickSide) }
     }
     /** So that a new Look does not read and finish the photo again. The newest last. */
@@ -98,23 +99,58 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
         (if (moved) left else at(id)).deleteRecursively()
     }
 
-    /** Its true shape became known only after it was put away. What was made from it in the wrong one is made again. */
+    /**
+     * Its true shape became known only after it was put away. A photo that shows as much in either shape stays finished as it is. Another
+     * one is finished again, from all photos of its moment as long as it is not saved.
+     */
     fun reshape(frame: Frame, shape: Shape): Frame {
-        val id = frame.id; var again = false
+        val id = frame.id; var changed = false; var again = false
         write(id) { o ->
-            again = abs(o.optDouble("stretch", 1.0).toFloat() - shape.stretch) > .001f
+            val was = o.optDouble("stretch", 1.0).toFloat()
+            changed = abs(was - shape.stretch) > .001f
+            again = changed && !sameCut(id, o, was, shape.stretch)
             o.put("stretch", shape.stretch.toDouble())
-            if (again && o.optJSONObject("made") != null) { o.put("raw", true); o.remove("made") }
-            o.put("frame", write(frame.copy(note = frame.note.copy(shape = shape), savedEdit = frame.savedEdit.takeIf { !again })))
+            val made = o.optJSONObject("made")
+            if (again) { if (made != null) o.put("raw", true); o.remove("made") }
+            else if (changed && made != null) {
+                // One side as the camera sent it, then as it should be.
+                var w = made.getInt("width").toFloat(); var h = made.getInt("height").toFloat()
+                if (was > 1) w *= was else h /= was
+                if (shape.stretch > 1) w /= shape.stretch else h *= shape.stretch
+                made.put("width", w.roundToInt()).put("height", h.roundToInt())
+            }
+            o.put("frame", write(frame.copy(note = frame.note.copy(shape = shape), savedEdit = frame.savedEdit.takeIf { !changed }, width = if (changed) 0 else frame.width, height = if (changed) 0 else frame.height)))
         }
-        if (again) { File(at(id), "clean.jpg").delete(); clear { it.id == id }; synchronized(judged) { judged.remove(id) }; synchronized(sights) { sights.remove(id) } }
+        if (changed) {
+            if (again) { File(at(id), "clean.jpg").delete(); File(at(id), Screen).delete() }
+            clear { it.id == id }; synchronized(judged) { judged.remove(id) }; synchronized(sights) { sights.remove(id) }
+        }
         return read(id, about(id))
+    }
+
+    /** Whether the photo takes the same part of the original in both shapes. */
+    private fun sameCut(id: String, o: JSONObject, a: Float, b: Float): Boolean {
+        val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(File(at(id), "original.jpg").path, size)
+        fun cut(s: Float) = region(size.outWidth, size.outHeight, Film(ByteArray(0), o.getInt("turn"), o.getBoolean("mirror")).apply { stretch = s }, o.getDouble("aspect").toFloat())
+        return size.outWidth > 0 && cut(a) == cut(b)
     }
 
     /** Only the newest originals of saved photos stay. */
     fun tidy() = all().filter { it.saved != null }.drop(KeptOriginals).forEach { forget(it.id) }
 
-    fun original(id: String): ByteArray = File(at(id), "original.jpg").readBytes()
+    /** The first photo, or the one of the same moment that took its place. */
+    private fun lead(id: String, o: JSONObject = about(id)) = o.optString("lead").takeIf { it.isNotEmpty() }?.let { File(at(id), it) }?.takeIf { it.exists() } ?: File(at(id), "original.jpg")
+    fun original(id: String): ByteArray = lead(id).readBytes()
+
+    /** Saved: only the original is still needed beside the finished photo. */
+    fun slim(id: String) {
+        if (about(id).optBoolean("raw")) return
+        val lead = lead(id); val first = File(at(id), "original.jpg")
+        if (lead.name != first.name) lead.renameTo(first)
+        write(id) { it.remove("lead"); it.remove("stops") }
+        more(id).forEach { it.delete() }
+    }
 
     private fun more(id: String) = at(id).listFiles { f -> f.name.startsWith("more-") && f.name.endsWith(".jpg") }.orEmpty().sortedBy { it.name }
 
@@ -130,66 +166,96 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
     // What one more photo costs on this phone, and everything else, in milliseconds.
     @Volatile private var each = 0f
     @Volatile private var rest = 0f
-    /** As many photos as this phone can make one of in about three seconds. */
-    val most: Int get() = if (each <= 0f) 6 else (1 + ((Times.WorkMs - rest) / each).toInt()).coerceIn(1, 6)
+    /** As many photos as this phone can make one of in good time. Never fewer than three, as that is what takes the grain out: the screen has its copy long before. */
+    val most: Int get() = if (each <= 0f) 6 else (1 + ((Times.WorkMs - rest) / each).toInt()).coerceIn(3, 6)
+
+    /** The photos of one moment, the one to build on first. */
+    private fun moment(id: String, o: JSONObject): List<Pair<File, Float>> {
+        val stops = o.optJSONArray("stops")
+        fun File.number() = name.removePrefix("more-").removeSuffix(".jpg").toIntOrNull() ?: 0
+        val all = (listOf(File(at(id), "original.jpg")) + more(id)).map { it to (stops?.optDouble(it.number(), 0.0)?.toFloat() ?: 0f) }
+        val light = all.filter { it.second == 0f }
+        val base = o.optString("lead").takeIf { it.isNotEmpty() }?.let { n -> light.find { it.first.name == n } } ?: light[steadier(light.map { it.first.readBytes() })]
+        // Those with other light come last, but one of them says more than a fourth of the same.
+        return listOf(base) + (light - base).let { l -> val odd = all - light.toSet(); (l.take((most - 1 - odd.size).coerceAtLeast(1)) + odd).take(most - 1) }
+    }
+
+    private fun work(id: String, o: JSONObject, photos: List<Pair<File, Float>>, screen: Boolean, spent: (String, Long) -> Unit) = developed(
+        Film(photos[0].first.readBytes(), o.getInt("turn"), o.getBoolean("mirror")).apply { stretch = o.optDouble("stretch", 1.0).toFloat() }, o.getDouble("aspect").toFloat(),
+        photos.drop(1).map { More(it.first.readBytes(), it.second) }, small(), if (screen) ScreenSide else null, { id !in gone }, spent,
+    )
+
+    /** The same as [develop], but only as large as the screen shows, which takes a fourth of the time or less. False if there is nothing to win. */
+    fun preview(frame: Frame): Boolean {
+        val id = frame.id; val o = about(id); val tries = o.optInt("tries")
+        if (!o.optBoolean("raw") || level(id) > 0 || tries > 0) return false
+        // Should this end the app, it counts as a try.
+        write(id) { it.put("tries", 1) }
+        val photos = moment(id, o)
+        val made = work(id, o, photos, true) { _, _ -> }
+        if (id in gone) return false
+        if (made != null) File(at(id), "screen.part").apply { writeBytes(made.first) }.let { if (!it.renameTo(File(at(id), Screen))) throw IOException("not moved") }
+        write(id) { n -> n.put("tries", 0); if (photos[0].first.name != "original.jpg") n.put("lead", photos[0].first.name); made?.second?.first?.let { n.put("near", it.after.toDouble()) } }
+        clear { it.id == id }; synchronized(judged) { judged.remove(id) }; synchronized(sights) { sights.remove(id) }
+        return made != null
+    }
 
     /** Lays the photos of one moment over each other and cleans the result, once. */
     fun develop(frame: Frame): Finished {
         val id = frame.id
         val o = about(id)
-        if (!o.optBoolean("raw")) { more(id).forEach { it.delete() }; return Finished(frame.known(o)) }
+        if (!o.optBoolean("raw")) return Finished(frame.known(o))
         // If this ended the app twice, the phone cannot do it, and the photo stays as the camera gave it.
         val tries = o.optInt("tries")
         write(id) { it.put("tries", tries + 1) }
-        val stops = o.optJSONArray("stops"); val first = File(at(id), "original.jpg")
-        val same = listOf(first) + more(id)
-        fun File.number() = name.removePrefix("more-").removeSuffix(".jpg").toIntOrNull() ?: 0
-        fun File.stops() = stops?.optDouble(number(), 0.0)?.toFloat() ?: 0f
-        var base = first
+        var base: File? = null
         var result: Pair<ByteArray, Pair<Done, Size>>? = null
         if (tries < 2) {
             val start = System.nanoTime()
-            val light = same.filter { it.stops() == 0f }
-            base = light[steadier(light.map { it.readBytes() })]
-            // Those with other light come last, but one of them says more than a fourth of the same.
-            val others = (light - base).let { l -> val odd = same - light.toSet(); (l.take((most - 1 - odd.size).coerceAtLeast(1)) + odd).take(most - 1) }
+            val photos = moment(id, o); base = photos[0].first
             var merging = 0L
-            result = developed(
-                Film(base.readBytes(), o.getInt("turn"), o.getBoolean("mirror")).apply { stretch = o.optDouble("stretch", 1.0).toFloat() }, o.getDouble("aspect").toFloat(),
-                others.map { More(it.readBytes(), it.stops()) }, small(), { id !in gone },
-            ) { step, ms -> times?.note(step, ms); if (step == "merge") merging += ms }
+            result = work(id, o, photos, false) { step, ms -> times?.note(step, ms); if (step == "merge") merging += ms }
             if (id in gone) return Finished(frame)
             if (result != null) {
                 val all = (System.nanoTime() - start) / 1_000_000f
-                if (others.isNotEmpty() && merging > 0) each = (merging.toFloat() / others.size).let { if (each == 0f) it else each * .6f + it * .4f }
+                if (photos.size > 1 && merging > 0) each = (merging.toFloat() / (photos.size - 1)).let { if (each == 0f) it else each * .6f + it * .4f }
                 rest = (all - merging).let { if (rest == 0f) it else rest * .6f + it * .4f }
                 times?.note(Times.Work, all.toLong())
                 File(at(id), "clean.part").apply { writeBytes(result.first) }.let { if (!it.renameTo(File(at(id), "clean.jpg"))) throw IOException("not moved") }
             }
         }
-        // The photo it is built on is the original from now on.
-        if (result != null && base !== first) base.renameTo(first)
+        // What the screen shows already stays as it is: the same light and colours.
+        val shown = File(at(id), Screen).exists() && result != null
         write(id) { n ->
-            listOf("raw", "tries", "stops", "best").forEach(n::remove)
+            listOf("raw", "tries", "near").forEach(n::remove)
+            // The photo it is built on is the original from now on.
+            if (result != null && base != null && base.name != "original.jpg") n.put("lead", base.name)
             result?.second?.let { (d, size) -> n.put("made", JSONObject().put("merged", d.merged).put("left", d.left).put("steps", d.told).put("before", d.before.toDouble()).put("after", d.after.toDouble()).put("width", size.width).put("height", size.height)) }
         }
-        more(id).forEach { it.delete() }
-        synchronized(judged) { judged.remove(id) }; synchronized(sights) { sights.remove(id) }
+        if (result != null) File(at(id), Screen).delete()
+        if (!shown) { synchronized(judged) { judged.remove(id) }; synchronized(sights) { sights.remove(id) } }
         return Finished(frame.known(about(id)))
     }
+
+    private fun level(id: String) = if (File(at(id), "clean.jpg").exists()) 2 else if (File(at(id), Screen).exists()) 1 else 0
+    /** What was left of the grain in the copy [picture] takes. */
+    private fun left(id: String): Float? = about(id).let { o -> (o.optJSONObject("made")?.optDouble("after") ?: o.optDouble("near").takeIf { !it.isNaN() && level(id) == 1 })?.toFloat() }
 
     /** Cut and turned. [side] is about how long the short side gets; null is every pixel. */
     fun picture(id: String, side: Int?, untouched: Boolean = false): Bitmap? {
         val o = about(id)
-        val clean = File(at(id), "clean.jpg")
-        val jpeg = if (untouched || !clean.exists()) original(id) else clean.readBytes()
+        val jpeg = when (if (untouched) 0 else level(id)) {
+            2 -> File(at(id), "clean.jpg").readBytes()
+            1 -> if (side != null && side <= ScreenSide) File(at(id), Screen).readBytes() else original(id)
+            else -> original(id)
+        }
         return develop(Film(jpeg, o.getInt("turn"), o.getBoolean("mirror")).apply { stretch = o.optDouble("stretch", 1.0).toFloat() }, o.getDouble("aspect").toFloat(), side)
     }
 
     /** Always decided on the same small copy, whatever size is shown or saved. */
     private suspend fun judge(id: String): Recipe {
         synchronized(judged) { judged[id] }?.let { return it }
-        val left = about(id).optJSONObject("made")?.optDouble("after")?.toFloat()
+        val left = left(id)
         val picture = picture(id, 600) ?: throw IOException("not readable")
         val people = faces?.invoke(smaller(picture, 600)).orEmpty()
         val k = 400f / maxOf(picture.width, picture.height)
@@ -205,11 +271,9 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
         return LookBook.forPhoto(sight, Scene.of(frame.note.scene), Mood.of(frame.note.mood), table)
     }
 
-    private fun cleaned(id: String) = File(at(id), "clean.jpg").exists()
-
     /** [every] pixel of it, or a smaller copy. What has been cleaned is not cleaned again. */
     private suspend fun study(id: String, picture: Bitmap, every: Boolean): Recipe = Finish.texture(BitmapPixels(picture)).let { (grain, crisp) ->
-        val left = about(id).optJSONObject("made")?.optDouble("after")?.toFloat()
+        val left = left(id)
         if (left == null) judge(id).with(grain, crisp) else judge(id).with(if (every) left else minOf(left, grain), crisp, clean = true)
     }
 
@@ -218,22 +282,22 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
 
     /** The photo as it lies ready, in this size, or in the nearest other one if [any]. Null if it has to be [lay]ed out first. */
     fun ready(frame: Frame, side: Int, any: Boolean = false): Desk? = synchronized(desks) {
-        val clean = cleaned(frame.id)
-        val mine = desks.filter { it.id == frame.id && it.clean == clean && (it.auto == frame.edit.auto || !frame.edit.on) }
+        val level = level(frame.id)
+        val mine = desks.filter { it.id == frame.id && it.level == level && (it.auto == frame.edit.auto || !frame.edit.on) }
         mine.find { it.side == side } ?: if (any) mine.maxByOrNull { it.side } else null
     }
 
     /** Reads the photo and finishes it up to the Look. [quick] gets a small one first if only the strength of Auto changed. Null if it cannot be read, or if nobody waits for it any more. */
     suspend fun lay(frame: Frame, side: Int, alive: () -> Boolean = { true }, quick: (suspend (Desk) -> Unit)? = null): Desk? {
         ready(frame, side)?.let { return it }
-        val old = synchronized(desks) { desks.find { it.id == frame.id && it.side == side && it.clean == cleaned(frame.id) } }
-        val clean = cleaned(frame.id)
+        val old = synchronized(desks) { desks.find { it.id == frame.id && it.side == side && it.level == level(frame.id) } }
+        val level = level(frame.id)
         val source = old?.source ?: picture(frame.id, side) ?: return null
         val recipe = old?.recipe ?: study(frame.id, source, false)
         fun desk(from: Bitmap): Desk {
             val made = Bitmap.createBitmap(from.width, from.height, Bitmap.Config.ARGB_8888)
             Finish.before(BitmapPixels(from, made), recipe, frame.edit, alive)
-            return Desk(frame.id, side, from, recipe, frame.edit.auto, made, clean)
+            return Desk(frame.id, side, from, recipe, frame.edit.auto, made, level)
         }
         if (old != null && quick != null) quick(desk(smaller(source, QuickSide)))
         if (!alive()) return null
@@ -261,6 +325,7 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
 
     companion object {
         private const val About = "about.json"
+        private const val Screen = "screen.jpg"
         private const val QuickSide = 360
         private const val ScreenSide = 1080
 
@@ -279,7 +344,7 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
             val n = f.note
             val note = JSONObject().put("byItself", n.byItself).putOpt("service", n.service).put("phone", n.phone).putOpt("idea", n.idea).putOpt("reason", n.reason)
                 .putOpt("score", n.score).put("parts", pairs(n.parts)).putOpt("wish", n.wish).putOpt("scene", n.scene).put("upright", n.upright).putOpt("mood", n.mood).put("zoom", n.zoom.toDouble()).putOpt("lens", n.lens).putOpt("way", n.way).put("outOf", n.outOf).put("merged", n.merged)
-                .putOpt("shape", n.shape?.let { s -> JSONObject().put("stretch", s.stretch.toDouble()).putOpt("measured", s.measured?.toDouble()).put("remembered", s.remembered).putOpt("sizes", s.sizes).putOpt("waits", s.waits) })
+                .putOpt("shape", n.shape?.let { s -> JSONObject().put("stretch", s.stretch.toDouble()).putOpt("measured", s.measured?.toDouble()).put("remembered", s.remembered).putOpt("sizes", s.sizes).putOpt("from", s.from).put("waits", s.waits).put("chosen", s.chosen) })
             return JSONObject().put("edit", write(f.edit)).put("note", note).putOpt("saved", f.saved?.toString()).putOpt("savedEdit", f.savedEdit?.let(::write))
                 .put("width", f.width).put("height", f.height).put("steps", pairs(f.steps))
         }
@@ -294,6 +359,13 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
             )
         }
 
+        /** What builds before 10 wrote down may blame the wrong picture, so only the shape the photo has now is taken from it. */
+        private fun shape(s: JSONObject): Shape {
+            val now = s.getDouble("stretch").toFloat()
+            if (!s.has("chosen")) return s.text("waits").let { w -> Shape(now, sizes = s.text("sizes"), from = w?.removeSuffix("|u"), waits = w != null) }
+            return Shape(now, if (s.isNull("measured")) null else s.getDouble("measured").toFloat(), s.getBoolean("remembered"), s.text("sizes"), s.text("from"), s.getBoolean("waits"), s.getBoolean("chosen"))
+        }
+
         private fun read(id: String, about: JSONObject): Frame {
             val o = about.getJSONObject("frame"); val n = o.getJSONObject("note")
             return Frame(
@@ -301,7 +373,7 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
                 Note(
                     n.getBoolean("byItself"), n.text("service"), n.getBoolean("phone"), n.text("idea"), n.text("reason"), if (n.isNull("score")) null else n.getInt("score"),
                     n.pairs("parts").map { it.getString(0) to it.getInt(1) }, n.text("wish"), n.getDouble("zoom").toFloat(), n.text("lens"), n.text("way"), n.getInt("outOf"), n.getInt("merged"), 0, null,
-                    n.optJSONObject("shape")?.let { s -> Shape(s.getDouble("stretch").toFloat(), if (s.isNull("measured")) null else s.getDouble("measured").toFloat(), s.getBoolean("remembered"), s.text("sizes"), s.text("waits")) },
+                    n.optJSONObject("shape")?.let(::shape),
                     n.text("scene"), n.text("mood"), n.optBoolean("upright", true),
                 ),
                 o.text("saved")?.let(Uri::parse), o.optJSONObject("savedEdit")?.let(::edit), o.optInt("width"), o.optInt("height"),

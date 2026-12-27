@@ -15,8 +15,10 @@ interface Memory {
     var saveAll: Boolean
     /** The user knows that their voice may go to the provider of the phone's speech service, and agreed. */
     var voiceTold: Boolean
-    /** Which cameras and sizes give stretched pictures, as [Shapes] wrote it. */
+    /** What was measured about stretched pictures, as [Shapes] wrote it. */
     var shapes: String
+    /** What the user chose about them. */
+    var ownShapes: String
     /** A Look is put on new photos by itself. */
     var autoLook: Boolean
     /** Names of favourite Looks, one on each line. */
@@ -33,6 +35,7 @@ interface Memory {
         override var voiceTold = false
         override var album = true
         override var shapes = ""
+        override var ownShapes = ""
         override var autoLook = false
         override var hearts = ""
         override var left = 0
@@ -48,10 +51,13 @@ class PhoneMemory(context: Context) : Memory {
     override var saveAll by flag("save_all", false)
     override var voiceTold by flag("voice_told", false)
     override var album by flag("album_told", false)
-    // Under a new name: what builds before 9 wrote down was not always proven.
+    // Under a new name: build 9 blamed the wrong picture, and builds before it wrote down what was not proven.
     override var shapes: String
-        get() = kept.getString("proven_shapes", null).orEmpty()
-        set(v) = kept.edit { putString("proven_shapes", v); remove("shapes"); remove("sizes") }
+        get() = kept.getString("measured_shapes", null).orEmpty()
+        set(v) = kept.edit { putString("measured_shapes", v); remove("proven_shapes"); remove("shapes"); remove("sizes") }
+    override var ownShapes: String
+        get() = kept.getString("own_shapes", null).orEmpty()
+        set(v) = kept.edit { putString("own_shapes", v) }
     override var autoLook by flag("auto_look", false)
     override var hearts: String
         get() = kept.getString("hearts", null).orEmpty()

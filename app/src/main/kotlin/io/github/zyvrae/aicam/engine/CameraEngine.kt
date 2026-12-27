@@ -71,14 +71,8 @@ interface CameraEngine {
     val session: Int get() = 0
     /** Which of the phone's own processing to use, if it has any that leaves the rest working. */
     fun enhance(kind: Enhance) = Unit
-    /** What is known about stretched pictures on this phone. The camera chooses its sizes by it. */
-    var shapes: Shapes?
-        get() = null
-        set(_) {}
     /** The camera, sizes and lens in use now. */
     val source: Source? get() = null
-    /** Starts again with other sizes if those in use turned out to be stretched. */
-    fun refit() = Unit
     /** A test photo to compare with the live picture, never kept or shown. Null if the camera is busy: a real photo never waits for one to start. */
     suspend fun probe(): Film? = null
     /** Called off the main thread with a small upright copy of the live picture about ten times a second, while set. Not reused soon. */

@@ -35,7 +35,7 @@ fun middle(w: Int, h: Int, aspect: Float): Rect {
 }
 
 /** The part of a photo of [w] x [h], as it lies in the file, that the finder showed. */
-private fun region(w: Int, h: Int, film: Film, aspect: Float): Rect {
+internal fun region(w: Int, h: Int, film: Film, aspect: Float): Rect {
     // Before turning, a sideways photo has its sides swapped, and so has the shape we want, and so has a stretch.
     val sideways = film.turn % 180 != 0
     val wide = if (sideways) 1 / film.stretch else film.stretch
@@ -96,9 +96,9 @@ fun outline(film: Film): LumaGrid? = try {
 
 /**
  * Several photos of one moment as one clean one, already cut to what the finder showed, but still lying as the camera gave it.
- * [small] is a phone with little memory. Null if there is not enough of it, or the photo cannot be read.
+ * [small] is a phone with little memory. With [side] a smaller copy whose short side is at least about that. Null if there is not enough of it, or the photo cannot be read.
  */
-internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boolean, alive: () -> Boolean = { true }, spent: (String, Long) -> Unit = { _, _ -> }): Pair<ByteArray, Pair<Done, Size>>? {
+internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boolean, side: Int? = null, alive: () -> Boolean = { true }, spent: (String, Long) -> Unit = { _, _ -> }): Pair<ByteArray, Pair<Done, Size>>? {
     val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(film.jpeg, 0, film.jpeg.size, size)
     if (size.outWidth <= 0 || size.outHeight <= 0) return null
@@ -107,6 +107,7 @@ internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boole
     val most = if (small) 9_000_000L else 20_000_000L
     var sample = 1
     while (cut.width().toLong() * cut.height() / (sample * sample) > most) sample *= 2
+    if (side != null) while (minOf(cut.width(), cut.height()) / (sample * 2) >= side * .8f) sample *= 2
     val narrow = minOf(aspect, 1 / aspect)
     while (sample <= 8) {
         try {
@@ -135,7 +136,7 @@ internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boole
             if (film.turn % 180 != 0) { val t = w; w = h; h = t }
             if (film.stretch > 1) w /= film.stretch else h *= film.stretch
             val out = ByteArrayOutputStream(film.jpeg.size)
-            if (!base.compress(Bitmap.CompressFormat.JPEG, 97, out)) return null
+            if (!base.compress(Bitmap.CompressFormat.JPEG, if (side == null) 97 else 95, out)) return null
             base.recycle()
             spent("pack", (System.nanoTime() - t0) / 1_000_000)
             return out.toByteArray() to (done to Size(w.roundToInt(), h.roundToInt()))
