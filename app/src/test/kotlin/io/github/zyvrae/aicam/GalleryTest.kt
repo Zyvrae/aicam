@@ -19,6 +19,7 @@ import io.github.zyvrae.aicam.engine.Note
 import io.github.zyvrae.aicam.engine.finish.Edit
 import io.github.zyvrae.aicam.engine.live.Gallery
 import io.github.zyvrae.aicam.engine.live.develop
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -150,6 +151,75 @@ class GalleryTest {
         val (saved, _) = again.save(frame)
         assertEquals(225 to 400, saved.width to saved.height)
         assertTrue("byte for byte", File(RuntimeEnvironment.getApplication().filesDir, "photos/${frame.id}/original.jpg").readBytes().contentEquals(film.jpeg))
+    }
+
+    /** A scene with soft light, colours, skin tones and edges, large enough to be shown smaller than it is saved. */
+    private fun scene(): Film {
+        val w = 2400; val h = 1800; val px = IntArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val soft = (40 + 170 * x / w + 30 * kotlin.math.sin(y / 90f)).toInt()
+            px[y * w + x] = if ((x - 700) * (x - 700) + (y - 900) * (y - 900) < 300 * 300) Color.rgb(200, 150, 120) else if (x > 1500 && y in 500..1200) Color.rgb(40, 120, soft) else Color.rgb(soft, soft * 9 / 10, soft * 8 / 10)
+        }
+        return Film(ByteArrayOutputStream().also { Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 95, it) }.toByteArray(), 0, false)
+    }
+
+    @Test fun `the saved photo is the one that was on the screen`() = runBlocking {
+        val frame = (gallery.keep(scene(), 4f / 3, Edit(), Note()) as Keep).frame
+        for (edit in listOf(Edit(look = "Neon", strength = 1f), Edit(look = "Brass", strength = .35f, auto = .5f), Edit())) {
+            val seen = mutableListOf<io.github.zyvrae.aicam.engine.Shown>()
+            gallery.show(frame.copy(edit = edit), 1080) { seen += it }
+            val shown = seen.last().picture
+            val n = media.rows.size + 1L
+            // As if the app had been closed in between.
+            val (_, result) = Gallery(RuntimeEnvironment.getApplication()).save(frame.copy(edit = edit)); assertTrue("$result", result is Saved)
+            val saved = Bitmap.createScaledBitmap(BitmapFactory.decodeFile(media.saved(n).path), shown.width, shown.height, true)
+            var most = 0; var sum = 0L; var count = 0
+            for (y in 4 until shown.height - 4 step 7) for (x in 4 until shown.width - 4 step 7) for (c in 0..16 step 8) {
+                val d = kotlin.math.abs((shown.getPixel(x, y) shr c and 255) - (saved.getPixel(x, y) shr c and 255)); most = maxOf(most, d); sum += d; count++
+            }
+            println("report saved against shown, ${edit.look}: ${"%.2f".format(sum / count.toFloat())} of 255 on average, $most at most (edges)")
+            assertTrue("${edit.look}: ${sum / count.toFloat()}", sum / count.toFloat() < 1.5f)
+        }
+    }
+
+    @Test fun `an own look is on the screen, in the small pictures and in the saved photo`() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        // Swaps red and blue, so it cannot be missed.
+        val text = "TITLE \"Swap\"\nLUT_3D_SIZE 17\n" + buildString { for (i in 0 until 17 * 17 * 17) append("${i / 289 / 16f} ${i / 17 % 17 / 16f} ${i % 17 / 16f}\n") }
+        val file = Uri.parse("content://files/swap.cube")
+        org.robolectric.Shadows.shadowOf(app.contentResolver).registerInputStream(file, text.byteInputStream())
+        assertEquals("Swap" to null, gallery.bringLook(file))
+        assertEquals(listOf("Swap"), gallery.ownLooks())
+        val frame = (gallery.keep(film(0), 4f / 3, Edit(look = "Swap", strength = 1f), Note()) as Keep).frame
+        fun blueAtTopLeft(b: Bitmap) { val c = b.getPixel(b.width / 8, b.height / 8); assertTrue(Integer.toHexString(c), Color.blue(c) > 150 && Color.red(c) < 90) }
+        gallery.show(frame, 1080) { blueAtTopLeft(it.picture) }
+        val tries = gallery.tries(frame)!!
+        assertEquals(51, tries.looks.size); assertEquals(5, tries.forThis.size); blueAtTopLeft(tries.looks.getValue("Swap"))
+        gallery.save(frame); blueAtTopLeft(BitmapFactory.decodeFile(media.saved(media.rows.size.toLong()).path))
+        gallery.removeLook("Swap"); assertEquals(emptyList<String>(), gallery.ownLooks())
+        blueAtTopLeft(Gallery(app).show(frame, 360)!!)
+    }
+
+    @Test fun `a new look comes from the photo that lies ready, small first, and even while others are read`() = runBlocking {
+        val frame = (gallery.keep(scene(), 4f / 3, Edit(), Note()) as Keep).frame
+        gallery.show(frame, 1080) { }
+        // Without the file nothing can be read or finished again, so whatever comes was ready.
+        File(RuntimeEnvironment.getApplication().filesDir, "photos/${frame.id}/original.jpg").delete()
+        val seen = mutableListOf<Int>()
+        val start = System.nanoTime()
+        gallery.show(frame.copy(edit = Edit(look = "Pepper", strength = 1f)), 1080) { if (seen.isEmpty()) println("report first picture after ${(System.nanoTime() - start) / 1_000_000} ms with the processor"); seen += it.picture.height }
+        println("report sharp one after ${(System.nanoTime() - start) / 1_000_000} ms")
+        assertEquals(listOf(360, 1080), seen)
+        // The next tap ends the slow half. What came quickly stays.
+        seen.clear()
+        lateinit var job: kotlinx.coroutines.Job
+        job = launch { gallery.show(frame.copy(edit = Edit(look = "Neon")), 1080) { seen += it.picture.height; job.cancel() } }
+        job.join()
+        assertEquals(listOf(360), seen)
+        // Nothing stays in memory once nobody looks.
+        gallery.rest(); seen.clear()
+        gallery.show(frame, 1080) { seen += it.picture.height }
+        assertEquals(emptyList<Int>(), seen)
     }
 
     @Test fun `photos of one moment are merged once, and that is written down`() = runBlocking {

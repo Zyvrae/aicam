@@ -1,7 +1,6 @@
 import { type Idea, readWish, tipFits } from "./answer.ts";
 import { findCrop, overlap, type Reach, type Shot } from "./crop.ts";
 import { jpegSize } from "./jpeg.ts";
-import { readLook } from "./look.ts";
 import type { Board } from "./board.ts";
 import { type Face, type Seen, subjectFirst } from "./people.ts";
 import { ask, type AskOptions, usable, within } from "./providers.ts";
@@ -95,7 +94,6 @@ export async function scan(request: Request, s: Services): Promise<Response> {
     const ideas = answer.found ? answer.ideas : [];
     const shots = different(subjectFirst(ideas.map((idea) => ({ idea, shot: findCrop(idea.subject, shape, finder, reach) })), seen, shape, finder, reach, wish !== ""));
     if (!shots.length) return reply(200, { result: "nothing_found", tip: answer.found ? "" : answer.tip, ...about, test: facts });
-    const look = answer.found ? answer.look : readLook({}, seen.faces.length > 0);
     return reply(200, {
       result: shots[0]!.shot.alreadyGood ? "already_good" : "found",
       ideas: shots.map(({ idea, shot }) => {
@@ -105,13 +103,19 @@ export async function scan(request: Request, s: Services): Promise<Response> {
           tip: keep ? idea.tip : "",
           tip_kind: keep ? idea.tipKind : "none",
           reason: idea.reason,
+          // Where the subject is, in shares of the picture. The phone tries framings of its own round it.
+          box: idea.subject.box.map((v) => Math.round(v) / 1000),
+          kind: idea.subject.kind,
+          facing: idea.subject.facing,
           crop: shot.crop,
           zoom: shot.zoom,
           megapixels: shot.megapixels,
           already_good: shot.alreadyGood,
         };
       }),
-      ...look,
+      // For choosing Looks on the phone. Empty if the AI did not say.
+      place: answer.found ? answer.feel.place : "",
+      mood: answer.found ? answer.feel.mood : "",
       ...about,
       test: {
         ...facts,

@@ -5,7 +5,7 @@ export const idea = {
 };
 export const good = {
   scene: "Low sun on snow", found: true, people: false, ideas: [idea],
-  adjust: { exposure: 5, contrast: 0, highlights: -10, shadows: 10, warmth: 5, saturation: 0 }, look: "Chalk", strength: 50, nothing_tip: "",
+  place: "nature", mood: "calm", nothing_tip: "",
 };
 export const withIdea = (more: object) => ({ ...good, ideas: [{ ...idea, ...more }] });
 

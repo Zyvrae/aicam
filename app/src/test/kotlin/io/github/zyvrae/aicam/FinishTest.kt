@@ -72,6 +72,28 @@ class FinishTest {
         assertEquals(fair.exposure, dark.exposure, .001f)
     }
 
+    /** Everything `scripts/check-shader.cjs` needs to draw the same with the graphics chip's program, and what this one drew. */
+    @Test fun `the look is written down for the shader check`() {
+        val w = 300; val h = 200
+        val p = ArrayPixels(w, h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val soft = 128 + 100 * kotlin.math.sin(x / 23f) * kotlin.math.cos(y / 17f); val hard = if ((x / 20 + y / 20) % 2 == 0) 40 else 0
+            p.all[y * w + x] = -0x1000000 or ((soft + hard).toInt().coerceIn(0, 255) shl 16) or ((x * 255 / w) shl 8) or (y * 255 / h)
+        }
+        val folder = File(PictureSet.root, "app/build/shader").apply { mkdirs() }
+        fun bytes(p: ArrayPixels) = ByteArray(p.all.size * 4) { i -> val c = p.all[i / 4]; (if (i % 4 == 3) 255 else c shr (16 - i % 4 * 8)).toByte() }
+        File(folder, "in.rgba").writeBytes(bytes(p))
+        val list = listOf(Triple("Neon", 1f, .5f), Triple("Pepper", .6f, 0f), Triple("Brass", .35f, .62f), Triple(null, 0f, .4f))
+        list.forEachIndexed { n, (name, much, sharp) ->
+            val o = ArrayPixels(w, h).also { p.all.copyInto(it.all) }
+            Finish.look(o, looks.table(name), much, io.github.zyvrae.aicam.engine.finish.Edges(sharp, .004f))
+            File(folder, "$n.rgba").writeBytes(bytes(o))
+            val cube = looks.table(name)?.values ?: FloatArray(Looks.Side * Looks.Side * Looks.Side * 3)
+            File(folder, "$n.cube").writeBytes(java.nio.ByteBuffer.allocate(cube.size * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).also { it.asFloatBuffer().put(cube) }.array())
+        }
+        File(folder, "list.json").writeText("""{"w":$w,"h":$h,"side":${Looks.Side},"all":[${list.joinToString { "[${it.second},${it.third},.004]".replace(",.", ",0.") }}]}""")
+    }
+
     @Test fun `test pictures, finished`() {
         if (PictureSet.folder == null) return
         val chosen = PictureSet.entries.groupBy { it.group }.flatMap { (_, l) -> l.take(3) }

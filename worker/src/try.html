@@ -131,10 +131,7 @@ async function run(file, { shape, zoom, think, front, service, private: privatel
     ].filter(Boolean).join(" · ")));
     card.append(block);
   });
-  if (answer.look) {
-    const changes = Object.entries(answer.adjust).filter(([, v]) => v).map(([k, v]) => k + " " + (v > 0 ? "+" : "") + v);
-    card.append(make("p", "facts", "Look: " + (answer.look === "none" ? "none" : answer.look + " " + answer.strength) + (changes.length ? " · " + changes.join(", ") : "") + ". Not shown in these pictures yet"));
-  }
+  if (answer.place || answer.mood) card.append(make("p", "facts", [answer.place, answer.mood].filter(Boolean).join(", ") + ": the phone picks the Looks"));
   const facts = [
     (took / 1000).toFixed(1) + " s in all",
     answer.ms !== undefined && (answer.ms / 1000).toFixed(1) + " s in the Worker",

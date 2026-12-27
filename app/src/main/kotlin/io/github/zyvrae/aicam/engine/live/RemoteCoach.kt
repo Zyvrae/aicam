@@ -10,11 +10,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.zyvrae.aicam.coach.CoachResult
 import io.github.zyvrae.aicam.coach.CoachTarget
+import io.github.zyvrae.aicam.coach.Kind
+import io.github.zyvrae.aicam.coach.Thing
 import io.github.zyvrae.aicam.engine.CoachEngine
 import io.github.zyvrae.aicam.engine.CoachFrame
 import io.github.zyvrae.aicam.engine.CoachTimeoutMs
 import io.github.zyvrae.aicam.engine.ScanReport
-import io.github.zyvrae.aicam.engine.finish.Looks
+import io.github.zyvrae.aicam.engine.finish.Mood
+import io.github.zyvrae.aicam.engine.finish.Scene
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -157,8 +160,7 @@ internal fun query(frame: CoachFrame, shape: Float): String {
 internal fun readReply(reply: JSONObject, now: ZonedDateTime): CoachResult = when (reply.optString("result")) {
     "found", "already_good" -> {
         val ideas = reply.getJSONArray("ideas")
-        val look = reply.optString("look").takeIf { it in Looks.Names && reply.optInt("strength") > 0 }
-        (0 until ideas.length()).mapNotNull { readIdea(ideas.getJSONObject(it))?.copy(look = look, lookStrength = (reply.optInt("strength") / 100f).coerceIn(0f, 1f)) }.takeIf { it.isNotEmpty() }?.let { CoachResult.Found(it) } ?: CoachResult.Failed
+        (0 until ideas.length()).mapNotNull { readIdea(ideas.getJSONObject(it))?.copy(scene = Scene.of(reply.optString("place"))?.name, mood = Mood.of(reply.optString("mood"))?.name) }.takeIf { it.isNotEmpty() }?.let { CoachResult.Found(it) } ?: CoachResult.Failed
     }
     "nothing_found" -> CoachResult.NothingFound(reply.text("tip"))
     "slow_down" -> CoachResult.SlowDown
@@ -173,14 +175,23 @@ private fun readIdea(idea: JSONObject): CoachTarget? {
     val name = idea.text("subject")
     val tip = idea.text("tip")
     val why = idea.optString("reason").trim().take(90).ifEmpty { null }
-    if (idea.optBoolean("already_good")) return CoachTarget(.5f, .5f, 1f, name, tip, good = true, reason = why)
+    val thing = readThing(idea)
+    if (idea.optBoolean("already_good")) return CoachTarget(.5f, .5f, 1f, name, tip, good = true, reason = why, thing = thing)
     val crop = idea.getJSONObject("crop")
     val (x, y, w, h) = listOf("x", "y", "width", "height").map { crop.getDouble(it).toFloat() }
     val cx = x + w / 2
     val cy = y + h / 2
     if (w !in .05f..1.001f || h !in .05f..1.001f || cx !in -.2f..1.2f || cy !in -.2f..1.2f) return null
     // The finder and the crop have one shape, so one number says how much closer it is.
-    return CoachTarget(cx, cy, (1 / maxOf(w, h)).coerceAtLeast(1f), name, tip, reason = why)
+    return CoachTarget(cx, cy, (1 / maxOf(w, h)).coerceAtLeast(1f), name, tip, reason = why, thing = thing)
+}
+
+/** Where the subject is. Without it, or if it makes no sense, the phone keeps to the crop that came. */
+private fun readThing(idea: JSONObject): Thing? {
+    val box = idea.optJSONArray("box")?.takeIf { it.length() == 4 } ?: return null
+    val (l, t, r, b) = List(4) { box.optDouble(it, -1.0).toFloat() }
+    if (listOf(l, t, r, b).any { it !in 0f..1f } || r - l < .005f || b - t < .005f) return null
+    return Thing(l, t, r, b, Kind.of(idea.optString("kind")) ?: return null, when (idea.optString("facing")) { "left" -> -1; "right" -> 1; else -> 0 })
 }
 
 /** "at 14:05", "tomorrow at 9:00", in the phone's own time. */

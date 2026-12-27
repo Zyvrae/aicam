@@ -19,15 +19,22 @@ import io.github.zyvrae.aicam.engine.Keep
 import io.github.zyvrae.aicam.engine.KeepResult
 import io.github.zyvrae.aicam.engine.NoKeep
 import io.github.zyvrae.aicam.engine.Note
+import io.github.zyvrae.aicam.engine.finish.Edges
 import io.github.zyvrae.aicam.engine.finish.Edit
+import io.github.zyvrae.aicam.engine.finish.Finish
 import io.github.zyvrae.aicam.engine.finish.Looks
 import io.github.zyvrae.aicam.engine.NotSaved
 import io.github.zyvrae.aicam.engine.PhotoStore
 import io.github.zyvrae.aicam.engine.SaveResult
 import io.github.zyvrae.aicam.engine.Saved
+import io.github.zyvrae.aicam.engine.Shown
+import io.github.zyvrae.aicam.engine.Tries
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -43,15 +50,16 @@ private const val Folder = "AI Cam"
 class Gallery(
     private val context: Context, faceEngine: FaceEngine? = null, private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
 ) : PhotoStore {
-    private val table by lazy { Looks(context.assets.open("looks.bin").use { it.readBytes() }) }
-    private val looks = { table }
+    private val ours by lazy { Looks(context.assets.open("looks.bin").use { it.readBytes() }) }
+    private val own = OwnLooks(File(context.filesDir, "looks"))
+    private val table = { name: String? -> if (name == null) null else ours.table(name) ?: own.table(name) }
     /** How bright faces are, so that they decide the brightness. Nothing else about them is used, and nothing is kept. */
     private val faces: (suspend (Bitmap) -> List<Float>)? = faceEngine?.let { e -> { b -> e.find(b).map { it.light / 255 }.filter { it >= 0 } } }
     private val files get() = context.contentResolver
     private val modern = Build.VERSION.SDK_INT >= 29
     private val shelf: Uri = if (modern) Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else Media.EXTERNAL_CONTENT_URI
 
-    private val roll = Roll(File(context.filesDir, "photos"), looks, faces)
+    private val roll = Roll(File(context.filesDir, "photos"), table, faces)
 
     override suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult = withContext(io + NonCancellable) {
         try {
@@ -61,7 +69,68 @@ class Gallery(
     }
 
     override suspend fun frames(): List<Frame> = withContext(io) { runCatching { roll.all() }.getOrDefault(emptyList()) }
-    override suspend fun show(frame: Frame, side: Int): Bitmap? = withContext(io) { quietly { roll.show(roll.merge(frame), side) } }
+    override suspend fun show(frame: Frame, side: Int): Bitmap? = withContext(io) {
+        quietly { roll.lay(roll.merge(frame), side)?.let { d -> if (frame.edit.on) looked(d.made, d.recipe.edges(frame.edit), frame.edit) else d.source } }
+    }
+
+    private fun looked(made: Bitmap, edges: Edges, edit: Edit, alive: () -> Boolean = { true }): Bitmap {
+        val to = Bitmap.createBitmap(made.width, made.height, Bitmap.Config.ARGB_8888)
+        // Without a Look and an edge to sharpen nothing would be written.
+        val cube = table(edit.look)
+        if ((cube == null || edit.strength <= 0) && edges.sharp <= .01f) return made
+        Finish.look(BitmapPixels(made, to), cube, edit.strength, edges, alive)
+        return to
+    }
+
+    /** Looks do not wait for photos being read or saved. */
+    private val darkroom by lazy { Darkroom { context.assets.open("look.frag").use { it.readBytes().decodeToString() } } }
+
+    override suspend fun show(frame: Frame, side: Int, step: (Shown) -> Unit) {
+        val edit = frame.edit
+        val job = currentCoroutineContext().job
+        /** What is quick is always finished and shown, so the picture follows a finger that never stops. What is slow ends with the next tap. */
+        suspend fun put(desk: Roll.Desk) {
+            if (!edit.on) return step(Shown(desk.source, "ready"))
+            val edges = desk.recipe.edges(edit)
+            val cube = table(edit.look)
+            val drawn = withContext(NonCancellable) { darkroom.draw(desk.made, cube, edit.strength, edges)?.also { step(Shown(it, Chip)) } }
+            if (drawn != null) return
+            if (desk.made.width > desk.small.width) withContext(NonCancellable) { step(Shown(withContext(Dispatchers.Default) { looked(desk.small, edges, edit) }, "$Processor, small")) }
+            val sharp = withContext(Dispatchers.Default) { looked(desk.made, edges, edit) { job.isActive } }
+            job.ensureActive()
+            step(Shown(sharp, Processor))
+        }
+        try {
+            val here = roll.ready(frame, side, any = true)
+            if (here != null) put(here)
+            if (here?.side == side) return
+            val new = withContext(io) { roll.lay(roll.merge(frame), side, { job.isActive }) { quick -> if (here == null) withContext(NonCancellable) { put(quick) } } }
+            job.ensureActive()
+            if (new != null) put(new)
+        } catch (e: IOException) { } catch (e: org.json.JSONException) { } catch (e: OutOfMemoryError) { roll.clear() }
+    }
+
+    override suspend fun suits(frame: Frame): String? = withContext(io) { quietly { roll.suits(frame).firstOrNull() } }
+
+    override suspend fun tries(frame: Frame): Tries? {
+        val (desk, best) = withContext(io) { quietly { (roll.ready(frame, 0, any = true) ?: roll.lay(roll.merge(frame), 360))?.let { it to roll.suits(frame) } } } ?: return null
+        return withContext(Dispatchers.Default) {
+            val small = Roll.smaller(desk.made, 132)
+            val none = Edges(0f, 0f)
+            Tries(small, (Looks.Names + own.names()).associateWith { name -> ensureActive(); looked(small, none, frame.edit.copy(look = name)) }, best)
+        }
+    }
+
+    override suspend fun ownLooks(): List<String> = withContext(Dispatchers.Default) { own.names() }
+    override suspend fun removeLook(name: String) = withContext(Dispatchers.Default) { own.remove(name) }
+    override suspend fun bringLook(file: Uri): Pair<String?, String?> = withContext(Dispatchers.IO) {
+        try {
+            val name = runCatching { files.query(file, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull()
+            files.openInputStream(file)?.use { own.add(it, name) } ?: (null to "This file cannot be opened.")
+        } catch (e: IOException) { null to "This file cannot be read." } catch (e: SecurityException) { null to "This file cannot be opened." } catch (e: OutOfMemoryError) { null to "This table is too large for this phone." }
+    }
+
+    override fun rest() { roll.clear(); darkroom.rest() }
     override suspend fun original(frame: Frame, side: Int): Bitmap? = withContext(io) { quietly { roll.picture(frame.id, side, untouched = true) } }
     override suspend fun change(frame: Frame) { withContext(io + NonCancellable) { quietly { roll.change(frame) } } }
     override suspend fun forget(frame: Frame) { withContext(io + NonCancellable) { quietly { roll.forget(frame.id) } } }
@@ -169,6 +238,8 @@ class Gallery(
     private fun sampleFor(w: Int, h: Int, side: Int) = maxOf(minOf(w, h) / side, (maxOf(w, h) + 4095) / 4096, 1)
 
     private companion object {
+        const val Chip = "graphics chip"
+        const val Processor = "processor"
         @Suppress("DEPRECATION")
         val Copied = listOf(
             ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL, ExifInterface.TAG_EXPOSURE_TIME, ExifInterface.TAG_F_NUMBER,

@@ -31,7 +31,8 @@ private val Services = mapOf("groq" to "Groq", "workers_ai" to "Cloudflare Worke
 /** Why there is this photo, and what was done to it. Only what was written down when it happened; what is not known is left out. */
 fun why(f: Frame): List<Pair<String, String>> = buildList {
     val n = f.note
-    val framed = n.service?.let { Services[it] ?: it } ?: if (n.phone) "this phone" else null
+    // An AI service can find the subject and this phone the framing round it.
+    val framed = listOfNotNull(n.service?.let { Services[it] ?: it }, "this phone".takeIf { n.phone }).joinToString(" and ").ifEmpty { null }
     add("Taken by" to if (n.byItself) "The auto shutter" else "You")
     add("Framed by" to (framed?.replaceFirstChar(Char::uppercase) ?: "You"))
     n.idea?.let { add("Idea" to it) }

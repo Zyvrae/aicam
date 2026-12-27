@@ -7,10 +7,14 @@ import kotlin.math.abs
  * much closer than that picture it is. [good] means the view as it was is already that photo.
  */
 data class CoachTarget(val x: Float, val y: Float, val zoom: Float, val subject: String?, val tip: String?, val good: Boolean = false,
-    /** A Look the scan suggests for the finished photo, and how strong, 0 to 1. */
-    val look: String? = null, val lookStrength: Float = 0f,
+    /** What the scan says the picture shows and how it feels. The phone picks Looks from these. */
+    val scene: String? = null, val mood: String? = null,
     /** Why this is a good photo, in the service's own short words. */
     val reason: String? = null,
+    /** Where the subject is and what it is, if the scan said so. */
+    val thing: Thing? = null,
+    /** The phone chose this framing itself, for a subject the scan found. */
+    val own: Boolean = false,
 )
 
 /** What the coach can answer. */

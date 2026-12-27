@@ -53,7 +53,8 @@ object ScreenFrames {
         val app = "App %d of %d late, worst %.0f ms".format(Locale.ROOT, late.get(), drawn.get(), worstMs)
         val f = finder.lastFaces
         val faces = if (f == null) "Faces off" else "Faces ${f.faces.size}, ${f.ms} ms at ${f.side}, the phone's own finder: ${f.theirs ?: "nothing"}"
-        return "$camera\n$app\n$faces\n$heat"
+        val look = finder.change?.let { (ms, by) -> "Look change $ms ms, $by" } ?: "No Look changed yet"
+        return "$camera\n$app\n$faces\n$look\n$heat"
     }
 }
 

@@ -17,6 +17,8 @@ interface Memory {
     var voiceTold: Boolean
     /** Which cameras and sizes give stretched pictures, as [Shapes] wrote it. */
     var shapes: String
+    /** Names of favourite Looks, one on each line. */
+    var hearts: String
     /** The user has read where photos go. */
     var album: Boolean
     /** Scans left on [leftDay], as the Worker last said. Days count from 1970, as the limit starts anew at 00:00 UTC. */
@@ -29,6 +31,7 @@ interface Memory {
         override var voiceTold = false
         override var album = true
         override var shapes = ""
+        override var hearts = ""
         override var left = 0
         override var leftDay = 0
     }
@@ -45,6 +48,9 @@ class PhoneMemory(context: Context) : Memory {
     override var shapes: String
         get() = kept.getString("shapes", null).orEmpty()
         set(v) = kept.edit { putString("shapes", v) }
+    override var hearts: String
+        get() = kept.getString("hearts", null).orEmpty()
+        set(v) = kept.edit { putString("hearts", v) }
     override var left by number("scans_left")
     override var leftDay by number("scans_left_day")
 

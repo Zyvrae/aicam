@@ -150,6 +150,20 @@ class StillStore : PhotoStore {
     override suspend fun frames() = kept.values.reversed()
     override suspend fun show(frame: Frame, side: Int) = films[frame.id]?.let { (f, a) -> develop(f, a) }
     override suspend fun original(frame: Frame, side: Int) = show(frame, side)
+    val own = mutableListOf<String>()
+    override suspend fun ownLooks() = own.toList()
+    override suspend fun removeLook(name: String) { own -= name }
+    override suspend fun suits(frame: Frame) = "Brass"
+    /** Real Looks on the photo, so that the picker can be judged by eye. */
+    override suspend fun tries(frame: Frame): io.github.zyvrae.aicam.engine.Tries? {
+        val b = show(frame, 0) ?: return null
+        val k = 132f / minOf(b.width, b.height)
+        val small = Bitmap.createScaledBitmap(b, (b.width * k).toInt(), (b.height * k).toInt(), true)
+        fun with(name: String): Bitmap { val c = small.copy(Bitmap.Config.ARGB_8888, true); io.github.zyvrae.aicam.engine.finish.Finish.look(io.github.zyvrae.aicam.engine.live.BitmapPixels(c), looks.table(name), 1f, io.github.zyvrae.aicam.engine.finish.Edges(0f, 0f)); return c }
+        val book = io.github.zyvrae.aicam.engine.finish.LookBook
+        return io.github.zyvrae.aicam.engine.Tries(small, book.Names.associateWith(::with), book.forPhoto(book.sight(io.github.zyvrae.aicam.engine.live.BitmapPixels(small), false), null, null, looks::table))
+    }
+    private val looks by lazy { io.github.zyvrae.aicam.engine.finish.Looks(java.io.File(PictureSet.root, "app/src/main/assets/looks.bin").readBytes()) }
     override suspend fun change(frame: Frame) { kept[frame.id] = frame; changes++ }
     override suspend fun save(frame: Frame): Pair<Frame, SaveResult> {
         if (full) return frame to NotSaved.NoRoom

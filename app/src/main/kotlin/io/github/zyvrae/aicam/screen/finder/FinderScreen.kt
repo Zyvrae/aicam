@@ -451,6 +451,8 @@ private fun CoachInfo(state: FinderState) = Column(horizontalAlignment = Alignme
             !state.live -> if (target?.good == true) "Already a good shot" else target?.tip ?: "Take the photo"
             // Only the score may say so.
             state.goodShot -> "Good shot"
+            // Nothing to move. What could still be done comes below, from the scan.
+            target?.good == true && state.missing == null -> "Your view is the best one"
             else -> target?.tip.takeIf { target?.good != true } ?: state.missing?.fix ?: "Take the photo"
         }
         CoachPhase.Lost -> state.direction

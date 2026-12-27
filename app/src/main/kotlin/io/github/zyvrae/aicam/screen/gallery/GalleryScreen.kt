@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,11 +43,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.min
-import io.github.zyvrae.aicam.control.PeekStrip
 import io.github.zyvrae.aicam.control.Press
 import io.github.zyvrae.aicam.control.Ring
 import io.github.zyvrae.aicam.control.RingSpec
@@ -54,7 +55,6 @@ import io.github.zyvrae.aicam.control.RingState
 import io.github.zyvrae.aicam.design.DotNumber
 import io.github.zyvrae.aicam.design.Squircle
 import io.github.zyvrae.aicam.engine.Frame
-import io.github.zyvrae.aicam.engine.finish.Looks
 import io.github.zyvrae.aicam.screen.finder.Item
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -73,6 +73,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.zyvrae.aicam.control.Chip
 import io.github.zyvrae.aicam.control.RoundButton
+import io.github.zyvrae.aicam.design.Glyph
 import io.github.zyvrae.aicam.design.Icon
 import io.github.zyvrae.aicam.design.Ink
 import io.github.zyvrae.aicam.design.Type
@@ -99,6 +100,7 @@ fun GalleryScreen(state: FinderState) {
     var panel by remember { mutableStateOf<Panel?>(null) }
     var menu by remember { mutableStateOf(false) }
     var why by remember { mutableStateOf(false) }
+    DisposableEffect(state) { onDispose(state::rest) }
     BackHandler { if (why) why = false else if (menu) menu = false else state.viewing = false }
     LaunchedEffect(pager.currentPage) { menu = false; why = false }
     val scope = rememberCoroutineScope()
@@ -107,6 +109,7 @@ fun GalleryScreen(state: FinderState) {
         Modifier.fillMaxSize().background(Ink.Black).pointerInput(Unit) { detectTapGestures { } }.windowInsetsPadding(WindowInsets.safeDrawing).padding(8.dp),
     ) {
         val wide = maxWidth > maxHeight
+        val low = !wide && maxHeight < 700.dp
         val side = min(maxWidth * .44f, 380.dp)
         val top: @Composable () -> Unit = {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -114,7 +117,7 @@ fun GalleryScreen(state: FinderState) {
                 Words(if (now != null && now.saved == null) "Not saved yet" else if (count > 1) "${page + 1} of $count" else "Last photo", Type.Label, Modifier.weight(1f))
                 if (now?.frame != null) RoundButton(Icon.More, "More about this photo", { menu = !menu }) else Spacer(Modifier.size(48.dp))
             }
-            if (state.waiting.size > 1 || state.waiting.isNotEmpty() && now?.saved != null) WaitingRow(state, now?.frame?.id) { id -> scope.launch { pager.animateScrollToPage(items.indexOfFirst { it.frame?.id == id }.coerceAtLeast(0)) } }
+            if (panel != Panel.Look) if (state.waiting.size > 1 || state.waiting.isNotEmpty() && now?.saved != null) WaitingRow(state, now?.frame?.id) { id -> scope.launch { pager.animateScrollToPage(items.indexOfFirst { it.frame?.id == id }.coerceAtLeast(0)) } }
         }
         val photo: @Composable (Modifier) -> Unit = { m ->
             HorizontalPager(pager, m, pageSpacing = 12.dp, key = { item(it)?.key ?: "new" }) { i ->
@@ -124,7 +127,8 @@ fun GalleryScreen(state: FinderState) {
         }
         val foot: @Composable () -> Unit = {
             if (now?.frame != null) Finishing(state, now.frame, panel) { panel = it }
-            Actions(state, now, loose, page)
+            // Choosing a Look needs the room. The photo matters more than its buttons then.
+            if (!(low && panel == Panel.Look && now?.frame != null)) Actions(state, now, loose, page)
         }
         if (wide) Row(Modifier.fillMaxSize(), Arrangement.spacedBy(12.dp)) {
             photo(Modifier.weight(1f).fillMaxHeight())
@@ -173,12 +177,23 @@ private fun Picture(item: Item, state: FinderState, active: Boolean) {
     val closer = remember { Closer() }
     var held by remember { mutableStateOf(false) }
     // Three states: being read, read, and gone. A new finish replaces the old one only when it is there.
-    val full by produceState<Result<ImageBitmap?>?>(null, item.frame?.edit, item.saved, closer.near) {
+    val latest by rememberUpdatedState(item)
+    var drawnBy by remember { mutableStateOf("") }
+    // A new save writes the same picture again, so only a photo without its original depends on it.
+    val full by produceState<Result<ImageBitmap?>?>(null, item.frame?.id ?: item.saved, closer.near) {
         // Every pixel the screen can use, once someone looks closely.
         val side = if (closer.near) 2400 else 1080
-        value = Result.success((item.frame?.let { state.show(it, side) } ?: item.saved?.let { state.open(it, side) })?.asImageBitmap())
+        if (latest.frame == null) value = Result.success(latest.saved?.let { state.open(it, side) }?.asImageBitmap())
+        else snapshotFlow { latest.frame?.edit }.collectLatest { edit ->
+            val frame = latest.frame?.copy(edit = edit ?: return@collectLatest) ?: return@collectLatest
+            var some = false
+            state.show(frame, side) { value = Result.success(it.picture.asImageBitmap()); drawnBy = it.by; some = true }
+            if (!some && value == null) value = Result.success(null)
+        }
     }
     val untouched by produceState<ImageBitmap?>(null, item.frame?.id, held) { if (held && value == null) value = item.frame?.let { state.original(it) }?.asImageBitmap() }
+    // It is on the glass when the frame after the one that draws it begins.
+    LaunchedEffect(full) { if (drawnBy != "") { withFrameNanos { }; withFrameNanos { }; state.seen(drawnBy) } }
     val picture = full?.getOrNull()
     Box(Modifier.fillMaxSize(), Alignment.Center) {
         if (picture != null) {
@@ -193,11 +208,12 @@ private fun Picture(item: Item, state: FinderState, active: Boolean) {
 private fun Finishing(state: FinderState, frame: Frame, open: Panel?, onOpen: (Panel?) -> Unit) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
     val edit = frame.edit
     val latest by rememberUpdatedState(frame)
+    LaunchedEffect(state) { state.findLooks() }
     when (open) {
-        Panel.Auto -> PercentDial("Auto", frame.id, edit.auto) { state.change(latest, latest.edit.copy(on = true, auto = it)) }
+        Panel.Auto -> PercentDial("Auto", frame.id, edit.auto, wait = 120) { state.change(latest, latest.edit.copy(on = true, auto = it)) }
         Panel.Look -> {
             if (edit.look != null) PercentDial("Look", frame.id + edit.look, edit.strength) { state.change(latest, latest.edit.copy(on = true, strength = it)) }
-            PeekStrip(listOf(None) + Looks.Names, edit.look ?: None, { it }, { name -> state.change(latest, latest.edit.copy(on = true, look = name.takeIf { it != None })) })
+            LookPicker(state, frame) { name -> state.change(latest, latest.edit.copy(on = true, look = name)) }
         }
         null -> Unit
     }
@@ -205,17 +221,22 @@ private fun Finishing(state: FinderState, frame: Frame, open: Panel?, onOpen: (P
         fun toggle(p: Panel) { onOpen(if (open == p) null else p); if (!edit.on) state.change(frame, edit.copy(on = true)) }
         Chip(if (edit.on) "Auto ${(edit.auto * 100).roundToInt()}%" else "Auto", edit.on && open == Panel.Auto, { toggle(Panel.Auto) })
         Chip(if (edit.on && edit.look != null) edit.look else "Look", edit.on && open == Panel.Look, { toggle(Panel.Look) })
+        if (edit.on && open == Panel.Look && edit.look != null) {
+            val liked = edit.look in state.hearts
+            Press(if (liked) "Remove ${edit.look} from favourites" else "Add ${edit.look} to favourites", { state.heart(edit.look) }) {
+                Box(Modifier.size(48.dp).background(if (liked) Ink.White else Ink.Surface, CircleShape), Alignment.Center) { Glyph(Icon.Heart, color = if (liked) Ink.Black else Ink.White) }
+            }
+            if (edit.look in state.ownLooks) { val scope = rememberCoroutineScope(); Chip("Remove this Look", false, { scope.launch { state.removeLook(edit.look) } }) }
+        }
         Chip("Off", !edit.on, { onOpen(null); state.change(frame, edit.copy(on = !edit.on)) })
     }
 }
 
-private const val None = "No Look"
-
 @Composable
-private fun PercentDial(name: String, id: String, value: Float, onChange: (Float) -> Unit) {
+private fun PercentDial(name: String, id: String, value: Float, wait: Long = 0, onChange: (Float) -> Unit) {
     val ring = remember(name, id) { RingState(RingSpec.percent(name, (value * 100).roundToInt())) }
     val change by rememberUpdatedState(onChange)
-    LaunchedEffect(ring) { snapshotFlow { ring.detent }.drop(1).collectLatest { delay(120); change(it / 20f) } }
+    LaunchedEffect(ring) { snapshotFlow { ring.detent }.drop(1).collectLatest { delay(wait); change(it / 20f) } }
     DotNumber(ring.text, "${ring.text} percent", instant = { ring.moving })
     Ring(ring, Modifier.padding(top = 4.dp))
 }
