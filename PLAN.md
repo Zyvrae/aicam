@@ -125,7 +125,7 @@ What was wrong, checked in the code: automatic zoom went to about 2x, which enla
 - **The cleanest photo size** is learned: each camera's two largest sizes are tried twice, grain is compared at the size people see, and a smaller one must be clearly cleaner (12%).
 - **Safe if closed:** all photos of a press are on disk before work starts. Unfinished ones, and saves that were cut off, go on at the next start. After two failed tries the photo stays as the camera gave it.
 - **No AI cleaner.** Tried on eight pretend bursts: a tiny net of our own (9,760 numbers) was as good as the arithmetic and 3 to 4 times slower. FFDNet (MIT) was about 1 dB better at night and nowhere clearly by day, with about 25 s for 12 megapixels on this computer. Neither clearly beats the arithmetic within 3 seconds, so no AI touches any photo, faces included.
-- **Measured** on 8 pretend bursts in 4 shapes, against a clean picture: better than a single photo in all 32, by 0.8 to 9.5 dB; least by day with someone running, most at night. A single photo without a burst can only be cleaned gently.
+- **Measured** on 8 pretend bursts in 4 shapes, against a clean picture: better than a single photo in all 32, by 0.8 to 9.7 dB; least by day with someone running, most at night. A single photo without a burst can only be cleaned gently.
 - **Never tried on a real phone:** the time between the photos, darker and brighter photos, learning sizes, memory, heat, and real grain.
 
 ### Decided for build 7
