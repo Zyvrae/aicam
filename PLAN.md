@@ -98,7 +98,7 @@ What was wrong, checked in the code: automatic zoom went to about 2x, which enla
 - **Merging:** in little light up to 4 photos are laid over each other. On pretend bursts this takes out about 4 dB of grain, without ghosts where someone walked. Not used in Pro.
 - **The photo view** shows only the real photo, never the preview in its place. Pinch, or tap twice, to look closely.
 - **Finishing** runs on the phone, on every photo: noise, exposure, highlights and shadows, white balance, contrast, colour, Look, sharpening last. The amounts come from the picture. With people their faces decide the brightness, within limits. Noisy photos are sharpened less.
-- **Ten Looks** are real tables, made by `scripts/looks.py`. A scan may suggest one. Live Looks in the viewfinder come later.
+- **Looks** are real tables, made by `scripts/looks.py`. Since build 7 there are 50.
 - **Originals** stay untouched in the app's own storage, with a small file of what happened. The newest 100 of saved photos are kept, and every photo that is not saved yet.
 - **The photo view:** hold to see the original, an Auto dial, a Look with its strength, and Off. Saving again writes over the app's own copy in the gallery.
 - **Auto shutter** has its own button beside the shutter, off at first. It waits for a score of 80 of 100 that has stopped rising. The score is made of: everybody inside, framing, level, light on the face, eyes open, face sharp, phone steady. One bad part cannot be made up for by the others. A dark face counts as badly lit only with the light behind it, never for dark skin. With people it takes 3 to 5 photos and keeps the best.
@@ -118,6 +118,10 @@ What was wrong, checked in the code: automatic zoom went to about 2x, which enla
 ### Decided for build 7
 - **Changing a Look is quick.** A photo is finished up to the Look once, and that is kept while the photo is open. A new Look or strength only looks colours up in a table and sharpens. The graphics chip draws it (`assets/look.frag`, OpenGL ES 3, Android 8 and newer). Before its first use a small pattern is drawn both ways: a chip that does not draw what the processor draws is not used. Then the processor does it, a small picture first and the sharp one after. A new tap ends the slow half of the old one.
 - **The saved photo is what was on the screen.** Light and colours are decided once for each photo, always on the same small copy, and both sizes use the same steps. `scripts/check-shader.cjs` runs the app's own shader in a browser against the Kotlin code: 1 step of 255 apart at most. A saved photo made smaller is 0.6 steps from the one shown, on average.
+- **50 Looks** in ten groups of five: People, Food, Nature, Night, City, Film, Warm, Cool, Vivid, Black and white. The ten old names stay, each redrawn a little. `scripts/looks.py <picture folder>` measures all 1,275 pairs, "No Look" included, on the test pictures and writes the file only if every pair is at least 3 steps (CIE Lab) apart. The closest are 3.1 apart, the middle one 6.2. Skin, grey and sky are checked as before.
+- **"For this photo"** is chosen on the phone from the photo's light and colours, whether there are people, and the scan's scene and mood if there was one. It needs no internet. Looks that move skin colours lose points where people are.
+- **Own Looks:** a `.cube` file with 17 to 65 points on each side is read as numbers only and kept in the app. A broken one says what is wrong, with the line. Removing one takes it out of the list; photos already finished with it keep it.
+- **No live Looks in the viewfinder yet.** The live picture is drawn by Android itself. A Look on it needs every frame to go through our own drawing, which could not be tried for frames lost, HDR or Night without a phone.
 - Goal: under 50 ms from tap to picture. The debug display and "Copy phone report" show the last time and what drew it. **Never measured on a real phone.**
 
 ### Decided at stage 1

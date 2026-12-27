@@ -34,6 +34,8 @@ data class Note(
     val merged: Int = 1,
     /** What was measured about its shape, and the camera's sizes. Null if nothing was looked at. */
     val shape: Shape? = null,
+    /** What the scan said the picture shows and how it feels, one word each. */
+    val scene: String? = null, val mood: String? = null,
 )
 
 /** A photo we took, with its untouched original in the app's own storage. */
@@ -54,7 +56,20 @@ data class NoKeep(val reason: NotSaved) : KeepResult
 /** A picture on its way to the screen, and what drew it, in plain words. */
 class Shown(val picture: Bitmap, val by: String)
 
+/** Small copies of one photo, [plain] and with every Look, and the names of those that suit it best. */
+class Tries(val plain: Bitmap, val looks: Map<String, Bitmap>, val forThis: List<String>)
+
 interface PhotoStore {
+    /** Looks the user brought along. */
+    suspend fun ownLooks(): List<String> = emptyList()
+    /** Reads a `.cube` file. Gives the name of the new Look, or else why it cannot be used. */
+    suspend fun bringLook(file: Uri): Pair<String?, String?> = null to "This does not work here."
+    suspend fun removeLook(name: String) {}
+    /** For choosing a Look. Null if the photo cannot be read. */
+    suspend fun tries(frame: Frame): Tries? = null
+    /** The Look that suits a photo best. */
+    suspend fun suits(frame: Frame): String? = null
+
     /** Puts the original into the app's own storage at once, cut later to [aspect] (width / height). Finishes even if the caller goes away. */
     suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult
     /** Every photo whose original is here, newest first. */

@@ -947,6 +947,15 @@ class FinderState(
 
     suspend fun show(frame: Frame, side: Int = 1080): Bitmap? = store?.show(frame, side)
     suspend fun show(frame: Frame, side: Int, step: (Shown) -> Unit) { store?.show(frame, side, step) }
+    // Looks: which of them the user likes, and those they brought along.
+    var hearts by mutableStateOf(memory.hearts.lines().filter { it.isNotEmpty() }.toSet()); private set
+    fun heart(look: String) { hearts = if (look in hearts) hearts - look else hearts + look; memory.hearts = hearts.joinToString("\n") }
+    var ownLooks by mutableStateOf(emptyList<String>()); private set
+    suspend fun tries(frame: Frame) = store?.tries(frame)
+    suspend fun findLooks() { ownLooks = store?.ownLooks().orEmpty() }
+    suspend fun bringLook(file: android.net.Uri): Pair<String?, String?> = (store?.bringLook(file) ?: (null to "This does not work here.")).also { findLooks() }
+    suspend fun removeLook(name: String) { store?.removeLook(name); if (name in hearts) heart(name); findLooks() }
+
     /** Nobody looks at photos any more. */
     fun rest() { store?.rest() }
 

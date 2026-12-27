@@ -182,6 +182,24 @@ class GalleryTest {
         }
     }
 
+    @Test fun `an own look is on the screen, in the small pictures and in the saved photo`() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        // Swaps red and blue, so it cannot be missed.
+        val text = "TITLE \"Swap\"\nLUT_3D_SIZE 17\n" + buildString { for (i in 0 until 17 * 17 * 17) append("${i / 289 / 16f} ${i / 17 % 17 / 16f} ${i % 17 / 16f}\n") }
+        val file = Uri.parse("content://files/swap.cube")
+        org.robolectric.Shadows.shadowOf(app.contentResolver).registerInputStream(file, text.byteInputStream())
+        assertEquals("Swap" to null, gallery.bringLook(file))
+        assertEquals(listOf("Swap"), gallery.ownLooks())
+        val frame = (gallery.keep(film(0), 4f / 3, Edit(look = "Swap", strength = 1f), Note()) as Keep).frame
+        fun blueAtTopLeft(b: Bitmap) { val c = b.getPixel(b.width / 8, b.height / 8); assertTrue(Integer.toHexString(c), Color.blue(c) > 150 && Color.red(c) < 90) }
+        gallery.show(frame, 1080) { blueAtTopLeft(it.picture) }
+        val tries = gallery.tries(frame)!!
+        assertEquals(51, tries.looks.size); assertEquals(5, tries.forThis.size); blueAtTopLeft(tries.looks.getValue("Swap"))
+        gallery.save(frame); blueAtTopLeft(BitmapFactory.decodeFile(media.saved(media.rows.size.toLong()).path))
+        gallery.removeLook("Swap"); assertEquals(emptyList<String>(), gallery.ownLooks())
+        blueAtTopLeft(Gallery(app).show(frame, 360)!!)
+    }
+
     @Test fun `a new look comes from the photo that lies ready, small first, and even while others are read`() = runBlocking {
         val frame = (gallery.keep(scene(), 4f / 3, Edit(), Note()) as Keep).frame
         gallery.show(frame, 1080) { }

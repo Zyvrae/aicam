@@ -136,7 +136,7 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         set("gallery") { state.settings = false; store.full = false; state.take() }
         set("gallery") { state.viewing = true }
         compose.onNodeWithContentDescription("Auto 100%").performClick(); set("photo-auto") { }
-        compose.onNodeWithContentDescription("Look").performClick(); set("photo-look") { state.change(state.frames.first(), io.github.zyvrae.aicam.engine.finish.Edit(look = "Pepper")) }
+        compose.onNodeWithContentDescription("Look").performClick(); set("photo-look") { state.heart("Slate"); state.change(state.frames.first(), io.github.zyvrae.aicam.engine.finish.Edit(look = "Pepper")) }
         compose.onNodeWithContentDescription("More about this photo").performClick(); set("photo-menu") { }
         compose.onNodeWithContentDescription("Why this photo").performClick(); set("photo-why") { }
         compose.runOnIdle { state.viewing = false; state.chooseSaveAll(false); state.take() }; compose.waitForIdle(); compose.mainClock.advanceTimeBy(400); set("review") { }

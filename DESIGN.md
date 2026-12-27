@@ -121,7 +121,11 @@ The live view has rounded corners; the saved photo does not. The corners hidden 
 - "Remove animations" on: cross-fades of 0 ms, dots do not travel, merge is a cut plus the haptic.
 
 ## Editor and gallery
-Everything touching the photo is black or graphite. Sand glow only on the Looks card. Gallery is black. The photo comes first; its controls sit below it, or beside it in landscape: Auto, Look, Off, then Save and Delete. One dial or strip is open at a time. "Why this photo" is a graphite card of plain facts, name left, value right.
+Everything touching the photo is black or graphite. Sand glow only on the Looks card. Gallery is black. The photo comes first; its controls sit below it, or beside it in landscape: Auto, Look, Off, then Save and Delete. One dial or strip is open at a time.
+
+**Choosing a Look:** a row of small pictures of this very photo, 72 dp, one for each Look, with its name below. "For this photo" comes first with "No Look" and five that suit it, then "Favourites", the ten groups, and "Yours". The group names above the row jump there and follow it. The chosen one has a white border. A heart beside the Look's name makes it a favourite; favourites carry a small heart. The last place in the row adds a `.cube` file. On low screens Save, Share and Delete make room for the row.
+
+"Why this photo" is a graphite card of plain facts, name left, value right.
 
 ## Avoid
 Glass panels, glowing buttons, all-caps labels, tiny grey text, emoji, fake camera-body textures, rows of identical cards.

@@ -12,20 +12,19 @@ import kotlin.math.sqrt
 /** A colour table with [side] points for each of red, green and blue. Red changes fastest. */
 class Cube(val side: Int, val values: FloatArray)
 
-/** Our ten Looks as colour tables, made by `scripts/looks.py`. The order is the file's. */
+/** Our 50 Looks as colour tables, made by `scripts/looks.py`. The order is the file's, and the same as [LookBook.Names]. */
 class Looks(file: ByteArray) {
-    private val tables: List<Cube>
-    init {
-        val all = ByteBuffer.wrap(file).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-        val each = Side * Side * Side * 3
-        require(all.remaining() == each * Names.size) { "not our Looks" }
-        tables = Names.indices.map { i -> Cube(Side, FloatArray(each) { (all.get(i * each + it).toInt() and 0xFFFF) / 65535f }) }
+    private val all = ByteBuffer.wrap(file).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+    private val tables = arrayOfNulls<Cube>(Names.size)
+    init { require(all.remaining() == Each * Names.size) { "not our Looks" } }
+    fun table(name: String?): Cube? = Names.indexOf(name).takeIf { it >= 0 }?.let { i ->
+        tables[i] ?: Cube(Side, FloatArray(Each) { (all.get(i * Each + it).toInt() and 0xFFFF) / 65535f }).also { tables[i] = it }
     }
-    fun table(name: String?): Cube? = tables.getOrNull(Names.indexOf(name))
 
     companion object {
         const val Side = 17
-        val Names = listOf("Chalk", "Monsoon", "Kulfi", "Brass", "Night bus", "Pepper", "Tarmac", "Verandah", "Neon", "Slate")
+        private const val Each = Side * Side * Side * 3
+        val Names get() = LookBook.Names
     }
 }
 
