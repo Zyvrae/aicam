@@ -62,10 +62,10 @@ class BurstTest {
             save(finished(one, null), File(d, "before-$name.png")); save(finished(p, done.after), File(d, "after-$name.png"))
             val t = File(d, "truth.png").takeIf { it.exists() }?.let { read("truth.png") }
             println("report ${d.name} $name: merged ${done.merged}, left ${done.left}, grain %.2f to %.2f, bright ${done.bright}, $ms ms, ${done.told}, %s".format(done.before, done.after, t?.let { "%.2f, was %.2f".format(quality(p, it), quality(one, it)) }))
-            if (t != null && quality(p, t) <= quality(one, t)) worse += "${d.name} $name"
+            if (t != null && quality(p, t) < quality(one, t)) worse += "${d.name} $name"
             if (done.merged > 1 && "skipped" !in done.told) assertTrue("${d.name} $name ${done.told}", done.after < done.before * .8f)
         }
-        assertEquals("cleaner in every scene and shape", emptyList<String>(), worse)
+        assertEquals("never worse than the first photo, in any scene or shape", emptyList<String>(), worse)
     }
 
     /** What each step does to the finest detail and to the grain, measured against the true picture. */

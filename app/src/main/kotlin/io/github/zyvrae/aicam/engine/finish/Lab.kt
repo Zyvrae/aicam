@@ -19,9 +19,9 @@ object Lab {
      * the first photo into a picture once more, for that. [spent] is told how long each step took, in milliseconds.
      */
     fun develop(base: Pixels, more: List<Extra>, enlarged: Float, alive: () -> Boolean = { true }, spent: (String, Long) -> Unit = { _, _ -> }, again: ((Pixels) -> Unit)? = null) =
-        develop(base, more, enlarged, alive, spent, again, true, true)
+        develop(base, more, enlarged, alive, spent, again, true, true, null)
 
-    private fun develop(base: Pixels, more: List<Extra>, enlarged: Float, alive: () -> Boolean, spent: (String, Long) -> Unit, again: ((Pixels) -> Unit)?, merges: Boolean, cleans: Boolean): Done {
+    private fun develop(base: Pixels, more: List<Extra>, enlarged: Float, alive: () -> Boolean, spent: (String, Long) -> Unit, again: ((Pixels) -> Unit)?, merges: Boolean, light: Boolean, known: Grain?): Done {
         fun <T> timed(name: String, work: () -> T): T { val t = System.nanoTime(); return work().also { spent(name, (System.nanoTime() - t) / 1_000_000) } }
         val before = Grain.guess(base)
         val proof = Proof(base)
@@ -30,24 +30,27 @@ object Lab {
         // Photos with the same light first: they tell how strong the grain is. A photo without grain has nothing to win.
         val worth = merges && before.total >= Little
         if (worth) timed("merge") { for (e in same) { if (!alive()) break; e.use { merge.add(it, e.stops) } } }
-        val grain = merge.grain ?: before.times(Alone + .35f * ((before.total - 2.5f) / 2.5f).coerceIn(0f, 1f))
+        // Two photos tell the grain far better than one, even if the second one is not used.
+        val grain = merge.grain ?: known ?: before.times(Alone + .35f * ((before.total - 2.5f) / 2.5f).coerceIn(0f, 1f))
         val merged = proof.of(base, grain, merge::depth)
         // Grain hides in texture and is hard to tell from it, so a little less texture is only believed where little grain went.
-        if (merge.used > 1 && merged.sure && again != null && alive() && (merged.detail < .94f || merged.grain > .95f || merged.texture < if (merged.grain < .7f) .78f else .88f)) {
+        if (merge.used > 1 && merged.sure && again != null && alive() && (merged.detail < .94f || merged.grain > .98f || merged.texture < if (merged.grain < .7f) .78f else .88f)) {
             again(base)
-            return develop(base, more, enlarged, alive, spent, again, false, cleans).let { Done(it.merged, same.size, it.before, it.after, it.bright, it.cleaned, "merge skipped $merged, ${it.told}") }
+            return develop(base, more, enlarged, alive, spent, again, false, light, merge.grain).let { Done(it.merged, same.size, it.before, it.after, it.bright, it.cleaned, "merge skipped $merged, ${it.told}") }
         }
         // Cleaned before the bright parts come in, as those have a grain of their own.
         val share = sqrt(1 / merge.depth() + .03f)
-        val dirty = cleans && max(grain.total, grain.colour) * share >= Visible
+        val dirty = max(if (light) grain.total else 0f, grain.colour) * share >= if (light || merge.used > 1) Visible else Visible * 2f
         var told = if (merge.used > 1) "merge $merged" else "one photo"
         if (dirty && alive()) {
-            timed("clean") { Clean.run(base, grain, merge::depth, enlarged, alive) }
+            timed("clean") { Clean.run(base, grain, merge::depth, enlarged, alive, light) }
             val clean = proof.of(base, grain, merge::depth, merged)
-            told += ", clean $clean"
-            if (merged.sure && again != null && alive() && (clean.detail < merged.detail - .05f || clean.texture < merged.texture - if (clean.grain < merged.grain * .5f) .22f else .12f)) {
+            told += if (light) ", clean $clean" else ", colour only"
+            // Taking out a little grain is not worth any detail. Then only specks of colour go, which hold none.
+            val little = clean.grain > merged.grain * .85f && (clean.detail < merged.detail - .015f || clean.texture < merged.texture - .04f)
+            if (light && merged.sure && again != null && alive() && (little || clean.detail < merged.detail - .05f || clean.texture < merged.texture - if (clean.grain < merged.grain * .5f) .22f else .12f)) {
                 again(base)
-                return develop(base, more, enlarged, alive, spent, again, merges, false).let { Done(it.merged, it.left, it.before, it.after, it.bright, false, "$told skipped") }
+                return develop(base, more, enlarged, alive, spent, again, merges, false, known ?: merge.grain).let { Done(it.merged, it.left, it.before, it.after, it.bright, it.cleaned, "$told skipped, ${it.told}") }
             }
         }
         var bright = false

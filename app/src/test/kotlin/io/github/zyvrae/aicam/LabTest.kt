@@ -95,7 +95,7 @@ class LabTest {
         for ((mx, my) in listOf(1 to 0, 3 to 2, -2 to 5, 4 to -7)) {
             val one = taken(1); val away = (2..5).map { n -> taken(n).let { t -> ArrayPixels(w, h, IntArray(w * h) { i -> t.all[(i / w + my).coerceIn(0, h - 1) * w + (i % w + mx).coerceIn(0, w - 1)] }) } }
             val d = Lab.develop(one, away.map { a -> Extra(0f) { use -> use(a) } }, 1f) { to -> taken(1).all.copyInto((to as ArrayPixels).all) }; println("cloth: threads moved $mx $my: ${threads(one)}, ${d.merged} photos, ${d.told}")
-            assertTrue("moved $mx $my: threads ${threads(one)} of ${d.merged}", threads(one) > .75)
+            assertTrue("moved $mx $my: threads ${threads(one)} of ${d.merged}", threads(one) > .9)
         }
         println("cloth: threads ${threads(first)} to ${threads(base)}, specks ${specks(first)} to ${specks(base)}, ${done.told}")
         assertTrue("threads ${threads(base)}", threads(base) > .88)

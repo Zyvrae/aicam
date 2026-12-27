@@ -12,9 +12,9 @@ import kotlin.math.sqrt
 object Clean {
     /**
      * In place. [depth] is how many photos' worth of light a small square holds. [enlarged] is how much larger than a whole 4:3
-     * photo people will see this one: grain that is seen larger is cleaned more.
+     * photo people will see this one: grain that is seen larger is cleaned more. Without [light] only specks of colour go.
      */
-    fun run(p: Pixels, grain: Grain, depth: (Int, Int, Int) -> Float, enlarged: Float = 1f, alive: () -> Boolean = { true }) {
+    fun run(p: Pixels, grain: Grain, depth: (Int, Int, Int) -> Float, enlarged: Float = 1f, alive: () -> Boolean = { true }, light: Boolean = true) {
         val w = p.width; val h = p.height
         val more = 1 + .3f * ln(enlarged.coerceIn(1f, 6f)) / ln(2f)
         val cw = (w + Cell - 1) / Cell; val ch = (h + Cell - 1) / Cell
@@ -24,7 +24,7 @@ object Clean {
         // Cloth, leaves and skin look much like grain. A little fine grain does no harm, smearing does. So single pixels are cleaned
         // gently, and only strong grain fully. What is coarser shows as blotches at any size, and holds little of the picture.
         val strong = ((grain.total * left.average().toFloat() - 1.2f) / 2.3f).coerceIn(0f, 1f)
-        val keep = FloatArray(LightHow.size) { s -> Gentle[s] * (1 - strong) + Firm[s] * strong }
+        val keep = FloatArray(LightHow.size) { s -> if (!light) 1f else Gentle[s] * (1 - strong) + Firm[s] * strong }
         val across = (w + Core - 1) / Core
         var above = IntArray(0)
         val lanes = java.util.concurrent.ConcurrentLinkedQueue<Lane>()
