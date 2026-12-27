@@ -10,14 +10,18 @@ import javax.imageio.ImageIO
 
 /** The test pictures. They live outside this public repo: see testset/README.md. */
 object PictureSet {
-    class Entry(val id: String, val group: String, val people: List<List<Float>>, val file: File, val held: Boolean) {
+    class Entry(val id: String, val group: String, val people: List<List<Float>>, private val path: File, val held: Boolean) {
+        /** Never the path of a missing one: Android's decoder in Robolectric makes an empty file there. */
+        val file: File get() = path.also { check(it.isFile) { "No test picture $it" } }
         val image: BufferedImage by lazy { ImageIO.read(file) }
     }
 
     val folder = System.getProperty("aicam.pictures")?.let(::File)?.takeIf { it.isDirectory }
     val root = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "testset").isDirectory }
 
+    /** Only with the folder. Without it the paths would point into this repo. */
     val entries: List<Entry> by lazy {
+        checkNotNull(folder) { "This needs the test pictures: -Paicam.pictures=<folder>" }
         val all = org.json.JSONArray(File(root, "testset/pictures.json").readText())
         (0 until all.length()).map { all.getJSONObject(it) }.map { o ->
             val p = o.getJSONArray("people")

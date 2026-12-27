@@ -110,4 +110,4 @@ design/study/   drawn reference for the viewfinder. Not app code
 If Maven Central answers 429, Gradle reports a plugin as "not found". Retry, or use Google's Maven Central mirror from an init script on that machine.
 
 ## Git
-One feature branch and one PR per stage. Stop at each stage for approval.
+Check `git status` before every commit and add files by name, never `git add -A`. One feature branch and one PR per stage. Stop at each stage for approval.

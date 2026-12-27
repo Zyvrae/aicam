@@ -103,7 +103,7 @@ class FramingsTest {
         val out = JSONObject()
         for (line in answers.readLines()) {
             val a = JSONObject(line); val id = a.getString("id")
-            val b = BitmapFactory.decodeFile(File(folder, "$id.jpg").path) ?: continue
+            val b = File(folder, "$id.jpg").takeIf { it.isFile }?.let { BitmapFactory.decodeFile(it.path) } ?: continue
             val faces = a.getJSONArray("faces").let { l -> List(l.length()) { i -> l.getJSONArray(i).let { f -> face((f.getDouble(0) + f.getDouble(2)).toFloat() / 2, (f.getDouble(1) + f.getDouble(3)).toFloat() / 2, (f.getDouble(3) - f.getDouble(1)).toFloat(), id = i).copy(left = f.getDouble(0).toFloat(), right = f.getDouble(2).toFloat()) } } }
             val said = a.getJSONArray("ideas"); val more = a.getJSONObject("test").getJSONArray("ideas")
             val ideas = List(said.length()) { i ->
