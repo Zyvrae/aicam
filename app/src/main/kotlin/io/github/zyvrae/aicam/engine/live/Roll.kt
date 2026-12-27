@@ -182,10 +182,10 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
 
     private fun work(id: String, o: JSONObject, photos: List<Pair<File, Float>>, screen: Boolean, spent: (String, Long) -> Unit) = developed(
         Film(photos[0].first.readBytes(), o.getInt("turn"), o.getBoolean("mirror")).apply { stretch = o.optDouble("stretch", 1.0).toFloat() }, o.getDouble("aspect").toFloat(),
-        photos.drop(1).map { More(it.first.readBytes(), it.second) }, small(), if (screen) ScreenSide else null, { id !in gone }, spent,
+        photos.drop(1).map { More(it.first.readBytes(), it.second) }, small(), if (screen) ReviewSide else null, { id !in gone }, spent,
     )
 
-    /** The same as [develop], but only as large as the screen shows, which takes a fourth of the time or less. False if there is nothing to win. */
+    /** The same as [develop], but only as large as it is shown right after the press, which takes a tenth of the time. False if there is nothing to win. */
     fun preview(frame: Frame): Boolean {
         val id = frame.id; val o = about(id); val tries = o.optInt("tries")
         if (!o.optBoolean("raw") || level(id) > 0 || tries > 0) return false
@@ -327,6 +327,8 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
         private const val About = "about.json"
         private const val Screen = "screen.jpg"
         private const val QuickSide = 360
+        /** Short side of `screen.jpg`: as large as the photo is shown right after it was taken. */
+        internal const val ReviewSide = 720
         private const val ScreenSide = 1080
 
         fun smaller(b: Bitmap, side: Int): Bitmap {

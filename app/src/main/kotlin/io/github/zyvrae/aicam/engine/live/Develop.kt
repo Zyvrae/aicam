@@ -96,7 +96,7 @@ fun outline(film: Film): LumaGrid? = try {
 
 /**
  * Several photos of one moment as one clean one, already cut to what the finder showed, but still lying as the camera gave it.
- * [small] is a phone with little memory. With [side] a smaller copy whose short side is at least about that. Null if there is not enough of it, or the photo cannot be read.
+ * [small] is a phone with little memory. With [side] a smaller copy whose short side is about that. Null if there is not enough of it, or the photo cannot be read.
  */
 internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boolean, side: Int? = null, alive: () -> Boolean = { true }, spent: (String, Long) -> Unit = { _, _ -> }): Pair<ByteArray, Pair<Done, Size>>? {
     val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -107,7 +107,12 @@ internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boole
     val most = if (small) 9_000_000L else 20_000_000L
     var sample = 1
     while (cut.width().toLong() * cut.height() / (sample * sample) > most) sample *= 2
-    if (side != null) while (minOf(cut.width(), cut.height()) / (sample * 2) >= side * .8f) sample *= 2
+    if (side != null) while (minOf(cut.width(), cut.height()) / (sample * 2) >= side) sample *= 2
+    fun part(jpeg: ByteArray, cut: Rect, sample: Int): Bitmap? = decoded(jpeg, cut, sample)?.let { b ->
+        val k = if (side == null) 1f else side.toFloat() / minOf(b.width, b.height)
+        // Every photo of the moment the same way, so they still fit each other.
+        if (k > .9f) b else Bitmap.createScaledBitmap(b, (b.width * k).roundToInt(), (b.height * k).roundToInt(), true).also { if (it !== b) b.recycle() }
+    }
     val narrow = minOf(aspect, 1 / aspect)
     while (sample <= 8) {
         try {
@@ -147,7 +152,7 @@ internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boole
 
 private val Reader = Executors.newSingleThreadExecutor { Thread(it, "photos").apply { priority = Thread.NORM_PRIORITY - 1; isDaemon = true } }
 
-private fun part(jpeg: ByteArray, cut: Rect, sample: Int): Bitmap? {
+private fun decoded(jpeg: ByteArray, cut: Rect, sample: Int): Bitmap? {
     val reader = if (Build.VERSION.SDK_INT >= 31) BitmapRegionDecoder.newInstance(jpeg, 0, jpeg.size)
     else @Suppress("DEPRECATION") BitmapRegionDecoder.newInstance(jpeg, 0, jpeg.size, false)
     return try { reader?.decodeRegion(cut, BitmapFactory.Options().apply { inSampleSize = sample; inMutable = true }) } finally { reader?.recycle() }

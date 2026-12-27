@@ -69,6 +69,15 @@ internal class Grey(val w: Int, val h: Int, val v: FloatArray) {
             parallel(h) { y ->
                 val rows = IntArray(p.width * by)
                 p.read(y * by + down, by, rows)
+                if (by == 2) {
+                    var i = right; val o = y * w; val r = p.width
+                    // The same as below in one sum, as this is done for every photo.
+                    for (x in 0 until w) {
+                        out[o + x] = (luma(rows[i]) + luma(rows[i + 1]) + luma(rows[i + r]) + luma(rows[i + r + 1])) * .25f
+                        i += 2
+                    }
+                    return@parallel
+                }
                 for (x in 0 until w) {
                     var s = 0
                     for (j in 0 until by) for (i in 0 until by) s += luma(rows[j * p.width + right + x * by + i])

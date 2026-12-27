@@ -240,9 +240,12 @@ class GalleryTest {
         assertTrue("looking at it does not wait for that", gallery.frames().single().raw)
         assertEquals(3, gallery.finish(frame).frame.note.merged)
         assertEquals(3, gallery.frames().single().note.merged)
-        assertEquals(setOf("original.jpg", "clean.jpg", "about.json"), File(RuntimeEnvironment.getApplication().filesDir, "photos/${frame.id}").list()!!.toSet())
+        fun files() = File(RuntimeEnvironment.getApplication().filesDir, "photos/${frame.id}").list()!!.toSet()
+        assertTrue("all of them stay until it is saved, should its shape turn out wrong", "more-2.jpg" in files())
         gallery.change(frame.copy(edit = Edit(auto = .5f)))
         assertEquals("a later change does not forget it", 3, gallery.frames().single().note.merged)
+        assertTrue(gallery.save(gallery.frames().single()).second is Saved)
+        assertEquals(setOf("original.jpg", "clean.jpg", "about.json"), files())
     }
 
     @Test fun `a photo that ends the app twice stays as the camera gave it`() = runBlocking {

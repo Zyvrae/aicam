@@ -109,19 +109,29 @@ object Clean {
             System.arraycopy(a, 0, d, 0, w * h); System.arraycopy(b, 0, e, 0, w * h)
             for (y in 0 until h) {
                 val row = min((from + y * 2) / Cell, much.size / cw - 1) * cw
+                val o = y * w
                 for (x in 0 until w) {
-                    val i = y * w + x; val u0 = d[i]; val v0 = e[i]
                     val m = much[row + min((l + x * 2) / Cell, cw - 1)]
-                    val near = 1 / (tables.specks[hy.v[i].toInt().coerceIn(0, 255)] * m * m + .5f)
-                    var su = u0; var sv = v0; var n = 1f
-                    for (k in Around.indices step 2) {
-                        val j = (y + Around[k + 1]).coerceIn(0, h - 1) * w + (x + Around[k]).coerceIn(0, w - 1)
-                        val p = d[j] - u0; val q = e[j] - v0; val f = 1 - (p * p + q * q) * near
-                        if (f > 0) { su += (u0 + p) * f; sv += (v0 + q) * f; n += f }
-                    }
-                    a[i] = su / n; b[i] = sv / n
+                    near[x] = 1 / (tables.specks[hy.v[o + x].toInt().coerceIn(0, 255)] * m * m + .5f)
+                    su[x] = 0f; sv[x] = 0f; sn[x] = 1f
                 }
+                // One neighbour for the whole row, then the next: processors do several places at once that way.
+                for (k in Around.indices step 2) {
+                    val dx = Around[k]; val r = (y + Around[k + 1]).coerceIn(0, h - 1) * w
+                    val x0 = max(0, -dx).coerceAtMost(w); val x1 = (w - max(0, dx)).coerceAtLeast(x0)
+                    for (x in 0 until x0) add(o + x, r, x)
+                    for (x in x1 until w) add(o + x, r + w - 1, x)
+                    add(o, r + dx, x0, x1)
+                }
+                for (x in 0 until w) { a[o + x] = d[o + x] + su[x] / sn[x]; b[o + x] = e[o + x] + sv[x] / sn[x] }
             }
+        }
+
+        private val near = FloatArray(Room); private val su = FloatArray(Room); private val sv = FloatArray(Room); private val sn = FloatArray(Room)
+        private fun add(i: Int, j: Int, x: Int) { val p = d[j] - d[i]; val q = e[j] - e[i]; val f = max(0f, 1 - (p * p + q * q) * near[x]); su[x] += p * f; sv[x] += q * f; sn[x] += f }
+        private fun add(o: Int, r: Int, from: Int, to: Int) {
+            val d = d; val e = e; val near = near; val su = su; val sv = sv; val sn = sn
+            for (x in from until to) { val p = d[r + x] - d[o + x]; val q = e[r + x] - e[o + x]; val f = max(0f, 1 - (p * p + q * q) * near[x]); su[x] += p * f; sv[x] += q * f; sn[x] += f }
         }
 
         private fun step(v: Float) = (v + .5f).toInt().coerceIn(0, 255)
@@ -166,8 +176,8 @@ object Clean {
 
         /** A speck stands alone, a line or an edge has neighbours. So a speck must not pass for something to see. Very strong ones are lights or stars. */
         private fun lone(w: Int, h: Int) {
-            for (y in 1 until h - 1) for (x in 1 until w - 1) {
-                val i = y * w + x; val q = d[i] * d[i]; val m = most[i] * most[i]
+            for (y in 1 until h - 1) for (i in y * w + 1 until y * w + w - 1) {
+                val q = e[i]; val m = most[i] * most[i]
                 if (q <= m || q > 49 * m) { continue }
                 var s = -q
                 for (a in i - w..i + w step w) s += d[a - 1] * d[a - 1] + d[a] * d[a] + d[a + 1] * d[a + 1]

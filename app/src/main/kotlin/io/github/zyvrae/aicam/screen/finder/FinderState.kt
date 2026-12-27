@@ -182,7 +182,7 @@ private const val WorseMs = 900L
 private const val SameForMs = 180_000L
 private const val GoneMs = 1_200L
 private const val SpotMs = 10_000L
-private const val ThumbSide = 720
+private const val ThumbSide = 720 // As `screen.jpg` in Roll.
 
 @Stable
 class FinderState(

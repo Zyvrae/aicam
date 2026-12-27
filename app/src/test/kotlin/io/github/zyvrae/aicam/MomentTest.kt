@@ -91,6 +91,33 @@ class MomentTest {
         assertTrue("and none came in", kotlin.math.abs(Color.red(there) - Color.red(was)) < 30)
     }
 
+    @Test fun `the screen has the finished photo first, and a new shape does not bring the grain back`() = runBlocking {
+        val roll = roll()
+        fun files(f: io.github.zyvrae.aicam.engine.Frame) = File(RuntimeEnvironment.getApplication().filesDir, "photos/${f.id}").list()!!.toSet()
+        for (aspect in listOf(w / h.toFloat(), 1f)) {
+            val large = { b: Bitmap -> jpeg(Bitmap.createScaledBitmap(b, w * 3, h * 3, true)) }
+            val frame = roll.put(Film(large(shot()), 0, false), aspect, Edit(on = false), Note())
+            roll.add(frame.id, listOf(More(large(shot(1, 1, seed = 2))), More(large(shot(2, 1, seed = 3)))))
+            assertTrue(roll.preview(frame)); assertFalse("once", roll.preview(frame))
+            val first = roll.lay(frame, 720)!!; assertEquals(1, first.level)
+            assertTrue("smaller: ${first.source.width}", minOf(first.source.width, first.source.height) in 650..800)
+            assertTrue("not finished yet", roll.all().first { it.id == frame.id }.raw)
+            val done = roll.develop(frame).frame
+            assertFalse(done.raw); assertEquals(3, done.note.merged)
+            assertEquals(2, roll.lay(done, 720)!!.level); assertFalse("screen.jpg" in files(frame))
+            // The user says it is too wide.
+            val wide = roll.reshape(done, io.github.zyvrae.aicam.engine.Shape(4 / 3f, chosen = true))
+            val again = if (wide.raw) roll.develop(wide).frame else wide
+            assertEquals("a square needs more of the edges, a whole photo does not", aspect == 1f, wide.raw)
+            assertEquals("all photos are still in it", 3, again.note.merged)
+            val full = roll.picture(frame.id, null)!!
+            assertEquals(again.width to again.height, full.width to full.height)
+            assertEquals(if (aspect == 1f) 1f else aspect * .75f, full.width / full.height.toFloat(), .01f)
+            roll.slim(frame.id)
+            assertEquals(setOf("original.jpg", "clean.jpg", "about.json"), files(frame))
+        }
+    }
+
     @Test fun `deleting does not wait for the photo being finished`() {
         val times = Times(); val roll = roll().also { it.times = times }
         val frame = roll.put(Film(jpeg(shot()), 0, false), 4 / 3f, Edit(on = false), Note())

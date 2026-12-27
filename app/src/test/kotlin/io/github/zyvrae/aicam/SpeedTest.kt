@@ -44,6 +44,11 @@ class SpeedTest {
             step("guess") { Grain.guess(p) }
             step("texture") { Finish.texture(p) }
             step("whole") { Lab.develop(ArrayPixels(w, h, a.all.copyOf()), listOf(Extra(0f) { it(b) }, Extra(0f) { it(c) }), 1f) }
+            // What the screen shows first: the same in a fourth of the size.
+            val u = w / 4
+            fun small(q: ArrayPixels) = ArrayPixels(u, h / 4, IntArray(u * (h / 4)) { i -> q.all[i / u * 4 * w + i % u * 4] })
+            val sa = small(a); val sb = small(b); val sc = small(c)
+            step("screen") { Lab.develop(sa, listOf(Extra(0f) { it(sb) }, Extra(0f) { it(sc) }), 1f) }
             println(said)
         }
     }
