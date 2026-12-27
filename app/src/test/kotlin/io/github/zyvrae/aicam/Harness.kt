@@ -121,6 +121,10 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
     var setup = "large"
     override var shapes: io.github.zyvrae.aicam.engine.Shapes? = null
     override val source get() = squeezes?.let { io.github.zyvrae.aicam.engine.Source(if (front) "front" else if (enhanced != null) "back hdr" else "back", setup, "1.0x", "photo $setup", 4 / 3f) }
+    override var brackets = false
+    override val lit get() = .01f
+    val lights = mutableListOf<Float>()
+    override suspend fun shoot(stops: Float): Film? { lights += stops; return shoot().also { shots-- } }
     var refits = 0
     override fun refit() { val next = shapes!!.choose((source ?: return).camera, setups); if (next != setup) { setup = next; refits++ } }
 
@@ -147,6 +151,19 @@ class StillStore : PhotoStore {
         films[f.id] = film to aspect; kept[f.id] = f
         return Keep(f)
     }
+    /** What came beside the first photo, and which photos were finished. */
+    val beside = linkedMapOf<String, List<io.github.zyvrae.aicam.engine.More>>()
+    val finished = mutableListOf<String>()
+    override suspend fun add(frame: Frame, more: List<io.github.zyvrae.aicam.engine.More>, best: Int) { beside[frame.id] = more }
+    override suspend fun finish(frame: Frame): io.github.zyvrae.aicam.engine.Finished {
+        finished += frame.id
+        val n = beside[frame.id].orEmpty().size
+        val done = kept.getValue(frame.id).let { it.copy(raw = false, note = it.note.copy(merged = n + 1, grain = if (n > 0) 3.2f to .7f else null)) }
+        kept[frame.id] = done
+        return io.github.zyvrae.aicam.engine.Finished(done, if (n > 0) grainOf else null)
+    }
+    /** What this pretend phone's photos measure. */
+    var grainOf: Float? = null
     override suspend fun frames() = kept.values.reversed()
     override suspend fun show(frame: Frame, side: Int) = films[frame.id]?.let { (f, a) -> develop(f, a) }
     override suspend fun original(frame: Frame, side: Int) = show(frame, side)

@@ -1,0 +1,163 @@
+package io.github.zyvrae.aicam.engine.finish
+
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/**
+ * Takes the grain out of a photo, before anything is sharpened. At every scale, only what is no stronger than the grain itself is
+ * weakened: colour specks strongly, the light gently. Hair, leaves and letters stand out of the grain and stay. Nothing can be added.
+ */
+object Clean {
+    /**
+     * In place. [depth] is how many photos' worth of light a small square holds. [enlarged] is how much larger than a whole 4:3
+     * photo people will see this one: grain that is seen larger is cleaned more.
+     */
+    fun run(p: Pixels, grain: Grain, depth: (Int, Int, Int) -> Float, enlarged: Float = 1f, alive: () -> Boolean = { true }) {
+        val w = p.width; val h = p.height
+        val more = 1 + .3f * ln(enlarged.coerceIn(1f, 6f)) / ln(2f)
+        val cw = (w + Cell - 1) / Cell; val ch = (h + Cell - 1) / Cell
+        // Grain left after laying photos over each other. A little never averages out, being the same in all.
+        val left = FloatArray(cw * ch).also { m -> parallel(ch) { y -> for (x in 0 until cw) m[y * cw + x] = sqrt(1 / max(1f, depth(x * Cell, y * Cell, Cell)) + .03f) * more } }.let { smooth(it, cw, ch) }
+        val tables = Tables(grain)
+        val across = (w + Core - 1) / Core
+        var above = IntArray(0)
+        val lanes = java.util.concurrent.ConcurrentLinkedQueue<Lane>()
+        var top = 0
+        while (top < h && alive()) {
+            val end = min(h, top + Core); val from = max(0, top - Margin); val to = min(h, end + Margin)
+            // Rows above have been written already. They were put aside before.
+            val rows = IntArray((to - from) * w)
+            System.arraycopy(above, 0, rows, 0, above.size)
+            IntArray((to - top) * w).also { p.read(top, to - top, it); System.arraycopy(it, 0, rows, above.size, it.size) }
+            val out = IntArray((end - top) * w)
+            parallel(across) { i ->
+                val lane = lanes.poll() ?: Lane()
+                lane.tile(rows, w, from, to, max(0, i * Core - Margin), min(w, (i + 1) * Core + Margin), i * Core, min(w, (i + 1) * Core), top, end, out, tables, left, cw)
+                lanes += lane
+            }
+            above = rows.copyOfRange((max(0, end - Margin) - from) * w, (end - from) * w)
+            p.write(top, end - top, out)
+            top = end
+        }
+    }
+
+    private fun smooth(m: FloatArray, w: Int, h: Int) = FloatArray(m.size) { i ->
+        val x = i % w; val y = i / w; var s = 0f; var n = 0
+        for (b in max(0, y - 1)..min(h - 1, y + 1)) for (a in max(0, x - 1)..min(w - 1, x + 1)) { s += m[b * w + a]; n++ }
+        s / n
+    }
+
+    /** The grain's strength for each of 256 brightnesses. */
+    internal class Tables(g: Grain) {
+        private fun each(a: Array<FloatArray>) = Array(a.size) { s -> FloatArray(256) { l -> val p = ((l + .5f) * Merge.Bins / 256 - .5f).coerceIn(0f, Merge.Bins - 1f); val i = min(p.toInt(), Merge.Bins - 2); a[s][i] + (a[s][i + 1] - a[s][i]) * (p - i) } }
+        val y = each(g.y); val u = each(g.u); val v = each(g.v)
+    }
+
+    /** One thread's room for its work. */
+    private class Lane {
+        private val full = Room * Room; private val halfRoom = (Room / 2 + 1) * (Room / 2 + 1)
+        private val y = Plane(full); private val u = Plane(full); private val v = Plane(full)
+        private val hy = Plane(halfRoom); private val hu = Plane(halfRoom); private val hv = Plane(halfRoom)
+        private val done = Plane(full); private val doneU = Plane(halfRoom); private val doneV = Plane(halfRoom)
+        private val steps = Array(5) { s -> Plane(((Room shr s) + 1) * ((Room shr s) + 1)) }; private val lights = Array(5) { s -> Plane(((Room shr s) + 1) * ((Room shr s) + 1)) }
+        private val ready = Array(4) { s -> Plane(((Room shr s + 1) + 1) * ((Room shr s + 1) + 1)) }
+        private val d = FloatArray(full); private val e = FloatArray(full); private val t = FloatArray(full); private val most = FloatArray(full); private val line = FloatArray(Room + 4); private val sums = FloatArray(Room + 4)
+
+        fun tile(rows: IntArray, w: Int, from: Int, to: Int, l: Int, r: Int, left: Int, right: Int, top: Int, end: Int, out: IntArray, tables: Tables, much: FloatArray, cw: Int) {
+            // Colours are looked at in half the size, so both sides are even. What is missing at the edge is repeated.
+            val tw = (r - l + 1) / 2 * 2; val th = (to - from + 1) / 2 * 2
+            y.size(tw, th); u.size(tw, th); v.size(tw, th)
+            for (j in 0 until th) { val row = min(j, to - from - 1) * w; for (i in 0 until tw) {
+                val c = rows[row + min(l + i, r - 1)]; val k = j * tw + i; val b = Grain.bright(c)
+                y.v[k] = b; u.v[k] = (c and 255) - b; v.v[k] = (c shr 16 and 255) - b
+            } }
+            halve(u, hu); halve(v, hv); halve(y, hy)
+            gentle(y, y, tables.y, LightHow, much, cw, l, from, 1, done)
+            gentle(hu, hy, tables.u, ColourHow, much, cw, l, from, 2, doneU); gentle(hv, hy, tables.v, ColourHow, much, cw, l, from, 2, doneV)
+            for (i in 0 until tw * th) done.v[i] -= y.v[i]
+            for (i in 0 until hu.w * hu.h) { doneU.v[i] -= hu.v[i]; doneV.v[i] -= hv.v[i] }
+            val hw = tw / 2
+            for (j in top until end) {
+                val a = (j - from) * tw - l; val c0 = (j - from) / 2; val c1 = min(c0 + 1, th / 2 - 1).let { if ((j - from) % 2 == 0) max(0, c0 - 1) else it }
+                for (x in left until right) {
+                    val i = a + x; val hx = (x - l) / 2; val nx = (if ((x - l) % 2 == 0) max(0, hx - 1) else min(hx + 1, hw - 1))
+                    fun soft(v: FloatArray) = (v[c0 * hw + hx] * 3 + v[c0 * hw + nx]) * .1875f + (v[c1 * hw + hx] * 3 + v[c1 * hw + nx]) * .0625f
+                    val dy = done.v[i]; val du = soft(doneU.v); val dv = soft(doneV.v)
+                    // A trace of grain stays, alike everywhere, so nothing looks like plastic.
+                    val ny = y.v[i] + dy * (1 - Trace); val nr = ny + v.v[i] + dv; val nb = ny + u.v[i] + du
+                    val ng = (ny - .299f * nr - .114f * nb) / .587f
+                    out[(j - top) * w + x] = -0x1000000 or (step(nr) shl 16) or (step(ng) shl 8) or step(nb)
+                }
+            }
+        }
+
+        private fun step(v: Float) = (v + .5f).toInt().coerceIn(0, 255)
+
+        private fun halve(a: Plane, to: Plane) { to.size(a.w / 2, a.h / 2); val v = a.v; val w = a.w
+            for (y in 0 until to.h) for (x in 0 until to.w) { val i = 2 * y * w + 2 * x; to.v[y * to.w + x] = (v[i] + v[i + 1] + v[i + w] + v[i + w + 1]) * .25f } }
+
+        /** Splits [a] into scales. In each, what is no stronger than the grain around it is taken out. */
+        private fun gentle(a: Plane, light: Plane, grain: Array<FloatArray>, how: FloatArray, much: FloatArray, cw: Int, l: Int, from: Int, by: Int, to: Plane) {
+            val n = how.size
+            fun g(s: Int) = if (s == 0) a else steps[s - 1]
+            fun li(s: Int) = if (s == 0) light else if (light === a) steps[s - 1] else lights[s - 1]
+            for (s in 0 until n) { half(g(s), steps[s], line); if (light !== a) half(li(s), lights[s], line) }
+            // From coarse to fine, each measured against the untouched next one and put back onto the finished one.
+            for (s in n - 1 downTo 0) {
+                val p = g(s); val w = p.w; val h = p.h; val b = li(s).v; val lut = grain[min(s, grain.size - 1)]; val k = how[s]; val cell = Cell / by shr s
+                twice(steps[s], w, h, line) { y, r -> val o = y * w; for (x in 0 until w) { val q = p.v[o + x] - r[x]; d[o + x] = q; e[o + x] = q * q } }
+                for (y in 0 until h) {
+                    val row = min((from + y * by * (1 shl s)) / Cell, much.size / cw - 1) * cw; val o = y * w
+                    for (x in 0 until w) most[o + x] = k * lut[b[o + x].toInt().coerceIn(0, 255)] * much[row + min((l + x * by * (1 shl s)) / Cell, cw - 1)]
+                }
+                lone(w, h)
+                blur(e, w, h, 2)
+                for (y in 0 until h) {
+                    val o = y * w
+                    for (x in 0 until w) {
+                        val m = most[o + x]
+                        e[o + x] = max(0f, 1 - m * m / (e[o + x] + .001f))
+                    }
+                }
+                blur(e, w, h, 1)
+                val into = (if (s == 0) to else ready[s - 1]).size(w, h)
+                twice(if (s == n - 1) steps[s] else ready[s], w, h, line) { y, r -> val o = y * w; for (x in 0 until w) into.v[o + x] = r[x] + d[o + x] * e[o + x] }
+            }
+        }
+
+        /** A speck stands alone, a line or an edge has neighbours. So a speck must not pass for something to see. Very strong ones are lights or stars. */
+        private fun lone(w: Int, h: Int) {
+            for (y in 1 until h - 1) for (x in 1 until w - 1) {
+                val i = y * w + x; val q = d[i] * d[i]; val m = most[i] * most[i]
+                if (q <= m || q > 49 * m) { continue }
+                var s = -q
+                for (a in i - w..i + w step w) s += d[a - 1] * d[a - 1] + d[a] * d[a] + d[a + 1] * d[a + 1]
+                if (s * .4f < q) e[i] = s * .4f
+            }
+        }
+
+        private fun blur(v: FloatArray, w: Int, h: Int, r: Int) {
+            val q = 1f / (2 * r + 1)
+            for (y in 0 until h) {
+                val o = y * w; var s = v[o] * (r + 1); for (x in 1..r) s += v[o + min(x, w - 1)]
+                for (x in 0 until w) { t[o + x] = s * q; s += v[o + min(x + r + 1, w - 1)] - v[o + max(x - r, 0)] }
+            }
+            java.util.Arrays.fill(sums, 0, w, 0f)
+            for (y in -r..r) { val o = y.coerceIn(0, h - 1) * w; for (x in 0 until w) sums[x] += t[o + x] }
+            for (y in 0 until h) {
+                val o = y * w; val a = min(y + r + 1, h - 1) * w; val b = max(y - r, 0) * w
+                for (x in 0 until w) { v[o + x] = max(0f, sums[x] * q); sums[x] += t[a + x] - t[b + x] }
+            }
+        }
+    }
+
+    private const val Cell = 16
+    private const val Core = 384; private const val Margin = 64
+    private const val Room = Core + 2 * Margin
+    private const val Trace = .1f
+    /** How many times the grain counts as grain, from the finest scale to the coarsest. */
+    private val LightHow = floatArrayOf(1.1f, 1f, .9f, .8f)
+    private val ColourHow = floatArrayOf(1.4f, 1.4f, 1.3f, 1.2f)
+}

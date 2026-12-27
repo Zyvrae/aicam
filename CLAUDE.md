@@ -40,7 +40,7 @@ app/src/main/kotlin/io/github/zyvrae/aicam/
   engine/live/ the real camera (CameraX, and Camera2 for manual controls)
   engine/fake/ scripted and sample versions
   engine/face/ finds faces on the phone, no library
-  engine/finish/ merging, automatic finishing and the 50 Looks (`looks.bin`, made by `scripts/looks.py`, groups in `LookBook.kt`). No Android imports
+  engine/finish/ merging and cleaning (`Lab`, `Merge`, `Clean`, `Grain`), automatic finishing and the 50 Looks (`looks.bin`, made by `scripts/looks.py`, groups in `LookBook.kt`). No Android imports
   coach/      state machine, people rules, auto shutter (pure Kotlin, no Android imports)
   screen/     finder, editor, gallery, settings, firstrun
 worker/         the coach's server: a Cloudflare Worker in TypeScript (see worker/README.md)
@@ -64,6 +64,8 @@ design/study/   drawn reference for the viewfinder. Not app code
 - If camera access is refused, show the sample scene, labelled as a sample, and a way to turn the camera on.
 - **Never correct a photo's shape on a guess,** and no rule for one phone model: only what was measured on that phone (`engine/Shapes.kt`).
 - Every feature reads `DeviceCapabilities`. Unsupported modes and lenses are not shown, not greyed out.
+- **Grain is cleaned before sharpening,** by our own arithmetic. No AI touches a photo's pixels. The order is merge, clean, light and colour, Look, sharpen.
+- **A photo is on disk before it is worked on,** so closing the app loses nothing.
 - **Never show a result that could be mistaken for a real one.** Unwired features are listed in the debug screen, not left as dead buttons.
 - The user can shoot in every coach state. Nothing blocks the shutter.
 - Sample photos are drawn by us. No copyrighted pictures in the repo, including design references.
@@ -77,7 +79,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 ## Interim
 - Sample scenes appear only without camera access. There the flip button steps through them, and tapping the Look name steps through rough colour changes. The real Looks are chosen on the finished photo only.
 - Photos from the camera wait in the app until the user saves them to `Pictures/AI Cam`, or go there at once if the setting says so. Their untouched originals and notes stay in the app's own storage (`Roll`). Photos of a sample scene stay in memory and say so. The gallery shows that album: swipe, share, delete, open in the phone's gallery.
-- Portrait shows the live picture and says what is missing. Night uses the phone's own night mode if it leaves the rest working, else merges several photos.
+- Portrait shows the live picture and says what is missing. Every photo without the phone's own processing is several, merged (`coach/Burst.kt` says how many).
 - `assets/look.frag` and `Finish.look` draw the same thing: change both or none, then run the `FinishTest` tests and `node scripts/check-shader.cjs`.
 - Coach distances and hold time are tuned in the debug tools; defaults live in `CoachTuning`.
 
@@ -92,6 +94,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 - `./gradlew testDebugUnitTest -Proborazzi.test.record=true` runs all tests and writes the images to `app/build/shots`.
 - Worker: `npm test` in `worker/` checks types, builds, and runs all tests. They never call a real AI.
 - Face and framing scores need the test pictures: `testset/fetch.py <folder>`, then `-Paicam.pictures=<folder>`. Rules may be tuned on the tuned set only.
+- Grain needs pretend bursts: `testset/bursts.py <pictures> <folder>`, then `-Paicam.bursts=<folder>` and `BurstTest`.
 - **Open the images.** List what is weak, fix it, at least two rounds per screen. Then remove one thing.
 - Copy: sentence case, plain words, coach tips 3 to 7 words with one instruction.
 

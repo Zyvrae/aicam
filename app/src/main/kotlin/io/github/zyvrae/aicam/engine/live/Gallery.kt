@@ -14,10 +14,12 @@ import android.provider.MediaStore
 import android.provider.MediaStore.Images.Media
 import io.github.zyvrae.aicam.engine.FaceEngine
 import io.github.zyvrae.aicam.engine.Film
+import io.github.zyvrae.aicam.engine.Finished
 import io.github.zyvrae.aicam.engine.Frame
 import io.github.zyvrae.aicam.engine.Keep
 import io.github.zyvrae.aicam.engine.KeepResult
 import io.github.zyvrae.aicam.engine.NoKeep
+import io.github.zyvrae.aicam.engine.More
 import io.github.zyvrae.aicam.engine.Note
 import io.github.zyvrae.aicam.engine.finish.Edges
 import io.github.zyvrae.aicam.engine.finish.Edit
@@ -35,6 +37,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -59,7 +63,15 @@ class Gallery(
     private val modern = Build.VERSION.SDK_INT >= 29
     private val shelf: Uri = if (modern) Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else Media.EXTERNAL_CONTENT_URI
 
-    private val roll = Roll(File(context.filesDir, "photos"), table, faces)
+    private val phone by lazy { context.getSystemService(android.app.ActivityManager::class.java) }
+    private val roll = Roll(File(context.filesDir, "photos"), table, faces) { phone?.isLowRamDevice == true || (phone?.memoryClass ?: 256) < 160 }
+    /** Merging and full photos take a lot of memory and heat, so there is one of them at a time. Looking at photos does not wait for it. */
+    private val lab = Dispatchers.Default.limitedParallelism(1)
+    private val heavy = Mutex()
+
+    override suspend fun add(frame: Frame, more: List<More>, best: Int) { withContext(io + NonCancellable) { quietly { roll.add(frame.id, more, best) } } }
+    override suspend fun finish(frame: Frame): Finished = withContext(NonCancellable) { heavy.withLock { developed(frame) } }
+    private suspend fun developed(frame: Frame) = withContext(lab) { quietly { roll.develop(frame) } ?: Finished(frame) }
 
     override suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult = withContext(io + NonCancellable) {
         try {
@@ -70,7 +82,7 @@ class Gallery(
 
     override suspend fun frames(): List<Frame> = withContext(io) { runCatching { roll.all() }.getOrDefault(emptyList()) }
     override suspend fun show(frame: Frame, side: Int): Bitmap? = withContext(io) {
-        quietly { roll.lay(roll.merge(frame), side)?.let { d -> if (frame.edit.on) looked(d.made, d.recipe.edges(frame.edit), frame.edit) else d.source } }
+        quietly { roll.lay(frame, side)?.let { d -> if (frame.edit.on) looked(d.made, d.recipe.edges(frame.edit), frame.edit) else d.source } }
     }
 
     private fun looked(made: Bitmap, edges: Edges, edit: Edit, alive: () -> Boolean = { true }): Bitmap {
@@ -104,7 +116,7 @@ class Gallery(
             val here = roll.ready(frame, side, any = true)
             if (here != null) put(here)
             if (here?.side == side) return
-            val new = withContext(io) { roll.lay(roll.merge(frame), side, { job.isActive }) { quick -> if (here == null) withContext(NonCancellable) { put(quick) } } }
+            val new = withContext(io) { roll.lay(frame, side, { job.isActive }) { quick -> if (here == null) withContext(NonCancellable) { put(quick) } } }
             job.ensureActive()
             if (new != null) put(new)
         } catch (e: IOException) { } catch (e: org.json.JSONException) { } catch (e: OutOfMemoryError) { roll.clear() }
@@ -113,7 +125,7 @@ class Gallery(
     override suspend fun suits(frame: Frame): String? = withContext(io) { quietly { roll.suits(frame).firstOrNull() } }
 
     override suspend fun tries(frame: Frame): Tries? {
-        val (desk, best) = withContext(io) { quietly { (roll.ready(frame, 0, any = true) ?: roll.lay(roll.merge(frame), 360))?.let { it to roll.suits(frame) } } } ?: return null
+        val (desk, best) = withContext(io) { quietly { (roll.ready(frame, 0, any = true) ?: roll.lay(frame, 360))?.let { it to roll.suits(frame) } } } ?: return null
         return withContext(Dispatchers.Default) {
             val small = Roll.smaller(desk.made, 132)
             val none = Edges(0f, 0f)
@@ -140,13 +152,14 @@ class Gallery(
     override suspend fun save(frame: Frame): Pair<Frame, SaveResult> {
         val taken = frame.id.toLongOrNull() ?: System.currentTimeMillis()
         val clock = Instant.ofEpochMilli(taken).atZone(ZoneId.systemDefault()).toLocalDateTime()
-        return withContext(io + NonCancellable) {
+        return withContext(io + NonCancellable) { heavy.withLock {
+            quietly { roll.saving(frame.id, true) }
             var made: Uri? = null
             // Finished here first, so the gallery never holds half a photo.
             val draft = File(context.cacheDir, "photo.jpg")
             try {
-                val ready = roll.merge(frame)
-                val (picture, steps) = roll.full(ready) ?: return@withContext frame to NotSaved.NoPicture
+                val ready = developed(frame).frame
+                val (picture, steps) = roll.full(ready) ?: return@withLock frame to NotSaved.NoPicture
                 val width = picture.width; val height = picture.height
                 fun write() = draft.outputStream().use { if (!picture.compress(Bitmap.CompressFormat.JPEG, 95, it)) throw IOException("not written") }
                 write()
@@ -164,7 +177,7 @@ class Gallery(
                     uri
                 }
                 made = null
-                val done = ready.copy(saved = uri, savedEdit = frame.edit, width = width, height = height, steps = steps)
+                val done = ready.copy(interrupted = false, saved = uri, savedEdit = frame.edit, width = width, height = height, steps = steps)
                 roll.change(done)
                 roll.tidy()
                 done to Saved(uri)
@@ -172,8 +185,8 @@ class Gallery(
                 // Leave nothing half written.
                 made?.let { runCatching { files.delete(it, null, null) } }
                 frame to why(e)
-            } catch (e: OutOfMemoryError) { frame to NotSaved.Other } finally { draft.delete() }
-        }
+            } catch (e: OutOfMemoryError) { frame to NotSaved.Other } finally { draft.delete(); quietly { roll.saving(frame.id, false) } }
+        } }
     }
 
     private fun values(taken: Long, clock: LocalDateTime, width: Int, height: Int) = ContentValues().apply {

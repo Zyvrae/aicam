@@ -35,6 +35,7 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.TorchState
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
@@ -76,6 +77,7 @@ import io.github.zyvrae.aicam.engine.LongLens
 import io.github.zyvrae.aicam.engine.LumaGrid
 import io.github.zyvrae.aicam.engine.Manual
 import io.github.zyvrae.aicam.engine.Shapes
+import io.github.zyvrae.aicam.engine.Sizes
 import io.github.zyvrae.aicam.engine.Source
 import io.github.zyvrae.aicam.engine.compared
 import io.github.zyvrae.aicam.engine.ManualControls
@@ -85,6 +87,8 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -162,6 +166,7 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     // ---- The right shape ----
 
     override var shapes: Shapes? = null
+    override var sizes: Sizes? = null
     override var source: Source? = null; private set
     @Volatile override var outlines: ((LumaGrid) -> Unit)? = null
     private var plan: Plan? = null
@@ -185,7 +190,15 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
 
     private fun called(m: Int?) = (if (front) "front" else "back") + when (m) { null -> ""; ExtensionMode.AUTO -> " auto"; ExtensionMode.HDR -> " hdr"; ExtensionMode.NIGHT -> " night"; else -> " own $m" }
 
-    private fun planned(m: Int?): Plan = plans().let { all -> val name = shapes?.choose(called(m), all.map { it.name }); all.firstOrNull { it.name == name } ?: all[0] }
+    private fun planned(m: Int?): Plan {
+        val all = plans()
+        val name = shapes?.choose(called(m), all.map { it.name })
+        val right = all.firstOrNull { it.name == name } ?: all[0]
+        // Of those in the right shape, with the same live picture, the one with the cleanest photos.
+        val alike = all.filter { it.live == right.live && it.eye == right.eye }.map { it.name }.let { shapes?.fine(called(m), it) ?: it }
+        val clean = if (alike.size > 1) sizes?.choose(called(m), alike) else null
+        return all.firstOrNull { it.name == clean } ?: right
+    }
 
     override fun refit() {
         if (camera == null) return
@@ -233,6 +246,9 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
     private var manual = Manual()
     private var lightHeld = false
     private var canHoldLight = false
+    private var canSetLight = false
+    private var shutters: Range<Long>? = null
+    private var sensitivities: Range<Int>? = null
     private var focusTurn = 0
     // Faces are looked for on a thread of their own, so nothing else waits for them.
     private val faceThread = Executors.newSingleThreadExecutor { Thread(it, "faces").apply { priority = Thread.NORM_PRIORITY - 1; isDaemon = true } }
@@ -316,10 +332,13 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         val builder = Preview.Builder().setResolutionSelector(size(sizes.live.width, sizes.live.height))
         Camera2Interop.Extender(builder).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
-                result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
                 if (compareFaces) theirs = result.get(CaptureResult.STATISTICS_FACES)?.size
-                result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastShutter = it }
-                notice(result)
+                // While a shorter or longer photo is taken the numbers are ours, not the camera's own.
+                if (bracket == 0f) {
+                    result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
+                    result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastShutter = it }
+                    notice(result)
+                }
                 if (Build.VERSION.SDK_INT >= 29) inside = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)?.let { "no. $it" }
                 counter.frame(result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return, result.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0)
             }
@@ -348,6 +367,10 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
             lightHeld = false; held = Held(); manual = Manual(); places = emptyList()
             photo = still.resolutionInfo?.resolution?.let { Size(maxOf(it.width, it.height), minOf(it.width, it.height)) }
             capabilities = read(plain, back, selfie)
+            Camera2CameraInfo.from(plain).let { c ->
+                canSetLight = c.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true
+                shutters = c.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE); sensitivities = c.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+            }
             val chip = Camera2CameraInfo.from(plain).getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             source = Source(
                 called(extra), sizes.name, "", listOf("photo" to still.resolutionInfo, "live" to pre.resolutionInfo, "analysis" to eye.resolutionInfo)
@@ -479,12 +502,37 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
 
     override suspend fun shoot(): Film? {
         val extra = mode
-        take()?.let { return it }
+        oneByOne.withLock { take() }?.let { return it }
         if (extra == null || mode != extra) return null
         // The phone's own mode let us down. Better a plain photo now than none.
         giveUp("no photo")
         withTimeoutOrNull(3_000) { while (status != CameraStatus.Running) delay(50) }
-        return take()
+        return oneByOne.withLock { take() }
+    }
+
+    /** In stops, while such a photo is taken. */
+    @Volatile private var bracket = 0f
+    override val brackets get() = mode == null && !manual.exposure && !lightHeld && canSetLight && camera?.cameraInfo?.torchState?.value != TorchState.ON
+    override val lit get() = if (mode == null) lastShutter / 1e9f else null
+    override val strong: Boolean get() {
+        val hot = Build.VERSION.SDK_INT >= 29 && (power?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_MODERATE
+        return !hot && !small
+    }
+    private val power by lazy { context.getSystemService(android.os.PowerManager::class.java) }
+    private val small by lazy { context.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true }
+
+    /** One photo after the other: the next press must not get the light of a shorter one. */
+    private val oneByOne = Mutex()
+
+    override suspend fun shoot(stops: Float): Film? = if (stops == 0f) shoot() else oneByOne.withLock {
+        if (!brackets) return null
+        bracket = stops
+        try {
+            // The camera says when the new light has arrived. If it does not, this photo is left out.
+            val set = apply()
+            val arrived = if (set == null) false else withTimeoutOrNull(700) { suspendCancellableCoroutine { w -> set.addListener({ if (w.isActive) w.resume(runCatching { set.get() }.isSuccess) }, main) } }
+            if (arrived == true) take() else null
+        } finally { bracket = 0f; apply() }
     }
 
     private suspend fun take(): Film? {
@@ -711,6 +759,17 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         if (mode != null) return null
         val values = manual
         val o = CaptureRequestOptions.Builder()
+        if (bracket != 0f) {
+            // Less light by a shorter time. More by a longer one, which the finder only asks for while a hand can hold it.
+            val time = (lastShutter * Math.pow(2.0, bracket.toDouble())).toLong()
+            val least = shutters?.lower ?: time; val most = shutters?.upper ?: time
+            val short = time.coerceIn(least, most)
+            // What the shortest time cannot do, the sensor's sensitivity does.
+            val iso = (lastIso.toDouble() * time / short).toInt().let { v -> sensitivities?.clamp(v) ?: v }
+            o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            o.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso)
+            o.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, short)
+        }
         if (lightHeld && !values.exposure) o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
         if (values.exposure) {
             // Switching automatic exposure off needs both numbers. The one still on Auto keeps its last measured value.

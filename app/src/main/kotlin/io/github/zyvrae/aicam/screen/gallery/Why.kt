@@ -43,7 +43,9 @@ fun why(f: Frame): List<Pair<String, String>> = buildList {
     add("Zoom" to "%.1fx".format(Locale.ROOT, n.zoom) + (n.lens?.let { ", $it" } ?: ""))
     n.way?.let { add("Taken with" to it) }
     if (n.outOf > 1) add("Chosen from" to "${n.outOf} photos in a row")
-    if (n.merged > 1) add("Photos merged" to "${n.merged}")
+    if (f.raw) add("Photos merged" to "Still at work")
+    else if (n.merged > 1 || n.left > 0) add("Photos merged" to "${n.merged}" + if (n.left > 0) ", ${n.left} left out" else "")
+    n.grain?.let { (was, now) -> add("Grain" to "%.1f before, %.1f after".format(Locale.ROOT, was, now)) }
     n.shape?.let { s ->
         val off = s.measured?.let { m -> "%.2f times too ".format(Locale.ROOT, if (m > 1) m else 1 / m) + if (m > 1) "wide" else "tall" }
         add("Shape" to when {

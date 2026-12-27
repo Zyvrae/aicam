@@ -6,9 +6,14 @@ import android.graphics.BitmapRegionDecoder
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.os.Build
+import android.util.Size
 import io.github.zyvrae.aicam.engine.Film
 import io.github.zyvrae.aicam.engine.LumaGrid
+import io.github.zyvrae.aicam.engine.More
 import io.github.zyvrae.aicam.engine.compared
+import io.github.zyvrae.aicam.engine.finish.Done
+import io.github.zyvrae.aicam.engine.finish.Extra
+import io.github.zyvrae.aicam.engine.finish.Lab
 import io.github.zyvrae.aicam.engine.finish.Merge
 import io.github.zyvrae.aicam.engine.finish.Pixels
 import java.io.ByteArrayOutputStream
@@ -23,18 +28,25 @@ fun middle(w: Int, h: Int, aspect: Float): Rect {
     return Rect(x, y, x + cw, y + ch)
 }
 
+/** The part of a photo of [w] x [h], as it lies in the file, that the finder showed. */
+private fun region(w: Int, h: Int, film: Film, aspect: Float): Rect {
+    // Before turning, a sideways photo has its sides swapped, and so has the shape we want, and so has a stretch.
+    val sideways = film.turn % 180 != 0
+    val wide = if (sideways) 1 / film.stretch else film.stretch
+    val cut = middle(w, h, if (sideways) 1 / aspect else aspect)
+    // A squeezing camera left out two edges of what the finder showed. All the rest of it stays, so the photo gets narrower and nobody loses their head.
+    if (wide > 1f) { val n = (cut.width() * wide).roundToInt().coerceAtMost(w); cut.left = (w - n) / 2; cut.right = cut.left + n }
+    if (wide < 1f) { val n = (cut.height() / wide).roundToInt().coerceAtMost(h); cut.top = (h - n) / 2; cut.bottom = cut.top + n }
+    return cut
+}
+
 /** The photo as the finder showed it: its middle in the finder's shape, upright, and mirrored for selfies. With [side] a smaller copy whose short side is near that. Null if it cannot be read. */
 fun develop(film: Film, aspect: Float, side: Int? = null): Bitmap? {
     val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(film.jpeg, 0, film.jpeg.size, size)
     if (size.outWidth <= 0 || size.outHeight <= 0) return null
-    // Before turning, a sideways photo has its sides swapped, and so has the shape we want, and so has a stretch.
-    val sideways = film.turn % 180 != 0
-    val wide = if (sideways) 1 / film.stretch else film.stretch
-    val cut = middle(size.outWidth, size.outHeight, if (sideways) 1 / aspect else aspect)
-    // A squeezing camera left out two edges of what the finder showed. All the rest of it stays, so the photo gets narrower and nobody loses their head.
-    if (wide > 1f) { val w = (cut.width() * wide).roundToInt().coerceAtMost(size.outWidth); cut.left = (size.outWidth - w) / 2; cut.right = cut.left + w }
-    if (wide < 1f) { val h = (cut.height() / wide).roundToInt().coerceAtMost(size.outHeight); cut.top = (size.outHeight - h) / 2; cut.bottom = cut.top + h }
+    val wide = if (film.turn % 180 != 0) 1 / film.stretch else film.stretch
+    val cut = region(size.outWidth, size.outHeight, film, aspect)
     if (wide != 1f) return try { straight(film, cut, wide, side, 1) } catch (e: OutOfMemoryError) { straight(film, cut, wide, side, 2) }
     if (side != null) {
         val short = minOf(cut.width(), cut.height())
@@ -76,19 +88,54 @@ fun outline(film: Film): LumaGrid? = try {
     }
 } catch (e: OutOfMemoryError) { null }
 
-/** The photo with less grain, where there are more of the same moment. The phone's memory decides: null means the photo stays as it is. */
-fun merged(film: Film): ByteArray? {
-    if (film.others.isEmpty()) return null
-    val read = BitmapFactory.Options().apply { inMutable = true }
-    return try {
-        val base = BitmapFactory.decodeByteArray(film.jpeg, 0, film.jpeg.size, read) ?: return null
-        val others = film.others.mapNotNull { BitmapFactory.decodeByteArray(it, 0, it.size) }.filter { it.width == base.width && it.height == base.height }
-        if (others.isEmpty()) return null
-        Merge.into(BitmapPixels(base), others.map(::BitmapPixels))
-        others.forEach { it.recycle() }
-        ByteArrayOutputStream(film.jpeg.size).also { base.compress(Bitmap.CompressFormat.JPEG, 97, it) }.toByteArray().also { base.recycle() }
-    } catch (e: OutOfMemoryError) { null }
+/**
+ * Several photos of one moment as one clean one, already cut to what the finder showed, but still lying as the camera gave it.
+ * [small] is a phone with little memory. Null if there is not enough of it, or the photo cannot be read.
+ */
+internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boolean): Pair<ByteArray, Pair<Done, Size>>? {
+    val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(film.jpeg, 0, film.jpeg.size, size)
+    if (size.outWidth <= 0 || size.outHeight <= 0) return null
+    val cut = region(size.outWidth, size.outHeight, film, aspect)
+    // The four pixels of a very large photo say no more than one good one, and would not fit in memory twice.
+    val most = if (small) 9_000_000L else 20_000_000L
+    var sample = 1
+    while (cut.width().toLong() * cut.height() / (sample * sample) > most) sample *= 2
+    val narrow = minOf(aspect, 1 / aspect)
+    while (sample <= 8) {
+        try {
+            var base = part(film.jpeg, cut, sample) ?: return null
+            if (!base.isMutable) base = base.copy(Bitmap.Config.ARGB_8888, true).also { base.recycle() }
+            val done = Lab.develop(BitmapPixels(base), more.map { m ->
+                Extra(m.stops) { use ->
+                    val b = runCatching { part(m.jpeg, cut, sample) }.getOrNull()
+                    if (b != null) { if (b.width == base.width && b.height == base.height) use(BitmapPixels(b)); b.recycle() }
+                }
+            }, maxOf(1f, .75f / narrow))
+            if (done.size < 1) base = Bitmap.createScaledBitmap(base, (base.width * done.size).roundToInt(), (base.height * done.size).roundToInt(), true).also { if (it !== base) base.recycle() }
+            var w = base.width.toFloat(); var h = base.height.toFloat()
+            if (film.turn % 180 != 0) { val t = w; w = h; h = t }
+            if (film.stretch > 1) w /= film.stretch else h *= film.stretch
+            val out = ByteArrayOutputStream(film.jpeg.size)
+            if (!base.compress(Bitmap.CompressFormat.JPEG, 97, out)) return null
+            base.recycle()
+            return out.toByteArray() to (done to Size(w.roundToInt(), h.roundToInt()))
+        } catch (e: OutOfMemoryError) { sample *= 2 }
+    }
+    return null
 }
+
+private fun part(jpeg: ByteArray, cut: Rect, sample: Int): Bitmap? {
+    val reader = if (Build.VERSION.SDK_INT >= 31) BitmapRegionDecoder.newInstance(jpeg, 0, jpeg.size)
+    else @Suppress("DEPRECATION") BitmapRegionDecoder.newInstance(jpeg, 0, jpeg.size, false)
+    return try { reader?.decodeRegion(cut, BitmapFactory.Options().apply { inSampleSize = sample; inMutable = true }) } finally { reader?.recycle() }
+}
+
+/** How crisp a photo is, read quickly. 0 if it cannot be read. */
+internal fun crispness(jpeg: ByteArray): Float = try {
+    val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = 2 })
+    if (b == null) 0f else Merge.sharpness(BitmapPixels(b)).also { b.recycle() }
+} catch (e: OutOfMemoryError) { 0f }
 
 /** Rows of a picture, written into [to]. Several threads may read at the same time. */
 class BitmapPixels(private val b: Bitmap, private val to: Bitmap = b) : Pixels {

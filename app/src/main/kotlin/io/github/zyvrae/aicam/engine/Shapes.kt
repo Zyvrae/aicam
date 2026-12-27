@@ -89,6 +89,9 @@ class Shapes(private val kept: () -> String = { "" }, private val keep: (String)
 
     @Synchronized fun hopeless(camera: String, setups: List<String>) = setups.isNotEmpty() && setups.all { bad(camera, it) }
 
+    /** The setups nothing is known against, in their order. */
+    @Synchronized fun fine(camera: String, setups: List<String>) = setups.filter { !bad(camera, it) }
+
     private fun bad(camera: String, setup: String) = sure.any { (k, v) -> v != 1f && k.startsWith("$camera|$setup|") }
 
     /** For the phone report. */

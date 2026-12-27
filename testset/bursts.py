@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Pretend bursts of a cheap phone: linear light, colour mosaic, grain, the phone's own light cleaning and sharpening, JPEG.
+
+    testset/bursts.py <folder with the test pictures> <folder for the bursts>
+
+Needs numpy and opencv-python-headless. Six frames for each scene: the hand moves, someone walks, and one frame is shaken.
+truth.png is the mean of thirty more without movement. Keep the results out of this repo.
+"""
+import cv2,numpy as np,glob,os,sys
+from concurrent.futures import ProcessPoolExecutor
+P=os.path.join(sys.argv[1],'') if len(sys.argv)==3 else sys.exit(__doc__); O=os.path.join(sys.argv[2],'')
+# name: picture, grain (read, shot), clipped highlights?
+SC={'day_sky':('7f50b6',.004,.00035,0),'day_leaves':('736a48',.004,.00035,0),'day_bright':('2b681f',.004,.00035,1),'day_face':('5dca02',.005,.0005,0),
+    'in_text':('0dbd35',.010,.0016,0),'in_faces':('6fdf51',.010,.0018,0),'in_dark_skin':('a50590',.010,.0016,0),
+    'night_bar':('48fbe1',.018,.0045,0),'night_street':('926e32',.016,.004,0)}
+def enc(x): x=np.clip(x,0,1); return np.where(x<=.0031308,12.92*x,1.055*x**(1/2.4)-.055)
+def dec(v): return np.where(v<=.04045,v/12.92,((v+.055)/1.055)**2.4)
+def frame(lin,rng,read,shot,dx,dy,turn,walk,blur,gain):
+    h,w=lin.shape[:2]
+    src=lin
+    if walk:
+        src=lin.copy(); a,b=int(w*.42),int(w*.58); t=int(h*.35)
+        src[t:,a:b]=np.roll(lin,-walk,1)[t:,a:b]
+    M=cv2.getRotationMatrix2D((w/2,h/2),np.degrees(turn),1); M[0,2]+=dx; M[1,2]+=dy
+    x=cv2.warpAffine(src,M,(w,h),flags=cv2.INTER_CUBIC,borderMode=cv2.BORDER_REFLECT)[24:-24,24:-24]
+    if blur: k=np.zeros((19,19),np.float32); cv2.line(k,(1,4),(17,14),1.); x=cv2.filter2D(x,-1,k/k.sum())
+    x=np.clip(x,0,None)*gain; wb=np.array([1.9,1.,1.6],np.float32)  # b g r
+    raw=x/wb; h,w=raw.shape[:2]
+    m=np.empty((h,w),np.float32); m[0::2,0::2]=raw[0::2,0::2,0]; m[0::2,1::2]=raw[0::2,1::2,1]; m[1::2,0::2]=raw[1::2,0::2,1]; m[1::2,1::2]=raw[1::2,1::2,2]
+    m=m+rng.standard_normal(m.shape,np.float32)*np.sqrt(read**2+shot*np.clip(m,0,None))*np.sqrt(1)
+    m=np.clip(m+.03,0,1.03)
+    c=cv2.demosaicing((m/1.03*65535).astype(np.uint16),cv2.COLOR_BayerRG2BGR).astype(np.float32)/65535*1.03-.03
+    y=enc(np.clip(c*wb,0,1)).astype(np.float32)
+    # the phone's own cleaning: leaves soft, blotchy grain behind; then its sharpening
+    yc=cv2.cvtColor(y,cv2.COLOR_BGR2YCrCb); yc[...,0]=cv2.GaussianBlur(yc[...,0],(0,0),.75); yc[...,1:]=cv2.GaussianBlur(yc[...,1:],(0,0),1.6)
+    y0=yc[...,0]; yc[...,0]=y0+.5*(y0-cv2.GaussianBlur(y0,(0,0),1.2))
+    return np.clip(cv2.cvtColor(yc,cv2.COLOR_YCrCb2BGR),0,1)
+def one(n):
+    id_,read,shot,hdr=SC[n]; rng=np.random.default_rng(len(n)*7+3); d=O+n; os.makedirs(d,exist_ok=True)
+    p=cv2.imread(glob.glob(P+id_+'*')[0]).astype(np.float32)/255; h,w=p.shape[:2]
+    cw,ch=(min(w,824),min(h,624)) if w>h else (min(w,624),min(h,824)); y0=(h-ch)//2 if n!='in_dark_skin' else 40; p=p[y0:y0+ch,(w-cw)//2:(w-cw)//2+cw]
+    p=cv2.resize(p,None,fx=2,fy=2,interpolation=cv2.INTER_CUBIC); lin=dec(np.clip(p,0,1)).astype(np.float32)
+    if n=='night_street': lin*=.5
+    if hdr: L=lin.max(2,keepdims=True); lin=lin*(1+4*np.clip((L-.35)/.65,0,1)**2)
+    true=enc(lin[24:-24,24:-24]) if not hdr else None
+    if hdr: np.save(d+'/hdr.npy',lin[24:-24,24:-24])
+    else: true=sum(frame(lin,rng,read,shot,0,0,0,0,0,1) for _ in range(30))/30; cv2.imwrite(d+'/truth.png',np.round(true*255).astype(np.uint8))
+    moves=[(0,0,0,0,0),(3.4,-2.2,.002,10,0),(-6.7,4.1,-.003,20,0),(9.3,7.6,.004,30,0),(5,5,.001,36,1),(-4.2,-8.3,.002,44,0)]
+    for i,(dx,dy,t,wk,bl) in enumerate(moves):
+        f=frame(lin,rng,read,shot,dx,dy,t,wk if 'face' in n or 'bar' in n else 0,bl,1)
+        cv2.imwrite(d+f'/f{i}.jpg',np.round(f*255).astype(np.uint8),[cv2.IMWRITE_JPEG_QUALITY,96])
+    if hdr: cv2.imwrite(d+'/short.jpg',np.round(frame(lin,rng,read,shot,6,-5,.001,0,0,.25)*255).astype(np.uint8),[cv2.IMWRITE_JPEG_QUALITY,96])
+    if true is not None:
+        a=cv2.imread(d+'/f0.jpg').astype(float); return n,a.shape,round(10*np.log10(255**2/np.mean((a-true*255)**2)),2),round(float((a-true*255).std()),2)
+    return n,p.shape
+if __name__=='__main__':
+    with ProcessPoolExecutor(4) as e:
+        for r in e.map(one,SC): print(*r)

@@ -47,12 +47,14 @@ class Recipe internal constructor(
     val black: Float,
     val contrast: Float, val colour: Float, val sharpen: Float,
     internal val base: Base,
+    /** It was cleaned before, all scales of grain at once. Then nothing is softened here, and only what stands well out of the last grain is an edge. */
+    private val clean: Boolean = false,
 ) {
     /** The same decisions for the same photo in another size, where grain and edges are not the same. */
-    fun with(grain: Float, crisp: Float) = Finish.noise(grain).let { n -> Recipe(grain, n, exposure, shadows, highlights, red, blue, black, contrast, colour, Finish.sharpen(crisp, n), base) }
+    fun with(grain: Float, crisp: Float, clean: Boolean = false) = Finish.noise(grain).let { n -> Recipe(grain, if (clean) 0f else n, exposure, shadows, highlights, red, blue, black, contrast, colour, Finish.sharpen(crisp, n), base, clean) }
 
     /** How much edges are sharpened, and which differences are too small to be edges. */
-    fun edges(edit: Edit) = Edges(sharpen * edit.auto.coerceIn(0f, 1f), maxOf(grain, .6f) / 255f * (1.1f - .6f * noise * edit.auto.coerceIn(0f, 1f)))
+    fun edges(edit: Edit) = Edges(sharpen * edit.auto.coerceIn(0f, 1f), maxOf(grain, .6f) / 255f * if (clean) 2f else 1.1f - .6f * noise * edit.auto.coerceIn(0f, 1f))
 
     /** Every step that really changes the photo, in the order it is done, in plain words. */
     fun told(edit: Edit): List<Pair<String, String>> = if (!edit.on) emptyList() else buildList {
@@ -111,9 +113,10 @@ object Finish {
 
     /**
      * Looks at a photo and decides. [small] is a copy of about 400 pixels, [grain] and [crisp] come from [texture] of the photo in
-     * the size it is finished in. [faces] is how bright each face is, 0 to 1.
+     * the size it is finished in. [faces] is how bright each face is, 0 to 1. [left] is the grain that cleaning could not take out: lifting
+     * dark parts would bring it up again.
      */
-    fun study(small: Pixels, grain: Float, crisp: Float, faces: List<Float> = emptyList()): Recipe {
+    fun study(small: Pixels, grain: Float, crisp: Float, faces: List<Float> = emptyList(), left: Float = 0f): Recipe {
         val w = small.width; val h = small.height; val n = w * h
         val all = IntArray(n).also { small.read(0, h, it) }
         val y = FloatArray(n) { luma(all[it]) / 255f }
@@ -136,7 +139,7 @@ object Finish {
         // Faces decide where they are: lit ones are not washed out, and a pale wall behind them does not darken them.
         if (people) ev = if (ev > 0) min(ev, max(0f, (.62f - face) * 2f)) else if (face > .72f) max(ev, -.25f) else 0f
 
-        val shadows = if (night) .18f else if (against) .6f else (dark * 1.5f - .08f).coerceIn(0f, .55f)
+        val shadows = if (night) .18f else if (against) .6f else (dark * 1.5f - .08f).coerceIn(0f, .55f) * (1 - .5f * noise(left))
         val highlights = ((bright - white * .6f) * 2.2f).coerceIn(0f, .6f)
         val black = if (night) 0f else ((p1 - .035f) * .8f).coerceIn(0f, .07f)
         val spread = p95 - p5

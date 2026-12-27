@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
@@ -34,6 +35,7 @@ import io.github.zyvrae.aicam.screen.finder.FinderState
 import io.github.zyvrae.aicam.screen.finder.Mode
 import io.github.zyvrae.aicam.screen.finder.Preset
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -332,7 +334,7 @@ class FinderTest {
         // Pressing the shutter keeps the one before.
         tap("Take photo"); pass(700)
         tap("Take photo"); pass(700)
-        assertEquals(2, state.waiting.size); assertEquals(3, camera.shots)
+        assertEquals(2, state.waiting.size); assertEquals("three laid over each other for each", 9, camera.shots)
         tap("Later")
         assertNull(state.review); assertEquals(2, state.waiting.size)
         tap("Open the last photo")
@@ -398,7 +400,7 @@ class FinderTest {
         assertNotNull("stays until answered", state.trouble)
         store.full = false
         tap("Try again")
-        assertEquals("the very same photo, not a new one", 1, camera.shots)
+        assertEquals("the very same photo, not a new one", 3, camera.shots)
         assertEquals(1, store.photos.size)
         assertEquals(Kept.Saved, state.shot?.kept)
         assertNull(state.trouble)
@@ -600,14 +602,40 @@ class FinderTest {
         assertFalse("nobody in it", asked.single().people)
     }
 
+    // ---- One clean photo from several ----
+
+    @Test fun `the shutter acts when the finger comes down, once`() {
+        val camera = StillCamera(); val store = StillStore()
+        open(camera = camera, store = store)
+        compose.onNodeWithContentDescription("Take photo").performTouchInput { down(center) }; pass(300)
+        assertEquals(1, store.films.size)
+        compose.onNodeWithContentDescription("Take photo").performTouchInput { up() }; pass(600)
+        assertEquals("not again when it leaves", 1, store.films.size)
+        assertEquals("the others lie beside the first", 2, store.beside.values.single().size)
+        assertEquals(3, store.kept.values.single().note.merged)
+    }
+
+    @Test fun `photos left undone when the app was closed are finished, and saved if that was wanted`() {
+        val store = StillStore(); val film = kotlinx.coroutines.runBlocking { StillCamera().shoot()!! }
+        fun left(id: String, saving: Boolean) { store.films[id] = film to .75f; store.kept[id] = io.github.zyvrae.aicam.engine.Frame(id, io.github.zyvrae.aicam.engine.finish.Edit(), raw = true, interrupted = saving) }
+        left("1", true); left("2", false)
+        open(camera = StillCamera(), store = store, memory = Memory.Short())
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch { state.recall() }; pass(600)
+        assertEquals(setOf("1", "2"), store.finished.toSet())
+        assertEquals("only the one on its way to the gallery", 1, store.photos.size)
+        assertNotNull(store.kept.getValue("1").saved)
+    }
+
     // ---- The phone's own processing ----
 
-    @Test fun `with the phone's own processing one photo is enough, without it several are merged`() {
+    @Test fun `with the phone's own processing one photo is enough, without it several are merged, by day too`() {
         val camera = StillCamera(); val store = StillStore()
         open(camera = camera, store = store)
         assertEquals(io.github.zyvrae.aicam.engine.Enhance.Photo, camera.kind)
-        compose.runOnIdle { camera.dim = true }; tap("Take photo"); pass(600)
-        assertTrue("merged, ${camera.shots}", camera.shots > 1)
+        tap("Take photo"); pass(600)
+        assertEquals("by day", 3, camera.shots)
+        compose.runOnIdle { camera.dim = true; camera.shots = 0 }; tap("Take photo"); pass(600)
+        assertEquals("more in little light", 5, camera.shots)
         compose.runOnIdle { camera.shots = 0; camera.enhanced = "HDR by the phone" }; compose.waitForIdle()
         tap("Take photo"); pass(600)
         assertEquals(1, camera.shots)

@@ -20,6 +20,10 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -179,15 +183,20 @@ private fun Picture(item: Item, state: FinderState, active: Boolean) {
     // Three states: being read, read, and gone. A new finish replaces the old one only when it is there.
     val latest by rememberUpdatedState(item)
     var drawnBy by remember { mutableStateOf("") }
+    // The photo as it came from the camera goes over softly into the merged and cleaned one.
+    var raw by remember { mutableStateOf(false) }
+    var older by remember { mutableStateOf<ImageBitmap?>(null) }
+    val fade = remember(older) { Animatable(1f) }
+    LaunchedEffect(older) { if (older != null) { fade.animateTo(0f, tween(450)); older = null } }
     // A new save writes the same picture again, so only a photo without its original depends on it.
     val full by produceState<Result<ImageBitmap?>?>(null, item.frame?.id ?: item.saved, closer.near) {
         // Every pixel the screen can use, once someone looks closely.
         val side = if (closer.near) 2400 else 1080
         if (latest.frame == null) value = Result.success(latest.saved?.let { state.open(it, side) }?.asImageBitmap())
-        else snapshotFlow { latest.frame?.edit }.collectLatest { edit ->
-            val frame = latest.frame?.copy(edit = edit ?: return@collectLatest) ?: return@collectLatest
+        else snapshotFlow { latest.frame?.let { it.edit to it.raw } }.collectLatest { now ->
+            val frame = latest.frame?.copy(edit = now?.first ?: return@collectLatest) ?: return@collectLatest
             var some = false
-            state.show(frame, side) { value = Result.success(it.picture.asImageBitmap()); drawnBy = it.by; some = true }
+            state.show(frame, side) { if (raw && !frame.raw) older = value?.getOrNull(); raw = frame.raw; value = Result.success(it.picture.asImageBitmap()); drawnBy = it.by; some = true }
             if (!some && value == null) value = Result.success(null)
         }
     }
@@ -198,6 +207,7 @@ private fun Picture(item: Item, state: FinderState, active: Boolean) {
     Box(Modifier.fillMaxSize(), Alignment.Center) {
         if (picture != null) {
             ZoomPicture(untouched.takeIf { held } ?: picture, "Photo", closer, active, onHold = if (item.frame != null) ({ held = it }) else null)
+            older?.let { o -> if (!held) Image(o, null, Modifier.fillMaxSize().clipToBounds().graphicsLayer { alpha = fade.value; scaleX = closer.scale; scaleY = closer.scale; translationX = closer.move.x; translationY = closer.move.y }, contentScale = ContentScale.Fit) }
             if (held && untouched != null) Words("Original", Type.Label, Modifier.align(Alignment.TopCenter).padding(10.dp).background(Color(0xCC000000), CircleShape).padding(horizontal = 14.dp, vertical = 8.dp))
         } else Words(if (full == null) "Finishing" else "This photo can't be opened. It may have been deleted.", Type.Body, Modifier.padding(24.dp), Ink.Muted)
     }

@@ -32,6 +32,10 @@ data class Note(
     val outOf: Int = 1,
     /** Photos laid over each other. 1 is a single one. */
     val merged: Int = 1,
+    /** Photos of that moment that did not fit, being blurred or of something that moved. */
+    val left: Int = 0,
+    /** How strong the grain was in one photo, and what is left of it, in steps of 255. Null until it was measured. */
+    val grain: Pair<Float, Float>? = null,
     /** What was measured about its shape, and the camera's sizes. Null if nothing was looked at. */
     val shape: Shape? = null,
     /** What the scan said the picture shows and how it feels, one word each. */
@@ -47,7 +51,17 @@ data class Frame(
     val savedEdit: Edit? = null,
     /** Size of the photo in pixels, and what was done to it, once it has been finished in full. */
     val width: Int = 0, val height: Int = 0, val steps: List<Pair<String, String>> = emptyList(),
+    /** Still as the camera gave it: not merged and not cleaned yet. */
+    val raw: Boolean = false,
+    /** It was being saved when the app was closed. */
+    val interrupted: Boolean = false,
 )
+
+/** One more photo of the same moment. [stops] is how much more light it got on purpose. */
+class More(val jpeg: ByteArray, val stops: Float = 0f)
+
+/** A photo that is merged and cleaned. [seen] is how strong the camera's own grain looks at the size of a screen, whatever the light was. Null if not measured. */
+class Finished(val frame: Frame, val seen: Float? = null)
 
 sealed interface KeepResult
 data class Keep(val frame: Frame) : KeepResult
@@ -72,6 +86,10 @@ interface PhotoStore {
 
     /** Puts the original into the app's own storage at once, cut later to [aspect] (width / height). Finishes even if the caller goes away. */
     suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult
+    /** Puts more photos of the same moment beside the first. [best] is the one to build on, or -1 for the first. */
+    suspend fun add(frame: Frame, more: List<More>, best: Int = -1) {}
+    /** Lays the photos over each other and cleans them, once. Goes on if the caller goes away, and after a new start of the app if that ends too. */
+    suspend fun finish(frame: Frame): Finished = Finished(frame)
     /** Every photo whose original is here, newest first. */
     suspend fun frames(): List<Frame>
     /** The photo finished with [Frame.edit], its short side near [side] pixels. Null if it cannot be read. */

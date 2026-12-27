@@ -15,6 +15,7 @@ import io.github.zyvrae.aicam.engine.Saved
 import io.github.zyvrae.aicam.engine.Film
 import io.github.zyvrae.aicam.engine.Frame
 import io.github.zyvrae.aicam.engine.Keep
+import io.github.zyvrae.aicam.engine.More
 import io.github.zyvrae.aicam.engine.Note
 import io.github.zyvrae.aicam.engine.finish.Edit
 import io.github.zyvrae.aicam.engine.live.Gallery
@@ -22,6 +23,8 @@ import io.github.zyvrae.aicam.engine.live.develop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -224,12 +227,35 @@ class GalleryTest {
 
     @Test fun `photos of one moment are merged once, and that is written down`() = runBlocking {
         val f = film(90)
-        val frame = (gallery.keep(Film(f.jpeg, f.turn, f.mirror, listOf(f.jpeg, f.jpeg)), 3f / 4, Edit(), Note()) as Keep).frame
+        val frame = (gallery.keep(f, 3f / 4, Edit(), Note()) as Keep).frame
+        assertTrue("safe before anything is done to it", gallery.frames().single().raw)
+        gallery.add(frame, listOf(More(f.jpeg), More(f.jpeg)))
         gallery.show(frame, 200)
+        assertTrue("looking at it does not wait for that", gallery.frames().single().raw)
+        assertEquals(3, gallery.finish(frame).frame.note.merged)
         assertEquals(3, gallery.frames().single().note.merged)
         assertEquals(setOf("original.jpg", "clean.jpg", "about.json"), File(RuntimeEnvironment.getApplication().filesDir, "photos/${frame.id}").list()!!.toSet())
         gallery.change(frame.copy(edit = Edit(auto = .5f)))
         assertEquals("a later change does not forget it", 3, gallery.frames().single().note.merged)
+    }
+
+    @Test fun `a photo that ends the app twice stays as the camera gave it`() = runBlocking {
+        val frame = (gallery.keep(film(90), 3f / 4, Edit(), Note()) as Keep).frame
+        val about = File(RuntimeEnvironment.getApplication().filesDir, "photos/${frame.id}/about.json")
+        about.writeText(org.json.JSONObject(about.readText()).put("tries", 2).toString())
+        val done = gallery.finish(frame).frame
+        assertFalse(done.raw); assertNull(done.note.grain); assertNotNull(gallery.show(done, 200))
+        assertFalse("and is not tried again", gallery.frames().single().raw)
+    }
+
+    @Test fun `a save cut off by closing the app is known at the next start`() = runBlocking {
+        val frame = (gallery.keep(film(90), 3f / 4, Edit(), Note()) as Keep).frame
+        val about = File(RuntimeEnvironment.getApplication().filesDir, "photos/${frame.id}/about.json")
+        about.writeText(org.json.JSONObject(about.readText()).put("saving", true).toString())
+        assertTrue(gallery.frames().single().interrupted)
+        val (done, result) = gallery.save(gallery.frames().single())
+        assertTrue(result is Saved); assertFalse(done.interrupted)
+        assertFalse(gallery.frames().single().run { interrupted || raw })
     }
 
     @Test fun `no room leaves nothing behind`() = runBlocking {

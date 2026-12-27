@@ -4,6 +4,7 @@ import java.util.stream.IntStream
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /** Pixels as 0xAARRGGBB, a few rows at a time. A full photo at once would not fit in the app's memory on a small phone. */
@@ -74,56 +75,188 @@ internal class Grey(val w: Int, val h: Int, val v: FloatArray) {
 /**
  * Lays photos of one moment over each other, so grain averages out and detail stays. Each part of a photo finds its
  * own place, as hands and people move. What still differs after that is left out, so nobody appears twice.
+ * [base] is changed in place, one more photo at a time, so only two photos are ever in memory.
  */
-object Merge {
-    private const val Tile = 32
-    /** Parts that differ by more than this much of the grain are taken as moved. */
-    private const val Strict = .45f
+class Merge(private val base: Pixels) {
+    private val w = base.width; private val h = base.height
+    private val grey = Grey.of(base, By)
+    private val crisp = sharpness(grey)
+    /** How much light went into each pixel, in photos times [Unit]. */
+    private val much = ByteArray(w * h) { Unit.toByte() }
+    /** Photos in the picture, this one included, and those that did not fit. */
+    var used = 1; private set
+    var left = 0; private set
+    /** The grain of a single photo, measured between two of them. Null while there is only one. */
+    var grain: Grain? = null; private set
 
-    /** Adds [others] to [base], in place. Returns how much of them could be used, 0 to 1. */
-    fun into(base: Pixels, others: List<Pixels>): Float {
-        val w = base.width; val h = base.height
-        val by = 2
-        val grey = Grey.of(base, by)
-        val fields = others.map { Field(grey, Grey.of(it, by), by) }
-        // How far two photos of the same thing lie apart is the grain. Movement would only make that larger, so take a low share.
-        val grain = fields.map { it.grain }.average().toFloat().coerceIn(.6f, 14f)
-        val strip = 64
-        val used = FloatArray((h + strip - 1) / strip)
-        inStrips(base, strip, 2) { top, rows, from, own ->
-            val to = from + own.size / w
-            val sumR = FloatArray(rows * w); val sumG = FloatArray(rows * w); val sumB = FloatArray(rows * w); val sum = FloatArray(rows * w)
-            for (i in 0 until rows * w) { val c = own[(top - from) * w + i]; sumR[i] = (c shr 16 and 255).toFloat(); sumG[i] = (c shr 8 and 255).toFloat(); sumB[i] = (c and 255).toFloat(); sum[i] = 1f }
-            var share = 0.0
-            others.forEachIndexed { k, o ->
-                val f = fields[k]
-                val lo = max(0, from - f.reach); val hi = min(h, to + f.reach)
-                val far = IntArray((hi - lo) * w).also { o.read(lo, hi - lo, it) }
-                val moved = IntArray((to - from) * w)
-                for (y in from until to) f.row(y, w, h) { x, sx, sy -> moved[(y - from) * w + x] = far[(sy.coerceIn(lo, hi - 1) - lo) * w + sx] }
-                // Difference over 5 x 5 pixels, each colour for itself: grain cancels out there, a moved edge does not.
-                val n = to - from
-                val dr = FloatArray(n * w); val dg = FloatArray(n * w); val db = FloatArray(n * w)
-                for (i in 0 until n * w) { val a = own[i]; val b = moved[i]; dr[i] = ((a shr 16 and 255) - (b shr 16 and 255)).toFloat(); dg[i] = ((a shr 8 and 255) - (b shr 8 and 255)).toFloat(); db[i] = ((a and 255) - (b and 255)).toFloat() }
-                box5(dr, w, n); box5(dg, w, n); box5(db, w, n)
-                val fine = grain * Strict + 1f
-                for (y in 0 until rows) for (x in 0 until w) {
-                    val i = y * w + x; val j = (y + top - from) * w + x
-                    val d = max(abs(dr[j]), max(abs(dg[j]), abs(db[j])))
-                    val weight = if (d <= fine) 1f else (1 - (d - fine) / fine).coerceAtLeast(0f)
-                    if (weight <= 0f) continue
-                    val c = moved[j]
-                    sumR[i] += weight * (c shr 16 and 255); sumG[i] += weight * (c shr 8 and 255); sumB[i] += weight * (c and 255); sum[i] += weight
-                    share += weight
-                }
-            }
-            used[top / strip] = (share / (others.size * rows * w)).toFloat()
-            IntArray(rows * w) { i -> val q = 1 / sum[i]; -0x1000000 or ((sumR[i] * q + .5f).toInt() shl 16) or ((sumG[i] * q + .5f).toInt() shl 8) or (sumB[i] * q + .5f).toInt() }
-        }
-        return used.average().toFloat()
+    /** How many photos' worth of light the place holds, on average over a small square of [side]. */
+    fun depth(x: Int, y: Int, side: Int): Float {
+        var s = 0; var n = 0
+        var j = y; while (j < min(h, y + side)) { var i = x; while (i < min(w, x + side)) { s += much[j * w + i].toInt() and 255; n++; i += 3 }; j += 3 }
+        return if (n == 0) 1f else s.toFloat() / n / Unit
     }
 
-    private fun box5(v: FloatArray, w: Int, h: Int) {
+    /** How many times less grain the whole has, as photos: 4 means as good as 4 photos. */
+    fun depth(): Float { var s = 0L; var n = 0; var i = 0; while (i < much.size) { s += much[i].toInt() and 255; n++; i += 97 }; return s.toFloat() / n / Unit }
+
+    /**
+     * Adds one more. [stops] is how much more light it got on purpose; it then helps only where it is not white. False if it was left
+     * out, being blurred or of something else.
+     */
+    fun add(other: Pixels, stops: Float = 0f): Boolean {
+        val g = Grey.of(other, By)
+        // A moved lamp or face cannot make a photo half as crisp. A shaking hand does.
+        if (stops == 0f && sharpness(g) < crisp * .72f) { left++; return false }
+        // Darker or brighter on purpose: about alike first, or nothing would seem to fit.
+        if (stops != 0f) { val k = 2f.pow(-stops / 2.2f); for (i in g.v.indices) g.v[i] = min(g.v[i] * k, 255f) }
+        if (stops != 0f && sharpness(g) < crisp * .6f) { left++; return false }
+        val tone = Tone.between(base, other, Field(grey, g, By), stops != 0f)
+        val field = tone.field
+        val seen = differences(other, field, tone)
+        if (seen.calm < .25f) { left++; return false }
+        if (grain == null && stops == 0f) grain = Grain.between(base, other, field, tone)
+        val gain = 2f.pow(stops)
+        val strip = 64
+        val share = FloatArray((h + strip - 1) / strip)
+        inStrips(base, strip, 2) { top, rows, from, own ->
+            val to = from + own.size / w; val n = to - from
+            val moved = field.fetch(other, from, to)
+            tone.apply(moved)
+            // Difference over 5 x 5 pixels, each colour for itself: grain cancels out there, a moved edge does not.
+            val dr = FloatArray(n * w); val dg = FloatArray(n * w); val db = FloatArray(n * w)
+            for (i in 0 until n * w) { val a = own[i]; val b = moved[i]; dr[i] = ((a shr 16 and 255) - (b shr 16 and 255)).toFloat(); dg[i] = ((a shr 8 and 255) - (b shr 8 and 255)).toFloat(); db[i] = ((a and 255) - (b and 255)).toFloat() }
+            box5(dr, w, n); box5(dg, w, n); box5(db, w, n)
+            val out = IntArray(rows * w)
+            var sum = 0.0
+            for (y in 0 until rows) for (x in 0 until w) {
+                val i = y * w + x; val j = (y + top - from) * w + x
+                val a = own[j]; val c = moved[j]
+                val l = luma(a)
+                val fine = seen.usual[l]
+                val d = max(abs(dr[j]), max(abs(dg[j]), abs(db[j])))
+                var weight = if (c ushr 24 == 0) 0f else if (d <= fine) 1f else (1 - (d - fine) / fine).coerceAtLeast(0f)
+                if (stops == 0f && weight > 0) weight *= field.fit(x, top + y)
+                if (stops > 0) weight *= gain * ((190 - l) / 110f).coerceIn(0f, 1f)
+                sum += min(1f, weight)
+                val at = (top + y) * w + x
+                val k = much[at].toInt() and 255
+                val add = min((weight * Unit + .5f).toInt(), 255 - k)
+                if (add <= 0) { out[i] = a; continue }
+                // The mean of all so far. What is lost by rounding is far below the grain.
+                val q = add.toFloat() / (k + add)
+                fun mix(s: Int): Int { val v = a shr s and 255; return (v + ((c shr s and 255) - v) * q + .5f).toInt() shl s }
+                out[i] = -0x1000000 or mix(16) or mix(8) or mix(0)
+                much[at] = (k + add).toByte()
+            }
+            share[top / strip] = (sum / (rows * w)).toFloat()
+            out
+        }
+        used++
+        return share.average() > 0
+    }
+
+    /** How far the same calm place lies apart in two photos, for every brightness, and how much of the picture is calm. */
+    private class Seen(val usual: FloatArray, val calm: Float)
+    private fun differences(o: Pixels, field: Field, tone: Tone): Seen {
+        val bins = Array(Bins) { ArrayList<Float>() }
+        val rows = (h / 24).coerceIn(1, 160)
+        val found = arrayOfNulls<ArrayList<Pair<Int, Float>>>(rows)
+        parallel(rows) { r ->
+            val y = ((r + .5f) / rows * (h - 6)).toInt().coerceAtLeast(0); val end = min(h, y + 5)
+            val own = IntArray((end - y) * w).also { base.read(y, end - y, it) }
+            val moved = field.fetch(o, y, end); tone.apply(moved)
+            val list = ArrayList<Pair<Int, Float>>()
+            var x = 2
+            while (x + 5 < w) {
+                val s = IntArray(3); var l = 0; val n = (end - y) * 5
+                for (j in 0 until end - y) for (i in x until x + 5) { val a = own[j * w + i]; val b = moved[j * w + i]; l += luma(a); for (k in 0..2) s[k] += (a shr 16 - 8 * k and 255) - (b shr 16 - 8 * k and 255) }
+                list += l / n to max(abs(s[0]), max(abs(s[1]), abs(s[2]))).toFloat() / n
+                x += 23
+            }
+            found[r] = list
+        }
+        found.forEach { it!!.forEach { (l, d) -> bins[l * Bins / 256] += d } }
+        val all = bins.flatMap { it }.sorted(); // From the calmest fifth, as someone moving may fill most of the picture.
+        val typical = (all.getOrElse(all.size / 5) { 1f }) * Middle
+        // Twice what is usual still is grain. Where hardly anything is this bright, the whole picture tells.
+        val each = FloatArray(Bins) { b -> val v = bins[b]; if (v.size < 40) typical else { v.sort(); min(v[v.size / 5] * Middle, typical * 2f) } }
+        val usual = FloatArray(256) { l -> val p = ((l + .5f) * Bins / 256 - .5f).coerceIn(0f, Bins - 1f); val i = min(p.toInt(), Bins - 2); (each[i] + (each[i + 1] - each[i]) * (p - i)).coerceIn(.35f, 9f) * 2.4f + .6f }
+        return Seen(usual, all.count { it < typical * 5 + 3 && it < 24 } / all.size.coerceAtLeast(1).toFloat())
+    }
+
+    /** Between two photos of one moment the light can differ a little, or a lot if that was asked for. This makes them alike. */
+    class Tone internal constructor(internal val field: Field, private val to: Array<IntArray>, private val same: Boolean) {
+        internal fun apply(p: IntArray) { if (!same) for (i in p.indices) { val c = p[i]; p[i] = (c and -0x1000000) or (to[0][c shr 16 and 255] shl 16) or (to[1][c shr 8 and 255] shl 8) or to[2][c and 255] } }
+
+        companion object {
+            /** [changed]: the light was changed on purpose. Otherwise it is all but the same, and only a small step is believed. */
+            internal fun between(base: Pixels, o: Pixels, field: Field, changed: Boolean): Tone {
+                val w = base.width; val h = base.height
+                val rows = (h / 32).coerceIn(1, 120); val side = 12
+                val pairs = Array(3) { Array(16) { ArrayList<FloatArray>() } }
+                val found = arrayOfNulls<ArrayList<FloatArray>>(rows)
+                parallel(rows) { r ->
+                    val y = ((r + .5f) / rows * (h - side)).toInt().coerceAtLeast(0); val end = min(h, y + side)
+                    val a = IntArray((end - y) * w).also { base.read(y, end - y, it) }; val b = field.fetch(o, y, end)
+                    val list = ArrayList<FloatArray>()
+                    var x = 0
+                    while (x + side < w) {
+                        val s = FloatArray(6); val n = (end - y) * side
+                        for (j in 0 until end - y) for (i in x until x + side) { val p = a[j * w + i]; val q = b[j * w + i]; for (k in 0..2) { s[k] += (p shr 16 - 8 * k and 255).toFloat(); s[3 + k] += (q shr 16 - 8 * k and 255).toFloat() } }
+                        for (k in 0..5) s[k] /= n
+                        list += s; x += 31
+                    }
+                    found[r] = list
+                }
+                // White tells nothing about how bright it was.
+                found.forEach { l -> l!!.forEach { s -> for (k in 0..2) if (s[k] < 246 && s[3 + k] < 246) pairs[k][(s[3 + k] / 16).toInt()] += floatArrayOf(s[3 + k], s[k]) } }
+                val to = Array(3) { k ->
+                    val xs = arrayListOf(0f); val ys = arrayListOf(0f)
+                    for (b in pairs[k]) if (b.size >= 25) {
+                        val off = b.map { it[1] - it[0] }.sorted(); val m = b.map { it[0] }.average().toFloat()
+                        val mid = off[off.size / 2]; val apart = off.map { abs(it - mid) }.sorted()[off.size / 2]
+                        // Light changes a whole brightness alike. Where the places differ among themselves, something moved.
+                        if (apart > 1.2f + abs(mid) * .12f) continue
+                        xs += m; ys += max(ys.last(), m + mid)
+                    }
+                    // Beyond what was seen, by the same step, or the same factor if the light was changed on purpose.
+                    val f = if (xs.last() > 8) ys.last() / xs.last() else 1f
+                    // Less than a step or so is chance, not light.
+                    if (xs.indices.all { abs(xs[it] - ys[it]) < 1.2f }) return@Array IntArray(256) { it }
+                    IntArray(256) { v ->
+                        val i = xs.indexOfFirst { it >= v }
+                        val t = when { i == 0 -> ys[0]; i < 0 -> if (!changed) v + ys.last() - xs.last() else v * f; else -> ys[i - 1] + (ys[i] - ys[i - 1]) * (v - xs[i - 1]) / (xs[i] - xs[i - 1]).coerceAtLeast(.01f) }
+                        val near = if (changed) t else t.coerceIn(v * .85f - 2, v * 1.15f + 2)
+                        (near + .5f).toInt().coerceIn(0, 255)
+                    }
+                }
+                return Tone(field, to, to.all { t -> t.indices.all { v -> abs(t[v] - v) <= 0 } })
+            }
+        }
+    }
+
+    companion object {
+        private const val By = 2
+        private const val Tile = 32
+        private const val Unit = 20
+        internal const val Bins = 12
+        /** From the calmest fifth of pure grain to its middle. */
+        private const val Middle = 1.35f
+
+        /** How crisp a photo is, without being fooled by grain: the steepest edges of a small copy. */
+        internal fun sharpness(half: Grey): Float {
+            val g = half.half()
+            val steep = IntArray(1024)
+            var n = 0
+            for (y in 0 until g.h - 1) for (x in 0 until g.w - 1) { val i = y * g.w + x; val d = abs(g.v[i] - g.v[i + 1]) + abs(g.v[i] - g.v[i + g.w]); steep[min(1023, (d * 2).toInt())]++; n++ }
+            // The mean of the steepest hundredth.
+            var take = max(1, n / 100); var s = 0f; val all = take
+            for (b in 1023 downTo 0) { val k = min(take, steep[b]); s += k * (b + .5f); take -= k; if (take == 0) break }
+            return s / all / 2
+        }
+        fun sharpness(p: Pixels) = sharpness(Grey.of(p, By))
+
+        internal fun box5(v: FloatArray, w: Int, h: Int) {
         val line = FloatArray(max(w, h))
         for (y in 0 until h) {
             val o = y * w
@@ -143,12 +276,15 @@ object Merge {
         }
     }
 
+    }
+
     /** Where each part of the first photo lies in another one. */
-    private class Field(a: Grey, b: Grey, private val by: Int) {
+    internal class Field(a: Grey, b: Grey, private val by: Int) {
         private val nx = (a.w + Tile - 1) / Tile; private val ny = (a.h + Tile - 1) / Tile
         private val dx = FloatArray(nx * ny); private val dy = FloatArray(nx * ny)
+        /** How well each part was found: 1 is well, 0 is not at all. */
+        private val fits = FloatArray(nx * ny)
         val reach: Int
-        val grain: Float
 
         init {
             val pa = arrayListOf(a); val pb = arrayListOf(b)
@@ -160,27 +296,45 @@ object Merge {
                 val (x, y) = best(pa[l], pb[l], 0, 0, pa[l].w, pa[l].h, gx, gy, r, if (l == 0) 3 else 1)
                 gx = x; gy = y
             }
+            val own = FloatArray(nx * ny); val rough = FloatArray(nx * ny)
             parallel(ny) { j ->
                 for (i in 0 until nx) {
-                    // A little more than its own part, so that empty walls follow what is beside them.
-                    val (x, y) = best(a, b, i * Tile - 8, j * Tile - 8, (i + 1) * Tile + 8, (j + 1) * Tile + 8, gx, gy, 3, 1)
-                    val (fx, fy) = finer(a, b, i * Tile - 8, j * Tile - 8, (i + 1) * Tile + 8, (j + 1) * Tile + 8, x, y)
-                    dx[j * nx + i] = (x + fx) * by; dy[j * nx + i] = (y + fy) * by
+                    // Each part may have gone its own way, so it is looked for widely in small copies, then closer. It takes in
+                    // a little more than itself, so that empty walls follow what is beside them.
+                    var x = gx; var y = gy
+                    for (l in min(2, pa.size - 1) downTo 0) {
+                        val x0 = (i * Tile - 8) shr l; val y0 = (j * Tile - 8) shr l; val x1 = ((i + 1) * Tile + 8) shr l; val y1 = ((j + 1) * Tile + 8) shr l
+                        val near = if (l == 2) best(pa[l], pb[l], x0, y0, x1, y1, Math.round(gx / 4f), Math.round(gy / 4f), 5, 1) else best(pa[l], pb[l], x0, y0, x1, y1, if (l == min(2, pa.size - 1)) gx shr l else x * 2, if (l == min(2, pa.size - 1)) gy shr l else y * 2, 1, 1)
+                        x = near.first; y = near.second
+                    }
+                    val k = j * nx + i
+                    val x0 = i * Tile - 8; val y0 = j * Tile - 8; val x1 = (i + 1) * Tile + 8; val y1 = (j + 1) * Tile + 8
+                    // The way of the whole wins where it fits about as well.
+                    if ((x != gx || y != gy) && apart(a, b, x0, y0, x1, y1, gx, gy, 1) < apart(a, b, x0, y0, x1, y1, x, y, 1) * 1.15f + .15f) { x = gx; y = gy }
+                    val (fx, fy) = finer(a, b, x0, y0, x1, y1, x, y)
+                    dx[k] = (x + fx) * by; dy[k] = (y + fy) * by
+                    own[k] = apart(a, b, i * Tile, j * Tile, (i + 1) * Tile, (j + 1) * Tile, x, y, 1); rough[k] = steps(a, i * Tile, j * Tile)
                 }
             }
+            // What differs in the calmest parts is grain. Elsewhere a little more is fine where there is much to see, as nothing lies exactly on a pixel.
+            val calm = own.sorted()[own.size / 5]; val level = rough.sorted()[rough.size / 5]
+            for (k in fits.indices) { val most = calm * 1.35f + .5f + .4f * max(0f, rough[k] - level); fits[k] = (1 - (own[k] - most) / (most * .5f)).coerceIn(0f, 1f) }
             reach = dy.maxOf { abs(it) }.roundToInt() + 2
-            val far = ArrayList<Float>()
-            for (j in 0 until ny) for (i in 0 until nx) {
-                var s = 0f; var n = 0
-                for (y in j * Tile until min(a.h, (j + 1) * Tile) step 2) for (x in i * Tile until min(a.w, (i + 1) * Tile) step 2) {
-                    val u = x + (dx[j * nx + i] / by).roundToInt(); val v = y + (dy[j * nx + i] / by).roundToInt()
-                    if (u in 0 until b.w && v in 0 until b.h) { s += abs(a.v[y * a.w + x] - b.v[v * b.w + u]); n++ }
-                }
-                if (n > 40) far += s / n
-            }
-            far.sort()
-            // Averages of [by] x [by] pixels hide part of the grain.
-            grain = (far.getOrElse(far.size * 2 / 5) { 1f }) * by * .8f
+        }
+
+        /** How much there is to see in a part: the mean step between neighbours. */
+        private fun steps(a: Grey, x0: Int, y0: Int): Float {
+            var s = 0f; var n = 0
+            for (y in y0 until min(a.h - 1, y0 + Tile)) for (x in x0 until min(a.w - 1, x0 + Tile)) { val i = y * a.w + x; s += abs(a.v[i] - a.v[i + 1]) + abs(a.v[i] - a.v[i + a.w]); n++ }
+            return if (n == 0) 0f else s / n / 2
+        }
+
+        /** [fits] at a pixel, soft between the parts. */
+        fun fit(x: Int, y: Int): Float {
+            val t = Tile * by
+            val v = ((y + .5f) / t - .5f).coerceIn(0f, ny - 1f); val j = min(v.toInt(), max(0, ny - 2)); val j1 = min(j + 1, ny - 1)
+            val u = ((x + .5f) / t - .5f).coerceIn(0f, nx - 1f); val i = min(u.toInt(), max(0, nx - 2)); val i1 = min(i + 1, nx - 1)
+            return mix(fits, j * nx + i, j * nx + i1, j1 * nx + i, j1 * nx + i1, u - i, v - j)
         }
 
         private fun apart(a: Grey, b: Grey, x0: Int, y0: Int, x1: Int, y1: Int, dx: Int, dy: Int, step: Int): Float {
@@ -213,6 +367,19 @@ object Merge {
 
         private fun mix(v: FloatArray, a: Int, b: Int, c: Int, d: Int, fx: Float, fy: Float) = (v[a] * (1 - fx) + v[b] * fx) * (1 - fy) + (v[c] * (1 - fx) + v[d] * fx) * fy
 
+        /** Rows [from] until [to] as they are found in the other photo. What lies beyond its edge is see-through, with the colour of the edge. */
+        fun fetch(o: Pixels, from: Int, to: Int): IntArray {
+            val w = o.width; val h = o.height
+            val lo = max(0, from - reach); val hi = min(h, to + reach)
+            val far = IntArray((hi - lo) * w).also { o.read(lo, hi - lo, it) }
+            val out = IntArray((to - from) * w)
+            for (y in from until to) row(y, w, h) { x, sx, sy ->
+                val c = far[(sy.coerceIn(lo, hi - 1) - lo) * w + sx.coerceIn(0, w - 1)]
+                out[(y - from) * w + x] = if (sx in 0 until w && sy in 0 until h) c else c and 0xFFFFFF
+            }
+            return out
+        }
+
         /** For every pixel of row [y], the place it is found in the other photo. The parts' shifts blend into each other. */
         inline fun row(y: Int, w: Int, h: Int, put: (Int, Int, Int) -> Unit) {
             val t = Tile * by
@@ -220,7 +387,7 @@ object Merge {
             for (x in 0 until w) {
                 val u = ((x + .5f) / t - .5f).coerceIn(0f, nx - 1f); val i = min(u.toInt(), max(0, nx - 2)); val fx = u - i; val i1 = min(i + 1, nx - 1)
                 val a = j * nx + i; val b = j * nx + i1; val c = j1 * nx + i; val d = j1 * nx + i1
-                put(x, (x + Math.round(mix(dx, a, b, c, d, fx, fy))).coerceIn(0, w - 1), (y + Math.round(mix(dy, a, b, c, d, fx, fy))).coerceIn(0, h - 1))
+                put(x, x + Math.round(mix(dx, a, b, c, d, fx, fy)), y + Math.round(mix(dy, a, b, c, d, fx, fy)))
             }
         }
     }
