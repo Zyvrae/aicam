@@ -10,25 +10,20 @@ import kotlin.math.sqrt
  * weakened: colour specks strongly, the light gently. Hair, leaves and letters stand out of the grain and stay. Nothing can be added.
  */
 object Clean {
-    /** Where the light is cleaned. [Flat] places hold nothing but grain: walls and skies beside cloth that needs its threads. */
-    enum class Light { Everywhere, Flat, Nowhere }
+    /** How strongly the light is cleaned: [k] times the grain counts as grain, and [stays] of what was taken out comes back. */
+    enum class Light(internal val k: Float, internal val stays: Float) { Strong(1.4f, .03f), Natural(1f, .2f), Soft(.8f, .3f), Half(.8f, .65f), Nowhere(0f, 1f) }
 
     /**
      * In place. [depth] is how many photos' worth of light a small square holds. [enlarged] is how much larger than a whole 4:3
      * photo people will see this one: grain that is seen larger is cleaned more. [light] says where more than specks of colour goes.
      */
-    fun run(p: Pixels, grain: Grain, depth: (Int, Int, Int) -> Float, enlarged: Float = 1f, alive: () -> Boolean = { true }, light: Light = Light.Everywhere) {
+    fun run(p: Pixels, grain: Grain, depth: (Int, Int, Int) -> Float, enlarged: Float = 1f, alive: () -> Boolean = { true }, light: Light = Light.Strong) {
         val w = p.width; val h = p.height
         val more = 1 + .3f * ln(enlarged.coerceIn(1f, 6f)) / ln(2f)
         val cw = (w + Cell - 1) / Cell; val ch = (h + Cell - 1) / Cell
         // Grain left after laying photos over each other. A little never averages out, being the same in all.
         val left = FloatArray(cw * ch).also { m -> parallel(ch) { y -> for (x in 0 until cw) m[y * cw + x] = sqrt(1 / max(1f, depth(x * Cell, y * Cell, Cell)) + .03f) * more } }.let { smooth(it, cw, ch) }
         val tables = Tables(grain)
-        // Cloth, leaves and skin look much like grain. A little fine grain does no harm, smearing does. So single pixels are cleaned
-        // gently, and only strong grain fully. What is coarser shows as blotches at any size, and holds little of the picture.
-        val strong = ((grain.total * left.average().toFloat() - 1.2f) / 2.3f).coerceIn(0f, 1f)
-        // Empty: the light is not touched.
-        val keep = FloatArray(if (light != Light.Nowhere) LightHow.size else 0) { s -> if (light == Light.Flat) 1f else Gentle[s] * (1 - strong) + Firm[s] * strong }
         // The widest blotches of colour are only known for sure where several photos were laid over each other.
         val colours = if (left.average() < .85f * more) ColourHow else ColourHow.copyOf(4)
         val across = (w + Core - 1) / Core
@@ -44,7 +39,7 @@ object Clean {
             val out = IntArray((end - top) * w)
             parallel(across) { i ->
                 val lane = lanes.poll() ?: Lane()
-                lane.tile(rows, w, from, to, max(0, i * Core - Margin), min(w, (i + 1) * Core + Margin), i * Core, min(w, (i + 1) * Core), top, end, out, tables, keep, colours, left, cw)
+                lane.tile(rows, w, from, to, max(0, i * Core - Margin), min(w, (i + 1) * Core + Margin), i * Core, min(w, (i + 1) * Core), top, end, out, tables, light, colours, left, cw)
                 lanes += lane
             }
             above = rows.copyOfRange((max(0, end - Margin) - from) * w, (end - from) * w)
@@ -77,7 +72,7 @@ object Clean {
         private val ready = Array(4) { s -> Plane(((Room shr s + 1) + 1) * ((Room shr s + 1) + 1)) }
         private val d = FloatArray(full); private val e = FloatArray(full); private val t = FloatArray(full); private val most = FloatArray(full); private val calm = FloatArray(full); private val line = FloatArray(Room + 4); private val sums = FloatArray(Room + 4)
 
-        fun tile(rows: IntArray, w: Int, from: Int, to: Int, l: Int, r: Int, left: Int, right: Int, top: Int, end: Int, out: IntArray, tables: Tables, keep: FloatArray, colours: FloatArray, much: FloatArray, cw: Int) {
+        fun tile(rows: IntArray, w: Int, from: Int, to: Int, l: Int, r: Int, left: Int, right: Int, top: Int, end: Int, out: IntArray, tables: Tables, how: Light, colours: FloatArray, much: FloatArray, cw: Int) {
             // Colours are looked at in half the size, so both sides are even. What is missing at the edge is repeated.
             val tw = (r - l + 1) / 2 * 2; val th = (to - from + 1) / 2 * 2
             y.size(tw, th); u.size(tw, th); v.size(tw, th)
@@ -86,7 +81,7 @@ object Clean {
                 y.v[k] = b; u.v[k] = (c and 255) - b; v.v[k] = (c shr 16 and 255) - b
             } }
             halve(u, hu); halve(v, hv); halve(y, hy)
-            if (keep.isEmpty()) { done.size(tw, th); System.arraycopy(y.v, 0, done.v, 0, tw * th) } else gentle(y, y, tables.y, LightHow, keep, much, cw, l, from, 1, done)
+            if (how == Light.Nowhere) { done.size(tw, th); System.arraycopy(y.v, 0, done.v, 0, tw * th) } else alike(how, tables.y, much, cw, l, from)
             gentle(hu, hy, tables.u, colours, None, much, cw, l, from, 2, doneU); gentle(hv, hy, tables.v, colours, None, much, cw, l, from, 2, doneV)
             even(tables, much, cw, l, from)
             for (i in 0 until tw * th) done.v[i] -= y.v[i]
@@ -99,9 +94,73 @@ object Clean {
                     fun soft(v: FloatArray) = (v[c0 * hw + hx] * 3 + v[c0 * hw + nx]) * .1875f + (v[c1 * hw + hx] * 3 + v[c1 * hw + nx]) * .0625f
                     val dy = done.v[i]; val du = soft(doneU.v); val dv = soft(doneV.v)
                     // A trace of grain stays, alike everywhere, so nothing looks like plastic.
-                    val ny = y.v[i] + dy * (1 - Trace); val nr = ny + v.v[i] + dv; val nb = ny + u.v[i] + du
+                    val ny = y.v[i] + dy * (1 - how.stays); val nr = ny + v.v[i] + dv; val nb = ny + u.v[i] + du
                     val ng = (ny - .299f * nr - .114f * nb) / .587f
                     out[(j - top) * w + x] = -0x1000000 or (step(nr) shl 16) or (step(ng) shl 8) or step(nb)
+                }
+            }
+        }
+
+        private val num = FloatArray(full); private val den = FloatArray(full); private val apart = FloatArray(full); private val band = Plane(full)
+
+        /**
+         * The light, scale by scale: each place takes the mean of those near it that look the same but for grain. Threads, hair and
+         * letters repeat and are found again, so they stay, and blotches of any width go. From coarse to fine.
+         */
+        private fun alike(how: Light, grain: Array<FloatArray>, much: FloatArray, cw: Int, l: Int, from: Int) {
+            val n = Far.size
+            fun g(s: Int) = if (s == 0) y else steps[s - 1]
+            for (s in 0 until n) half(g(s), steps[s], line)
+            // The grain of a scale and the coarser ones that can still be seen in it.
+            for (s in n - 1 downTo 0) {
+                val p = g(s); val w = p.w; val h = p.h; val v = p.v; val wide = 1 shl s
+                val lut = FloatArray(256) { b -> var q = 0f; for (t in s until min(n, s + 3)) q += grain[t][b] * grain[t][b]; sqrt(q) * how.k }
+                for (y in 0 until h) { val row = min((from + y * wide) / Cell, much.size / cw - 1) * cw; val o = y * w
+                    for (x in 0 until w) most[o + x] = lut[v[o + x].toInt().coerceIn(0, 255)] * much[row + min((l + x * wide) / Cell, cw - 1)] }
+                if (s < n - 1) dots(v, w, h)
+                for (i in 0 until w * h) { num[i] = v[i]; den[i] = 1f; most[i] = 1 / (2 * most[i] * most[i] + .002f) }
+                val near = Far[s]; for (k in near.indices step 2) pair(v, w, h, near[k], near[k + 1], Patch[s], 1 / Loose[s])
+                band.size(w, h); for (i in 0 until w * h) band.v[i] = num[i] / den[i]
+                val into = (if (s == 0) done else ready[s - 1]).size(w, h)
+                half(band, lights[s], line)
+                twice(lights[s], w, h, line) { y, r -> val o = y * w; for (x in 0 until w) d[o + x] = band.v[o + x] - r[x] }
+                twice(if (s == n - 1) steps[s] else ready[s], w, h, line) { y, r -> val o = y * w; for (x in 0 until w) into.v[o + x] = r[x] + d[o + x] }
+            }
+        }
+
+        /** A dot that stands alone within three pixels is pulled to what is around it. A line crosses the ring round it and stays, and so do strong lights. */
+        private fun dots(v: FloatArray, w: Int, h: Int) {
+            if (w < 8 || h < 8) return
+            System.arraycopy(v, 0, t, 0, w * h)
+            for (y in 3 until h - 3) for (i in y * w + 3 until y * w + w - 3) {
+                val c = t[i]; var lo = t[i + 3]; var hi = lo
+                // Most places lie between the first few, so the rest is rarely looked at.
+                var k = 0; while (k < Ring.size) { val q = t[i + Ring[k] * w + Ring[k + 1]]; if (q < lo) lo = q else if (q > hi) hi = q; if (c in lo..hi) break; k += 2 }
+                if (k < Ring.size) continue
+                val to = if (c < lo) lo else hi
+                if (kotlin.math.abs(to - c) < 6 * most[i]) v[i] = to
+            }
+        }
+
+        /** All places against those [dx], [dy] away, both ways at once. */
+        private fun pair(v: FloatArray, w: Int, h: Int, dx: Int, dy: Int, r: Int, loose: Float) {
+            val x0 = max(0, -dx); val x1 = min(w, w - dx); val rows = h - dy; val cols = x1 - x0
+            if (rows < 2 * r + 1 || cols < 2 * r + 1) return
+            val q = 1f / ((2 * r + 1) * (2 * r + 1)); val to = dy * w + dx
+            for (y in 0 until rows) { val o = y * w; for (x in x0 until x1) { val a = v[o + x] - v[o + x + to]; e[o + x] = a * a } }
+            for (y in 0 until rows) {
+                val o = y * w; var s = e[o + x0] * (r + 1); for (x in 1..r) s += e[o + x0 + x]
+                for (x in x0 until x1) { apart[o + x] = s; s += e[o + min(x + r + 1, x1 - 1)] - e[o + max(x - r, x0)] }
+            }
+            for (x in x0 until x1) sums[x] = 0f
+            for (y in -r..r) { val o = max(0, y) * w; for (x in x0 until x1) sums[x] += apart[o + x] }
+            for (y in 0 until rows) {
+                val o = y * w; val a = min(y + r + 1, rows - 1) * w; val b = max(y - r, 0) * w
+                for (x in x0 until x1) {
+                    val i = o + x; val j = i + to
+                    val m = 1 - max(0f, sums[x] * q * most[i] - 1) * loose
+                    if (m > 0) { val k = m * m; num[i] += k * v[j]; den[i] += k; num[j] += k * v[i]; den[j] += k }
+                    sums[x] += apart[a + x] - apart[b + x]
                 }
             }
         }
@@ -215,23 +274,24 @@ object Clean {
     }
 
     private const val Cell = 16
-    private const val Core = 640; private const val Margin = 64
+    private const val Core = 640; private const val Margin = 96
     private const val Room = Core + 2 * Margin
     private const val Alike = 8f
     /** Steps across and down, in pairs of pixels: near ones and far ones, as blotches are wide. */
     private val Around = intArrayOf(1, 0, -1, 0, 0, 1, 0, -1, 3, 1, -3, -1, -1, 3, 1, -3, 5, -2, -5, 2, 2, 5, -2, -5, 8, 3, -8, -3, -3, 8, 3, -8, 5, 6, -5, -6, 6, -5, -6, 5)
-    private const val Trace = .05f
     /** Energy of a wide place, in times the grain's own: up to [Flat] there is nothing but grain, from [Alive] on there is something to keep. */
     private const val Flat = 1.35f; private const val Alive = 1.9f; private const val Loud = 5f
     /** Of what usually stays of the grain, this much stays in a flat place. */
     private const val Least = .06f
     private const val Surely = 2f
     private val Wide = intArrayOf(12, 9, 6, 4, 3)
-    /** How many times the grain counts as grain, from the finest scale to the coarsest. */
-    private val LightHow = floatArrayOf(1.1f, 1f, .9f, .8f, .8f)
-    /** The share of the light's grain that stays, for little grain and for much. The widest blotches only go in flat places, as elsewhere they are shading. */
-    private val Gentle = floatArrayOf(.7f, .45f, .15f, 0f, 1f)
-    private val Firm = floatArrayOf(.3f, .1f, 0f, 0f, 1f)
+    /** Steps to look at, one half of all round, as each pair counts both ways. */
+    private fun round(r: Int, every: Boolean) = (0..r).flatMap { y -> (-r..r).filter { x -> (y > 0 || x > 0) && (every || (x + y) % 2 == 0) }.flatMap { x -> listOf(x, y) } }.toIntArray()
+    private val Far = arrayOf(round(3, false), round(4, false), round(5, false), round(5, true), round(4, true))
+    private val Patch = intArrayOf(3, 3, 2, 2, 2)
+    /** How far beyond the grain two places may differ. Coarse scales have few pixels to tell by. */
+    private val Loose = floatArrayOf(1f, 1.3f, 2f, 3f, 4f)
+    private val Ring = intArrayOf(0, 3, 0, -3, 3, 0, -3, 0, 2, 2, -2, -2, 2, -2, -2, 2, 1, 3, -1, -3, 3, -1, -3, 1, -1, 3, 1, -3, 3, 1, -3, -1)
     private val None = FloatArray(5)
     private val ColourHow = floatArrayOf(1.4f, 1.4f, 1.3f, 1.2f, 1.1f)
 }

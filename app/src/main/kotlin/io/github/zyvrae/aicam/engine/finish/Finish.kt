@@ -51,7 +51,7 @@ class Recipe internal constructor(
     private val clean: Boolean = false,
 ) {
     /** The same decisions for the same photo in another size, where grain and edges are not the same. */
-    fun with(grain: Float, crisp: Float, clean: Boolean = false) = Finish.noise(grain).let { n -> Recipe(grain, if (clean) 0f else n, exposure, shadows, highlights, red, blue, black, contrast, colour, Finish.sharpen(crisp, n), base, clean) }
+    fun with(grain: Float, crisp: Float, clean: Boolean = false, strain: Float = 0f) = Finish.noise(grain).let { n -> Recipe(grain, if (clean) 0f else n, exposure, shadows, highlights, red, blue, black, contrast, colour, Finish.sharpen(crisp, n) * Finish.calm(strain), base, clean) }
 
     /** How much edges are sharpened, and which differences are too small to be edges. */
     fun edges(edit: Edit) = Edges(sharpen * edit.auto.coerceIn(0f, 1f), maxOf(grain, .6f) / 255f * if (clean) 2f else 1.1f - .6f * noise * edit.auto.coerceIn(0f, 1f))
@@ -172,6 +172,8 @@ object Finish {
 
     /** Grain of one photo by the root of how many were merged, in steps of 255, that may be brightened as much as the scene asks for. */
     private const val Carries = .9f
+    /** Where much grain was cleaned away, its last traces must not be drawn as edges. */
+    internal fun calm(strain: Float) = (1 - (strain - Carries) / 2.5f).coerceIn(.3f, 1f)
     internal fun noise(grain: Float) = ((grain - 1.3f) / 4.5f).coerceIn(0f, 1f)
     internal fun sharpen(crisp: Float, noise: Float) = (.62f * (1 - (crisp - .16f) / .3f).coerceIn(.15f, 1f) * (1 - noise * .8f)).coerceIn(0f, .62f)
 

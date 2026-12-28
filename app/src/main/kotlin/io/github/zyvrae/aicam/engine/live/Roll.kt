@@ -16,6 +16,7 @@ import io.github.zyvrae.aicam.engine.Times
 import io.github.zyvrae.aicam.engine.finish.Done
 import io.github.zyvrae.aicam.engine.finish.Edit
 import io.github.zyvrae.aicam.engine.finish.Finish
+import io.github.zyvrae.aicam.engine.finish.Lab
 import io.github.zyvrae.aicam.engine.finish.Cube
 import io.github.zyvrae.aicam.engine.finish.LookBook
 import io.github.zyvrae.aicam.engine.finish.Mood
@@ -182,7 +183,7 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
 
     private fun work(id: String, o: JSONObject, photos: List<Pair<File, Float>>, screen: Boolean, spent: (String, Long) -> Unit) = developed(
         Film(photos[0].first.readBytes(), o.getInt("turn"), o.getBoolean("mirror")).apply { stretch = o.optDouble("stretch", 1.0).toFloat() }, o.getDouble("aspect").toFloat(),
-        photos.drop(1).map { More(it.first.readBytes(), it.second) }, small(), if (screen) ReviewSide else null, { id !in gone }, spent,
+        photos.drop(1).map { More(it.first.readBytes(), it.second) }, small(), if (screen) ReviewSide else null, { id !in gone }, spent, dark(o), natural(),
     )
 
     /** The same as [develop], but only as large as it is shown right after the press, which takes a tenth of the time. False if there is nothing to win. */
@@ -238,6 +239,11 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
         return Finished(frame.known(about(id)))
     }
 
+    /** Taken in little light. */
+    private fun dark(o: JSONObject) = o.optJSONObject("frame")?.optJSONObject("note")?.optBoolean("dark") == true
+    /** The user's choice for "Clean": a trace of grain stays. */
+    var natural: () -> Boolean = { false }
+
     private fun level(id: String) = if (File(at(id), "clean.jpg").exists()) 2 else if (File(at(id), Screen).exists()) 1 else 0
     /** How much the grain of one photo, by how many were merged, asks for care with brightening in little light. The same for every copy, so nothing changes its light when the finished one arrives. */
     private fun strain(id: String): Float {
@@ -281,7 +287,7 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
     /** [every] pixel of it, or a smaller copy. What has been cleaned is not cleaned again. */
     private suspend fun study(id: String, picture: Bitmap, every: Boolean): Recipe = Finish.texture(BitmapPixels(picture)).let { (grain, crisp) ->
         val left = left(id)
-        if (left == null) judge(id).with(grain, crisp) else judge(id).with(if (every) left else minOf(left, grain), crisp, clean = true)
+        if (left == null) judge(id).with(grain, crisp) else judge(id).with(if (every) left else minOf(left, grain), crisp, clean = true, strain = strain(id))
     }
 
     private fun clear(which: (Desk) -> Boolean) = synchronized(desks) { desks.removeAll { which(it) }; Unit }
@@ -299,7 +305,12 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
         ready(frame, side)?.let { return it }
         val old = synchronized(desks) { desks.find { it.id == frame.id && it.side == side && it.level == level(frame.id) } }
         val level = level(frame.id)
-        val source = old?.source ?: picture(frame.id, side) ?: return null
+        val source = old?.source ?: picture(frame.id, side)?.let { b ->
+            // Not merged yet, and grainy: even the quick picture is cleaned, by itself.
+            val o = about(frame.id)
+            if (level > 0 || side <= QuickSide || !o.optBoolean("raw") || !dark(o)) b
+            else (if (b.isMutable && b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, true)).also { Lab.develop(BitmapPixels(it), emptyList(), 1f, alive, strong = true, natural = natural()) }
+        } ?: return null
         val recipe = old?.recipe ?: study(frame.id, source, false)
         fun desk(from: Bitmap): Desk {
             val made = Bitmap.createBitmap(from.width, from.height, Bitmap.Config.ARGB_8888)

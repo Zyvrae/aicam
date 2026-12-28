@@ -99,7 +99,7 @@ fun outline(film: Film): LumaGrid? = try {
  * Several photos of one moment as one clean one, already cut to what the finder showed, but still lying as the camera gave it.
  * [small] is a phone with little memory. With [side] a smaller copy whose short side is about that. Null if there is not enough of it, or the photo cannot be read.
  */
-internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boolean, side: Int? = null, alive: () -> Boolean = { true }, spent: (String, Long) -> Unit = { _, _ -> }): Pair<ByteArray, Pair<Done, Size>>? {
+internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boolean, side: Int? = null, alive: () -> Boolean = { true }, spent: (String, Long) -> Unit = { _, _ -> }, strong: Boolean = false, natural: Boolean = false): Pair<ByteArray, Pair<Done, Size>>? {
     val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(film.jpeg, 0, film.jpeg.size, size)
     if (size.outWidth <= 0 || size.outHeight <= 0) return null
@@ -131,7 +131,7 @@ internal fun developed(film: Film, aspect: Float, more: List<More>, small: Boole
                         ahead[i] = null
                         if (b != null) { if (b.width == base.width && b.height == base.height) use(BitmapPixels(b)); b.recycle() }
                     }
-                }, maxOf(1f, .75f / narrow), alive, spent) { to ->
+                }, maxOf(1f, .75f / narrow), alive, spent, strong, natural) { to ->
                     // The first photo once more, for a step that did not earn its place.
                     part(film.jpeg, cut, sample)?.let { b -> BitmapPixels(b).let { from -> val rows = IntArray(b.width * 64); for (y in 0 until b.height step 64) { val n = minOf(64, b.height - y); from.read(y, n, rows); to.write(y, n, rows) } }; b.recycle() }
                 }

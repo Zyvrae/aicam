@@ -58,7 +58,7 @@ class BurstTest {
             val one = read("f0.jpg"); val p = read("f0.jpg")
             val more = (1..7).map { "f$it.jpg" to 0f } + listOf("short.jpg" to -2f)
             val start = System.nanoTime()
-            val done = Lab.develop(p, more.filter { File(d, it.first).exists() }.map { (f, s) -> Extra(s) { use -> use(read(f)) } }, maxOf(1f, .75f / minOf(p.width / p.height.toFloat(), p.height / p.width.toFloat())), again = { to -> one.all.copyInto((to as ArrayPixels).all) })
+            val done = Lab.develop(p, more.filter { File(d, it.first).exists() }.map { (f, s) -> Extra(s) { use -> use(read(f)) } }, maxOf(1f, .75f / minOf(p.width / p.height.toFloat(), p.height / p.width.toFloat())), strong = !d.name.startsWith("day"), again = { to -> one.all.copyInto((to as ArrayPixels).all) })
             val ms = (System.nanoTime() - start) / 1_000_000
             save(p, File(d, "clean-$name.png"))
             val strain = Grain.guess(one).total / kotlin.math.sqrt(done.merged.toFloat())
@@ -67,7 +67,7 @@ class BurstTest {
             t?.let { save(finished(p, done.after, it, strain), File(d, "goal-$name.png")) }
             println("report ${d.name} $name: strain %.2f, ".format(strain) + "merged ${done.merged}, left ${done.left}, grain %.2f to %.2f, bright ${done.bright}, $ms ms, ${done.told}, %s".format(done.before, done.after, t?.let { "%.2f, was %.2f".format(quality(p, it), quality(one, it)) }))
             if (t != null && quality(p, t) < quality(one, t)) worse += "${d.name} $name"
-            if (done.merged > 1 && "skipped" !in done.told) assertTrue("${d.name} $name ${done.told}", done.after < done.before * .8f)
+            if (done.merged > 1 && "then" !in done.told) assertTrue("${d.name} $name ${done.told}", done.after < done.before * .8f)
         }
         assertEquals("never worse than the first photo, in any scene or shape", emptyList<String>(), worse)
     }

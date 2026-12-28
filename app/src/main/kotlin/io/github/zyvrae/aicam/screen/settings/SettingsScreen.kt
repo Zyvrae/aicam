@@ -78,6 +78,14 @@ fun SettingsScreen(state: FinderState) {
                 Small(if (state.saveAll) "Every photo goes straight to your phone's gallery." else "Photos wait in the app until you save or delete them. Only you can see them there.")
             }
             Block {
+                Words("Clean", Type.Selected, align = TextAlign.Start)
+                Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+                    Chip("Strong", !state.natural, { state.chooseNatural(false) })
+                    Chip("Natural", state.natural, { state.chooseNatural(true) })
+                }
+                Small(if (state.natural) "Grain is cleaned lightly in every light. A little of it stays, and so do the finest threads." else "In little light, grain is cleaned away. In good light the photo is only cleaned lightly.")
+            }
+            Block {
                 Words("Auto Look", Type.Selected, align = TextAlign.Start)
                 Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
                     Chip("Off", !state.autoLook, { state.chooseAutoLook(false) })

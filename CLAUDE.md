@@ -69,6 +69,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 - **Deleting is instant:** hide first, clean up behind. Nothing the user waits for may queue behind photo work (`Turns`).
 - Every feature reads `DeviceCapabilities`. Unsupported modes and lenses are not shown, not greyed out.
 - **Little light:** up to 8 photos in at most 2.5 s, with "Hold still". Otherwise all are taken within a second.
+- **A photo with much grain is never handed back uncleaned.** A check that fails means softer cleaning, or less merging in that place.
 - **Grain is cleaned before sharpening,** by our own arithmetic. No AI touches a photo's pixels. The order is merge, clean, light and colour, Look, sharpen.
 - **A photo is on disk before it is worked on,** so closing the app loses nothing.
 - **Never show a result that could be mistaken for a real one.** Unwired features are listed in the debug screen, not left as dead buttons.
@@ -99,7 +100,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 - `./gradlew testDebugUnitTest -Proborazzi.test.record=true` runs all tests and writes the images to `app/build/shots`.
 - Worker: `npm test` in `worker/` checks types, builds, and runs all tests. They never call a real AI.
 - Face and framing scores need the test pictures: `testset/fetch.py <folder>`, then `-Paicam.pictures=<folder>`. Rules may be tuned on the tuned set only.
-- Grain needs pretend bursts: `testset/bursts.py <pictures> <folder>`, then `-Paicam.bursts=<folder>` and `BurstTest`. Check cloth too, not only faces and skies. `LabTest` has a drawn one.
+- Grain needs pretend bursts: `testset/bursts.py <pictures> <folder> phone` (grain like a cheap phone's; without `phone` it is finer), then `-Paicam.bursts=<folder>` and `BurstTest`. Check cloth too, not only faces and skies. `LabTest` has a drawn one.
 - **Open the images.** List what is weak, fix it, at least two rounds per screen. Then remove one thing.
 - Copy: sentence case, plain words, coach tips 3 to 7 words with one instruction.
 

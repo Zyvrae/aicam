@@ -66,8 +66,8 @@ class Grain internal constructor(internal val y: Array<FloatArray>, internal val
     }
 
     companion object {
-        internal const val Light = 4
-        internal const val Colour = 4
+        internal const val Light = 5
+        internal const val Colour = 5
         private const val Side = 128
 
         /** From two photos of the same thing: what differs is grain. */
@@ -124,8 +124,9 @@ class Grain internal constructor(internal val y: Array<FloatArray>, internal val
                         if (l == r) each[l]!! else each[l]!! + (each[r]!! - each[l]!!) * (b - l) / (r - l)
                     } }
                 }
-                // Grain gets weaker with every scale. What does not is part of the picture. Colour grain is wide: phones blur it into blotches.
-                for (s in 1 until Light) for (b in 0 until Merge.Bins) t[s][b] = min(t[s][b], t[s - 1][b] * if (s == 1) 1.05f else if (k == 0) .7f else .95f)
+                // What differs between two photos is grain at any scale: phones that clean their photos leave blotches several pixels wide,
+                // as strong as the finest grain. In one photo what gets no weaker with every scale may be part of the picture.
+                for (s in 1 until Light) for (b in 0 until Merge.Bins) t[s][b] = min(t[s][b], t[s - 1][b] * if (other != null) (if (s == 1) 1.6f else 1.1f) else if (s == 1) 1.3f else if (k == 0) .85f else .95f)
                 return t
             }
             return Grain(table(0), table(1), table(2))

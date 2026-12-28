@@ -411,6 +411,7 @@ class FinderState(
         store?.times = times
         store?.open = { review ?: looking.takeIf { viewing } }
         store?.shooting = { shooting }
+        store?.natural = { softly }
     }
     /** The photo on the gallery's page. It is finished before the others. */
     @Volatile var looking: String? = null
@@ -1097,11 +1098,15 @@ class FinderState(
         val more = ArrayList<More>()
         /** Everything is taken within a second of the press, a little longer in the dark, or until the next press if that comes sooner. A slow phone takes fewer. */
         fun fits(costs: Long) = turn == number && time() + costs <= if (dark) Times.DimCaptureMs else Times.CaptureMs
-        while (more.size + 1 < plan.photos && fits(each)) {
-            val t = time()
-            more += More((cam.shoot() ?: break).jpeg)
-            each = time() - t
-        }
+        try {
+            while (more.size + 1 < plan.photos && fits(each)) {
+                val t = time()
+                more += More((cam.shoot() ?: break).jpeg)
+                each = time() - t
+                // Two of the same light tell what is grain. The others may take in more light if the phone is still enough.
+                if (dark && more.size == 1 && turn == number) cam.gather(true)
+            }
+        } finally { if (dark) cam.gather(false) }
         // Where something is white or black, once with less and once with more light, which the camera has to be set to first.
         if (cam.brackets && cam.strong && plan.photos < 6) for (stops in Burst.brackets(one.seen?.cells ?: ByteArray(0), cam.lit)) {
             if (more.size >= 5 || !fits(each * 2)) break
@@ -1202,6 +1207,9 @@ class FinderState(
     fun leaveReview() { review = null }
 
     var autoLook by mutableStateOf(memory.autoLook); private set
+    @Volatile private var softly = memory.natural
+    var natural by mutableStateOf(memory.natural); private set
+    fun chooseNatural(on: Boolean) { natural = on; softly = on; memory.natural = on }
     fun chooseAutoLook(on: Boolean) { autoLook = on; memory.autoLook = on }
 
     fun chooseSaveAll(on: Boolean) { saveAll = on; memory.saveAll = on }

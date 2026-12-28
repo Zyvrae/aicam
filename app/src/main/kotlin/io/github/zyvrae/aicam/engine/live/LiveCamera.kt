@@ -529,6 +529,37 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
         } finally { bracket = 0f; apply() }
     }
 
+    /** Shutter and ISO while light is gathered longer. */
+    @Volatile private var longer: Pair<Long, Int>? = null
+
+    override suspend fun gather(on: Boolean) {
+        if (!on) { if (longer != null) { longer = null; apply() }; return }
+        if (!brackets) return
+        val time = lastShutter; val iso = lastIso
+        val turning = turning() ?: return
+        val to = longer(time, iso, turning, shutters?.upper ?: time, sensitivities?.lower ?: iso) ?: return
+        longer = to
+        oneByOne.withLock {
+            val set = apply()
+            // The first pictures after a change still have the old light, which is just as bright.
+            if (set != null) withTimeoutOrNull(300) { suspendCancellableCoroutine { w -> set.addListener({ if (w.isActive) w.resume(Unit) }, main) } }
+        }
+    }
+
+    /** How fast the phone turns in the hand, in radians a second, over a moment. Null without a gyroscope. */
+    private suspend fun turning(): Float? {
+        val all = context.getSystemService(android.hardware.SensorManager::class.java) ?: return null
+        val gyro = all.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE) ?: return null
+        var most = 0f; var n = 0
+        val ear = object : android.hardware.SensorEventListener {
+            override fun onSensorChanged(e: android.hardware.SensorEvent) { val v = e.values; most = maxOf(most, kotlin.math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])); n++ }
+            override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
+        }
+        all.registerListener(ear, gyro, android.hardware.SensorManager.SENSOR_DELAY_GAME)
+        try { delay(140) } finally { all.unregisterListener(ear) }
+        return if (n >= 3) most else null
+    }
+
     private suspend fun take(): Film? {
         val still = capture ?: return null
         if (status != CameraStatus.Running) return null
@@ -764,6 +795,11 @@ class LiveCamera(private val context: Context, private val owner: LifecycleOwner
             o.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso)
             o.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, short)
         }
+        longer?.takeIf { bracket == 0f && !values.exposure && !lightHeld }?.let { (time, iso) ->
+            o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            o.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso)
+            o.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, time)
+        }
         if (lightHeld && !values.exposure) o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
         if (values.exposure) {
             // Switching automatic exposure off needs both numbers. The one still on Auto keeps its last measured value.
@@ -849,4 +885,15 @@ internal class FrameCounter(private val report: (CameraStats) -> Unit) {
             since = at; inWindow = 1
         }
     }
+}
+
+/**
+ * A longer shutter and lower ISO of the same brightness, for a phone that turns by [turning] radians a second. The picture may smear by about
+ * two pixels, no more. Null if that wins less than half a stop.
+ */
+internal fun longer(time: Long, iso: Int, turning: Float, longest: Long, lowest: Int): Pair<Long, Int>? {
+    if (time <= 0 || iso <= 0) return null
+    val still = minOf(.0006f / maxOf(turning, .0001f), .25f)
+    val k = minOf(still * 1e9f / time, longest.toFloat() / time, iso.toFloat() / maxOf(lowest, 1), 6f)
+    return if (k < 1.4f) null else (time * k).toLong() to (iso / k).toInt()
 }

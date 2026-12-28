@@ -15,50 +15,64 @@ class Done(val merged: Int, val left: Int, val before: Float, val after: Float, 
 /** From several photos of one moment to one clean one, in place. Everything here happens before light, colour and sharpening. */
 object Lab {
     /**
-     * Every step has to earn its place in each photo: what is not clearly better than the first one is taken back. [again] writes
-     * the first photo into a picture once more, for that. [spent] is told how long each step took, in milliseconds.
+     * Several photos into one, then cleaned. Where laying them over each other costs detail, that part is taken from the first photo alone.
+     * A photo with much grain is always cleaned: if that costs detail, more softly. [again] writes the first photo into a picture once
+     * more. [strong]: little light. [natural]: the user wants a trace of grain and more of the finest detail. [spent] is told how long each step took, in milliseconds.
      */
-    fun develop(base: Pixels, more: List<Extra>, enlarged: Float, alive: () -> Boolean = { true }, spent: (String, Long) -> Unit = { _, _ -> }, again: ((Pixels) -> Unit)? = null) =
-        develop(base, more, enlarged, alive, spent, again, true, Clean.Light.Everywhere, null)
-
-    private fun develop(base: Pixels, more: List<Extra>, enlarged: Float, alive: () -> Boolean, spent: (String, Long) -> Unit, again: ((Pixels) -> Unit)?, merges: Boolean, light: Clean.Light, known: Grain?): Done {
+    fun develop(base: Pixels, more: List<Extra>, enlarged: Float, alive: () -> Boolean = { true }, spent: (String, Long) -> Unit = { _, _ -> }, strong: Boolean = false, natural: Boolean = false, again: ((Pixels) -> Unit)? = null): Done {
         fun <T> timed(name: String, work: () -> T): T { val t = System.nanoTime(); return work().also { spent(name, (System.nanoTime() - t) / 1_000_000) } }
         val before = Grain.guess(base)
         val proof = Proof(base)
-        val merge = Merge(base)
         val same = more.filter { it.stops >= 0 }.sortedBy { it.stops }
-        // Photos with the same light first: they tell how strong the grain is. A photo without grain has nothing to win.
-        val worth = merges && before.total >= Little
-        if (worth) timed("merge") { for (e in same) { if (!alive()) break; e.use { merge.add(it, e.stops) } } }
+        fun merged(hold: FloatArray?): Merge { val m = Merge(base, hold)
+            // A photo without grain has nothing to win.
+            if (before.total >= Little) timed("merge") { for (e in same) { if (!alive()) break; e.use { m.add(it, e.stops) } } }
+            return m }
+        var hold: FloatArray? = null
+        var merge = merged(null)
         // Two photos tell the grain far better than one, even if the second one is not used.
-        val grain = merge.grain ?: known ?: before.times(Alone + .35f * ((before.total - 2.5f) / 2.5f).coerceIn(0f, 1f))
-        val merged = proof.of(base, grain, merge::depth)
+        val grain = merge.grain ?: before.times(Alone + .35f * ((before.total - 2.5f) / 2.5f).coerceIn(0f, 1f))
+        var seen = proof.of(base, grain, merge::depth); var told = if (merge.used > 1) "merge $seen" else "one photo"
+        val grainy = strong || grain.total >= Grainy
         // Grain hides in texture and is hard to tell from it, so a little less texture is only believed where little grain went.
-        if (merge.used > 1 && merged.sure && again != null && alive() && (merged.detail < .94f || merged.grain > .98f || merged.texture < if (merged.grain < .7f) .78f else .88f)) {
-            again(base)
-            return develop(base, more, enlarged, alive, spent, again, false, light, merge.grain).let { Done(it.merged, same.size, it.before, it.after, it.bright, it.cleaned, "merge skipped $merged, ${it.told}") }
+        fun worse(p: Proof.Seen) = p.sure && (p.detail < .94f || p.grain > .98f || p.texture < (if (p.grain < .7f) .78f else .88f))
+        if (merge.used > 1 && worse(seen) && again != null && alive()) {
+            hold = proof.lost(seen); again(base); merge = merged(hold); seen = proof.of(base, grain, merge::depth); told += ", in parts $seen"
+            // They do not lie on each other at all, as with threads that all look alike: then the first photo by itself, but cleaned.
+            if (worse(seen) && alive()) { again(base); merge = Merge(base); seen = proof.of(base, grain, merge::depth); told += ", merge skipped" }
         }
         // Cleaned before the bright parts come in, as those have a grain of their own.
-        val share = sqrt(1 / merge.depth() + .03f)
-        val dirty = max(if (light != Clean.Light.Nowhere) grain.total else 0f, grain.colour) * share >= if (light != Clean.Light.Nowhere || merge.used > 1) Visible else Visible * 4f
-        var told = if (merge.used > 1) "merge $merged" else "one photo"
+        fun share() = sqrt(1 / merge.depth() + .03f)
+        // Photos that fit each other well took most of the grain out already. Then threads count more.
+        var how = if (grainy && !natural && grain.total * share() >= 2.6f) Clean.Light.Strong else Clean.Light.Natural
+        val dirty = max(grain.total, grain.colour) * share() >= Visible
         if (dirty && alive()) {
-            timed("clean") { Clean.run(base, grain, merge::depth, enlarged, alive, light) }
-            val clean = proof.of(base, grain, merge::depth, merged)
-            told += when (light) { Clean.Light.Everywhere -> ", clean $clean"; Clean.Light.Flat -> ", flat places $clean"; else -> ", colour only" }
-            // Taking out a little grain is not worth any detail. One photo alone cannot tell a flat place from a faint pattern. Then only flat places are cleaned, or only specks of colour go, which hold none.
-            val little = clean.grain > merged.grain * .85f && (clean.detail < merged.detail - .015f || clean.texture < merged.texture - .04f)
-            if (light != Clean.Light.Nowhere && merged.sure && again != null && alive() && (little || clean.detail < merged.detail - .05f || clean.texture < merged.texture - if (light == Clean.Light.Flat) .05f else if (clean.grain < merged.grain * .5f) .22f else .12f)) {
-                again(base)
-                return develop(base, more, enlarged, alive, spent, again, merges, if (light == Clean.Light.Everywhere && merge.used > 1) Clean.Light.Flat else Clean.Light.Nowhere, known ?: merge.grain).let { Done(it.merged, it.left, it.before, it.after, it.bright, it.cleaned, "$told skipped, ${it.told}") }
+            timed("clean") { Clean.run(base, grain, merge::depth, enlarged, alive, how) }
+            val clean = proof.of(base, grain, merge::depth, seen); told += ", clean ${how.name.lowercase()} $clean"
+            // With much grain only a clear loss counts, as strong grain passes for texture. Then it is cleaned more softly, never not at all.
+            // On plain walls in heavy grain this check saw nothing but grain, on real photos of a cheap phone. There only edges and letters are asked.
+            val room = if (clean.grain >= seen.grain * .7f) .12f else if (grain.total >= Heavy) 9f else if (grainy) .45f else .22f
+            if (seen.sure && again != null && alive() && (clean.detail < seen.detail - (if (grainy) .12f else .05f) || clean.texture < seen.texture - room)) {
+                fun softer(to: Clean.Light): Proof.Seen {
+                    again!!(base); if (merge.used > 1) merge = merged(hold); how = to
+                    timed("clean") { Clean.run(base, grain, merge::depth, enlarged, alive, how) }
+                    return proof.of(base, grain, merge::depth, seen).also { told += ", then ${how.name.lowercase()} $it" }
+                }
+                val next = softer(if (grainy) (if (how == Clean.Light.Natural) Clean.Light.Soft else Clean.Light.Natural) else if (merge.used > 1 && grain.total * share() > 1.2f) Clean.Light.Soft else Clean.Light.Nowhere)
+                // Threads about as faint as the grain: half and half, which has less of both, but never the grain as it was.
+                if (grainy && alive() && next.texture < seen.texture - .12f && next.grain >= seen.grain * .7f) softer(Clean.Light.Half)
             }
         }
         var bright = false
         for (e in more.filter { it.stops < 0 }) { if (!alive()) break; e.use { if (brights(base, it, e.stops)) bright = true } }
         // Between two photos grain is measured, in one it is only told from calm places. Fine sand has none, so what is left is at most what is left after merging.
         val was = merge.grain?.total ?: before.total
-        return Done(merge.used + if (bright) 1 else 0, merge.left, was, min(Grain.guess(base).total, was * share), bright, dirty, told)
+        return Done(merge.used + if (bright) 1 else 0, merge.left, was, min(Grain.guess(base).total, was * share()), bright, dirty, told)
     }
+
+    /** From this much grain on in one photo, nothing goes out uncleaned. */
+    private const val Grainy = 3f
+    private const val Heavy = 5f
 
     /** Less grain than this nobody sees, in steps of 255: in one photo, and after merging. */
     private const val Little = 1f

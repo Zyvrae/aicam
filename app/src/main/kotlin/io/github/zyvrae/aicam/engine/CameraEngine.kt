@@ -114,6 +114,8 @@ interface CameraEngine {
     val brackets: Boolean get() = false
     /** The same with [stops] more light, or less if below zero. Null if the camera could not. */
     suspend fun shoot(stops: Float): Film? = null
+    /** In little light: the next photos get a longer shutter and a lower ISO, as far as the phone is held still enough right now. */
+    suspend fun gather(on: Boolean) {}
     /** How long a photo is lit now, in seconds, or null if the phone does not say. */
     val lit: Float? get() = null
     /** How much the phone can take now: false on a small or hot one. */

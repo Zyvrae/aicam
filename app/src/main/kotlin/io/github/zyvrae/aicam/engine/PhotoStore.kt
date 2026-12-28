@@ -104,6 +104,10 @@ interface PhotoStore {
     var open: () -> String?
         get() = { null }
         set(_) {}
+    /** Whether cleaning leaves a trace of grain. */
+    var natural: () -> Boolean
+        get() = { false }
+        set(_) {}
     /** Photos are being taken right now, so everything heavy waits. */
     var shooting: () -> Boolean
         get() = { false }

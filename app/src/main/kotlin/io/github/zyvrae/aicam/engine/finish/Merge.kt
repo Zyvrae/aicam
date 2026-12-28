@@ -92,9 +92,10 @@ internal class Grey(val w: Int, val h: Int, val v: FloatArray) {
 /**
  * Lays photos of one moment over each other, so grain averages out and detail stays. Each part of a photo finds its
  * own place, as hands and people move. What still differs after that is left out, so nobody appears twice.
+ * [hold]: for each part of a square grid, how much of the others may come in, where an earlier try cost detail.
  * [base] is changed in place, one more photo at a time, so only two photos are ever in memory.
  */
-class Merge(private val base: Pixels) {
+class Merge(private val base: Pixels, private val hold: FloatArray? = null) {
     private val w = base.width; private val h = base.height
     private val grey = Grey.of(base, By)
     private val crisp = sharpness(grey)
@@ -107,6 +108,13 @@ class Merge(private val base: Pixels) {
     var left = 0; private set
     /** The grain of a single photo, measured between two of them. Null while there is only one. */
     var grain: Grain? = null; private set
+
+    private val holds = hold?.let { kotlin.math.sqrt(it.size.toFloat()).roundToInt() } ?: 0
+    private fun held(x: Int, y: Int): Float {
+        val u = (x.toFloat() / w * holds - .5f).coerceIn(0f, holds - 1f); val v = (y.toFloat() / h * holds - .5f).coerceIn(0f, holds - 1f)
+        val a = min(u.toInt(), holds - 2); val b = min(v.toInt(), holds - 2); val p = u - a; val q = v - b; val o = b * holds + a; val g = hold!!
+        return (g[o] * (1 - p) + g[o + 1] * p) * (1 - q) + (g[o + holds] * (1 - p) + g[o + holds + 1] * p) * q
+    }
 
     /** How many photos' worth of light the place holds, on average over a small square of [side]. */
     fun depth(x: Int, y: Int, side: Int): Float {
@@ -182,6 +190,7 @@ class Merge(private val base: Pixels) {
                     }
                     // Grain gets less with every photo, fine detail gets softer. Only as much is taken as is won.
                     if (weight > 0) { val own2 = noise[l]; val more = apart[o + x] * (1 / (36f * 16f)) - own2 * 1.15f; if (more > 0) weight *= own2 / (own2 + Blur * more) }
+                    if (hold != null && weight > 0) weight *= held(x0, top + y0)
                     sum += min(1f, weight)
                     val k = much[m + x].toInt() and 255
                     val add = min((weight * Unit + .5f).toInt(), 255 - k)

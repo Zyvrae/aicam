@@ -95,7 +95,10 @@ class LabTest {
         for ((mx, my) in listOf(1 to 0, 3 to 2, -2 to 5, 4 to -7)) {
             val one = taken(1); val away = (2..5).map { n -> taken(n).let { t -> ArrayPixels(w, h, IntArray(w * h) { i -> t.all[(i / w + my).coerceIn(0, h - 1) * w + (i % w + mx).coerceIn(0, w - 1)] }) } }
             val d = Lab.develop(one, away.map { a -> Extra(0f) { use -> use(a) } }, 1f) { to -> taken(1).all.copyInto((to as ArrayPixels).all) }; println("cloth: threads moved $mx $my: ${threads(one)}, ${d.merged} photos, ${d.told}")
-            assertTrue("moved $mx $my: threads ${threads(one)} of ${d.merged}", threads(one) > .9)
+            // Moved by nearly one thread the photos do not fit, and these threads are as faint as the grain. Up to build 11 the raw photo came back then.
+            // Now it is always cleaned, which costs some of them.
+            assertTrue("moved $mx $my: threads ${threads(one)} of ${d.merged}", threads(one) > if ("in parts" in d.told) .75 else .87)
+            assertTrue("never uncleaned: ${d.told}", "clean " in d.told && "nowhere" !in d.told)
         }
         println("cloth: threads ${threads(first)} to ${threads(base)}, specks ${specks(first)} to ${specks(base)}, ${done.told}")
         assertTrue("threads ${threads(base)}", threads(base) > .88)

@@ -52,8 +52,10 @@ fun why(f: Frame): List<Pair<String, String>> = buildList {
     add("Version" to if (f.raw) "Quick one. The finished one is on its way" else if (n.grain == null) "As the camera gave it" else "Finished")
     if (f.raw) add("Photos merged" to "Still at work")
     else if (n.merged > 1 || n.left > 0) add("Photos merged" to "${n.merged}" + if (n.left > 0) ", ${n.left} left out" else "")
-    if ("merge skipped" in n.work.orEmpty()) add("Merging" to "Left out, it did not help this photo")
-    if ("colour only" in n.work.orEmpty()) add("Cleaning" to "Colour specks only, more would cost detail")
+    if ("merge skipped" in n.work.orEmpty()) add("Merging" to "Left out, the photos did not fit each other")
+    else if ("in parts" in n.work.orEmpty()) add("Merging" to "In parts, where it cost no detail")
+    if ("then nowhere" in n.work.orEmpty()) add("Cleaning" to "Colour specks only, more would cost detail")
+    else if ("then " in n.work.orEmpty()) add("Cleaning" to "More softly, to keep detail")
     else if ("flat places" in n.work.orEmpty()) add("Cleaning" to "Flat places only, to keep fine detail")
     n.grain?.let { (was, now) -> add("Grain" to "%.1f before, %.1f after".format(Locale.ROOT, was, now)) }
     n.shape?.let { s ->

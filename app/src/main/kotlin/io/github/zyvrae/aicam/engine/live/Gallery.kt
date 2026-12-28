@@ -77,6 +77,7 @@ class Gallery(
 
     override var times: Times? by roll::times
     override fun most(dim: Boolean) = roll.most(dim)
+    override var natural: () -> Boolean by roll::natural
     override var open: () -> String? = { null }
     override var shooting: () -> Boolean = { false }
     /** The photo on the screen first, then one being saved, then the newest. */

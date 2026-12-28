@@ -12,7 +12,7 @@ internal class Proof(p: Pixels) {
      * How much of the first photo is still there: [detail] of edges and letters, [texture] of leaves, cloth and walls, which smear first,
      * and [grain] of its grain. 1 is all of it. [sure]: there was enough in the photo to judge by.
      */
-    class Seen(val detail: Float, val texture: Float, val grain: Float, val sure: Boolean, internal val held: Array<FloatArray>? = null) {
+    class Seen(val detail: Float, val texture: Float, val grain: Float, val sure: Boolean, internal val held: Array<FloatArray>? = null, internal val parts: FloatArray? = null) {
         override fun toString() = "%.2f/%.2f/%.2f".format(java.util.Locale.ROOT, detail, texture, grain)
     }
     private val n = if (min(p.width, p.height) < Side * 4) 0 else 14
@@ -42,8 +42,11 @@ internal class Proof(p: Pixels) {
             val seen = all.indices.filter { all[it] > still[it] * 2 + .5f }.map { i -> (square(from[i], now[i]) - still[i] * cleaned) / (all[i] - still[i]) }.sorted()
             if (seen.size >= Few) return Seen(middle(busy), min(middle(soft), merged.texture * seen[seen.size / 2]), left, true)
         }
-        return Seen(middle(busy), middle(soft), left, busy.size >= Few || soft.size >= Few, if (merged == null) now else null)
+        return Seen(middle(busy), middle(soft), left, busy.size >= Few || soft.size >= Few, if (merged == null) now else null, FloatArray(power.size) { if (power[it] > own[it] * 2 + 1) kept(it) else 1f })
     }
+
+    /** For every part, how much of the other photos may still come in: none where they cost detail, all where they did not. */
+    fun lost(s: Seen): FloatArray? = s.parts?.let { p -> FloatArray(p.size) { ((p[it] - .9f) / .1f).coerceIn(0f, 1f) } }
 
     private fun square(a: FloatArray, b: FloatArray): Float { var s = 0f; for (k in a.indices) s += a[k] * b[k]; return s / a.size }
 

@@ -21,6 +21,8 @@ interface Memory {
     var ownShapes: String
     /** A Look is put on new photos by itself. */
     var autoLook: Boolean
+    /** Cleaning leaves a trace of grain, even in little light. */
+    var natural: Boolean
     /** Names of favourite Looks, one on each line. */
     var hearts: String
     /** The user has read where photos go. */
@@ -37,6 +39,7 @@ interface Memory {
         override var shapes = ""
         override var ownShapes = ""
         override var autoLook = false
+        override var natural = false
         override var hearts = ""
         override var left = 0
         override var leftDay = 0
@@ -59,6 +62,7 @@ class PhoneMemory(context: Context) : Memory {
         get() = kept.getString("own_shapes", null).orEmpty()
         set(v) = kept.edit { putString("own_shapes", v) }
     override var autoLook by flag("auto_look", false)
+    override var natural by flag("clean_natural", false)
     override var hearts: String
         get() = kept.getString("hearts", null).orEmpty()
         set(v) = kept.edit { putString("hearts", v) }
