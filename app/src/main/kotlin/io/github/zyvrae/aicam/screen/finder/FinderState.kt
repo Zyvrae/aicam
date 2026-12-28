@@ -21,6 +21,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import io.github.zyvrae.aicam.engine.finish.Suggestion
 import io.github.zyvrae.aicam.engine.finish.Merge
 import io.github.zyvrae.aicam.engine.live.glance
 import io.github.zyvrae.aicam.engine.LumaGrid
@@ -1285,6 +1286,35 @@ class FinderState(
     suspend fun findLooks() { ownLooks = store?.ownLooks().orEmpty() }
     suspend fun bringLook(file: android.net.Uri): Pair<String?, String?> = (store?.bringLook(file) ?: (null to "This does not work here.")).also { findLooks() }
     suspend fun removeLook(name: String) { store?.removeLook(name); if (name in hearts) heart(name); findLooks() }
+
+    /** Grades someone suggests for the photo [id], and who did. */
+    class Graded(val id: String, val all: List<Suggestion>, val why: String)
+    var graded by mutableStateOf<Graded?>(null); private set
+    /** The photo that is being looked at for a grade. */
+    var grading by mutableStateOf<String?>(null); private set
+    /** The user has not been told yet that a picture goes to an AI service. */
+    val asksFirst get() = !memory.told && coachEngine != null
+    fun agreeCoach() { memory.told = true }
+    /** One tap, one question. If the AI does not answer, or is not wanted, this phone suggests its own. */
+    fun gradeIt(frame: Frame, ai: Boolean) {
+        val from = store ?: return
+        if (grading != null) return
+        grading = frame.id; graded = null
+        scope.launch {
+            try {
+                val engine = coachEngine?.takeIf { ai }
+                val answer = if (engine == null) null else from.show(frame.copy(edit = frame.edit.copy(grade = null, areas = emptyList(), look = null)), 768)?.let { b ->
+                    // Not knowing whether anyone is in it counts as someone.
+                    val people = lookFor(b)?.isNotEmpty() ?: true
+                    withTimeoutOrNull(CoachTimeoutMs + 2_000) { engine.grade(b, people, privateOnly = true) }
+                }
+                if (engine != null) engine.last?.left?.let { memory.left = it; memory.leftDay = today(); scansLeft = it }
+                graded = if (answer != null) Graded(frame.id, answer, "Three ideas from AI. Tap one, then change what you like.")
+                else from.suggest(frame).let { own -> Graded(frame.id, own, if (own.isEmpty()) "No idea for this photo. Try it by hand." else if (engine != null) "No answer from the AI. This phone suggests these." else "This phone suggests these.") }
+            } finally { grading = null }
+        }
+    }
+    suspend fun keepLook(edit: Edit): String? = store?.keepLook(edit)?.also { findLooks() }
 
     /** Nobody looks at photos any more. */
     fun rest() { store?.rest() }

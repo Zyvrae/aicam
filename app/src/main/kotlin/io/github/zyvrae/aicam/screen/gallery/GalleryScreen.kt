@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -102,6 +103,7 @@ fun GalleryScreen(state: FinderState) {
     val page = pager.settledPage.coerceIn(0, count - 1)
     val now = item(page)
     var panel by remember { mutableStateOf<Panel?>(null) }
+    val tool = remember(now?.frame?.id) { Grading() }
     var menu by remember { mutableStateOf(false) }
     var why by remember { mutableStateOf(false) }
     DisposableEffect(state) { onDispose { state.rest(); state.looking = null } }
@@ -122,18 +124,18 @@ fun GalleryScreen(state: FinderState) {
                 Words(if (now != null && now.saved == null) "Not saved yet" else if (count > 1) "${page + 1} of $count" else "Last photo", Type.Label, Modifier.weight(1f))
                 if (now?.frame != null) RoundButton(Icon.More, "More about this photo", { menu = !menu }) else Spacer(Modifier.size(48.dp))
             }
-            if (panel != Panel.Look) if (state.waiting.size > 1 || state.waiting.isNotEmpty() && now?.saved != null) WaitingRow(state, now?.frame?.id) { id -> scope.launch { pager.animateScrollToPage(items.indexOfFirst { it.frame?.id == id }.coerceAtLeast(0)) } }
+            if (panel != Panel.Look && panel != Panel.Grade) if (state.waiting.size > 1 || state.waiting.isNotEmpty() && now?.saved != null) WaitingRow(state, now?.frame?.id) { id -> scope.launch { pager.animateScrollToPage(items.indexOfFirst { it.frame?.id == id }.coerceAtLeast(0)) } }
         }
         val photo: @Composable (Modifier) -> Unit = { m ->
             HorizontalPager(pager, m, pageSpacing = 12.dp, key = { item(it)?.key ?: "new" }) { i ->
                 val it = item(i)
-                if (it == null) { if (loose != null) Loose(loose) } else Picture(it, state, pager.settledPage == i)
+                if (it == null) { if (loose != null) Loose(loose) } else Picture(it, state, pager.settledPage == i, tool.takeIf { panel == Panel.Grade && pager.settledPage == i })
             }
         }
         val foot: @Composable () -> Unit = {
-            if (now?.frame != null) Finishing(state, now.frame, panel) { panel = it }
+            if (now?.frame != null) Finishing(state, now.frame, panel, tool, if (wide) null else maxHeight * .52f) { panel = it }
             // Choosing a Look needs the room. The photo matters more than its buttons then.
-            if (!(low && panel == Panel.Look && now?.frame != null)) Actions(state, now, loose, page)
+            if (!(low && panel == Panel.Look && now?.frame != null) && !(!wide && panel == Panel.Grade && now?.frame != null)) Actions(state, now, loose, page)
         }
         if (wide) Row(Modifier.fillMaxSize(), Arrangement.spacedBy(12.dp)) {
             photo(Modifier.weight(1f).fillMaxHeight())
@@ -148,7 +150,7 @@ fun GalleryScreen(state: FinderState) {
     }
 }
 
-private enum class Panel { Auto, Look }
+private enum class Panel { Auto, Look, Grade }
 
 /** Small pictures of everything that waits. */
 @Composable
@@ -178,7 +180,7 @@ private fun Loose(shot: Shot) = Box(Modifier.fillMaxSize(), Alignment.Center) {
 }
 
 @Composable
-private fun Picture(item: Item, state: FinderState, active: Boolean) {
+private fun Picture(item: Item, state: FinderState, active: Boolean, tool: Grading? = null) {
     val closer = remember { Closer() }
     var held by remember { mutableStateOf(false) }
     // Three states: being read, read, and gone. A new finish replaces the old one only when it is there.
@@ -209,6 +211,10 @@ private fun Picture(item: Item, state: FinderState, active: Boolean) {
         if (picture != null) {
             ZoomPicture(untouched.takeIf { held } ?: picture, "Photo", closer, active, onHold = if (item.frame != null) ({ held = it }) else null)
             older?.let { o -> if (!held) Image(o, null, Modifier.fillMaxSize().clipToBounds().graphicsLayer { alpha = fade.value; scaleX = closer.scale; scaleY = closer.scale; translationX = closer.move.x; translationY = closer.move.y }, contentScale = ContentScale.Fit) }
+            val frame = item.frame; val part = tool?.part
+            if (tool != null && part != null && frame != null) PartTouch(tool, part, tool.area(frame.edit, part), androidx.compose.ui.geometry.Size(picture.width.toFloat(), picture.height.toFloat()), closer) { a ->
+                tool.remember(frame.edit, ""); state.change(frame, tool.with(frame.edit, a))
+            }
             if (held && untouched != null) Words("Original", Type.Label, Modifier.align(Alignment.TopCenter).padding(10.dp).background(Color(0xCC000000), CircleShape).padding(horizontal = 14.dp, vertical = 8.dp))
         } else Words(if (full == null) "Finishing" else "This photo can't be opened. It may have been deleted.", Type.Body, Modifier.padding(24.dp), Ink.Muted)
     }
@@ -216,7 +222,7 @@ private fun Picture(item: Item, state: FinderState, active: Boolean) {
 
 /** How strongly the photo is finished, and with which Look. */
 @Composable
-private fun Finishing(state: FinderState, frame: Frame, open: Panel?, onOpen: (Panel?) -> Unit) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun Finishing(state: FinderState, frame: Frame, open: Panel?, tool: Grading, most: androidx.compose.ui.unit.Dp?, onOpen: (Panel?) -> Unit) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
     val edit = frame.edit
     val latest by rememberUpdatedState(frame)
     LaunchedEffect(state) { state.findLooks() }
@@ -226,6 +232,7 @@ private fun Finishing(state: FinderState, frame: Frame, open: Panel?, onOpen: (P
             if (edit.look != null) PercentDial("Look", frame.id + edit.look, edit.strength) { state.change(latest, latest.edit.copy(on = true, strength = it)) }
             LookPicker(state, frame) { name -> state.change(latest, latest.edit.copy(on = true, look = name)) }
         }
+        Panel.Grade -> Column(if (most != null) Modifier.heightIn(max = most).verticalScroll(rememberScrollState()) else Modifier) { GradePanel(state, frame, tool) { state.change(latest, it) } }
         null -> Unit
     }
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
@@ -239,6 +246,7 @@ private fun Finishing(state: FinderState, frame: Frame, open: Panel?, onOpen: (P
             }
             if (edit.look in state.ownLooks) { val scope = rememberCoroutineScope(); Chip("Remove this Look", false, { scope.launch { state.removeLook(edit.look) } }) }
         }
+        Chip("Grade", edit.on && open == Panel.Grade, { toggle(Panel.Grade) })
         Chip("Off", !edit.on, { onOpen(null); state.change(frame, edit.copy(on = !edit.on)) })
     }
 }

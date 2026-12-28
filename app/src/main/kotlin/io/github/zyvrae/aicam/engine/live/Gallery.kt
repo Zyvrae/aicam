@@ -21,6 +21,11 @@ import io.github.zyvrae.aicam.engine.KeepResult
 import io.github.zyvrae.aicam.engine.NoKeep
 import io.github.zyvrae.aicam.engine.More
 import io.github.zyvrae.aicam.engine.Note
+import io.github.zyvrae.aicam.engine.finish.suggest
+import io.github.zyvrae.aicam.engine.finish.Suggestion
+import io.github.zyvrae.aicam.engine.finish.Grade
+import io.github.zyvrae.aicam.engine.finish.Cube
+import io.github.zyvrae.aicam.engine.finish.Area
 import io.github.zyvrae.aicam.engine.finish.Edges
 import io.github.zyvrae.aicam.engine.finish.Edit
 import io.github.zyvrae.aicam.engine.finish.Finish
@@ -104,15 +109,35 @@ class Gallery(
 
     override suspend fun frames(): List<Frame> = withContext(disk) { runCatching { roll.all() }.getOrDefault(emptyList()) }
     override suspend fun show(frame: Frame, side: Int): Bitmap? = withContext(io) {
-        quietly { roll.lay(frame, side)?.let { d -> if (frame.edit.on) looked(d.made, d.recipe.edges(frame.edit), frame.edit) else d.source } }
+        quietly { roll.lay(frame, side)?.let { d -> if (frame.edit.on) looked(parted(d.made, frame.edit), d.recipe.edges(frame.edit), frame.edit) else d.source } }
+    }
+
+    private var toned: Pair<Edit, Pair<Cube?, Float>>? = null
+    /** The last table is kept, as the graphics chip has it already. */
+    private fun tone(edit: Edit): Pair<Cube?, Float> {
+        val key = Edit(look = edit.look, strength = edit.strength, grade = edit.grade)
+        synchronized(this) { toned?.takeIf { it.first == key }?.let { return it.second } }
+        return Finish.tone(edit, table(edit.look)).also { synchronized(this) { toned = key to it } }
+    }
+
+    private class Parts(val made: Bitmap, val areas: List<Area>, val done: Bitmap)
+    private var parts: Parts? = null
+    /** The photo with its parts graded. The last one is kept while other things are tried. */
+    private fun parted(made: Bitmap, edit: Edit): Bitmap {
+        val works = edit.areas.filter { it.works }; if (works.isEmpty()) return made
+        synchronized(this) { parts?.takeIf { it.made === made && it.areas == works }?.let { return it.done } }
+        val to = made.copy(Bitmap.Config.ARGB_8888, true)
+        Finish.areas(BitmapPixels(to), works)
+        synchronized(this) { parts = Parts(made, works, to) }
+        return to
     }
 
     private fun looked(made: Bitmap, edges: Edges, edit: Edit, alive: () -> Boolean = { true }): Bitmap {
         val to = Bitmap.createBitmap(made.width, made.height, Bitmap.Config.ARGB_8888)
         // Without a Look and an edge to sharpen nothing would be written.
-        val cube = table(edit.look)
-        if ((cube == null || edit.strength <= 0) && edges.sharp <= .01f) return made
-        Finish.look(BitmapPixels(made, to), cube, edit.strength, edges, alive)
+        val (cube, much) = tone(edit)
+        if ((cube == null || much <= 0) && edges.sharp <= .01f) return made
+        Finish.look(BitmapPixels(made, to), cube, much, edges, alive)
         return to
     }
 
@@ -126,11 +151,12 @@ class Gallery(
         suspend fun put(desk: Roll.Desk) {
             if (!edit.on) return step(Shown(desk.source, "ready"))
             val edges = desk.recipe.edges(edit)
-            val cube = table(edit.look)
-            val drawn = withContext(NonCancellable) { darkroom.draw(desk.made, cube, edit.strength, edges)?.also { step(Shown(it, Chip)) } }
+            val made = withContext(Dispatchers.Default) { parted(desk.made, edit) }
+            val (cube, much) = withContext(Dispatchers.Default) { tone(edit) }
+            val drawn = withContext(NonCancellable) { darkroom.draw(made, cube, much, edges)?.also { step(Shown(it, Chip)) } }
             if (drawn != null) return
-            if (desk.made.width > desk.small.width) withContext(NonCancellable) { step(Shown(withContext(Dispatchers.Default) { looked(desk.small, edges, edit) }, "$Processor, small")) }
-            val sharp = withContext(Dispatchers.Default) { looked(desk.made, edges, edit) { job.isActive } }
+            if (desk.made.width > desk.small.width) withContext(NonCancellable) { step(Shown(withContext(Dispatchers.Default) { looked(desk.small, edges, edit.copy(areas = emptyList())) }, "$Processor, small")) }
+            val sharp = withContext(Dispatchers.Default) { looked(made, edges, edit) { job.isActive } }
             job.ensureActive()
             step(Shown(sharp, Processor))
         }
@@ -151,12 +177,15 @@ class Gallery(
     override suspend fun tries(frame: Frame): Tries? {
         val (desk, best) = withContext(io) { quietly { (roll.ready(frame, 0, any = true) ?: roll.lay(frame, 360))?.let { it to roll.suits(frame) } } } ?: return null
         return withContext(Dispatchers.Default) {
-            val small = Roll.smaller(desk.made, 132)
             val none = Edges(0f, 0f)
-            Tries(small, (Looks.Names + own.names()).associateWith { name -> ensureActive(); looked(small, none, frame.edit.copy(look = name)) }, best)
+            // Looks go over the grade, so they are tried on the graded photo.
+            val small = looked(Roll.smaller(desk.made, 132).let { b -> if (frame.edit.areas.any { it.works }) b.copy(Bitmap.Config.ARGB_8888, true).also { Finish.areas(BitmapPixels(it), frame.edit.areas) } else b }, none, frame.edit.copy(look = null))
+            Tries(small, (Looks.Names + own.names()).associateWith { name -> ensureActive(); looked(small, none, frame.edit.copy(look = name, grade = null)) }, best)
         }
     }
 
+    override suspend fun suggest(frame: Frame): List<Suggestion> = withContext(io) { quietly { roll.sight(frame)?.let { suggest(it) } }.orEmpty() }
+    override suspend fun keepLook(edit: Edit): String? = withContext(Dispatchers.IO) { quietly { tone(edit).let { (cube, much) -> cube?.let { own.add(if (much >= 1) it else Grade().cube(it, much), "My Look") } } } }
     override suspend fun ownLooks(): List<String> = withContext(Dispatchers.Default) { own.names() }
     override suspend fun removeLook(name: String) = withContext(Dispatchers.Default) { own.remove(name) }
     override suspend fun bringLook(file: Uri): Pair<String?, String?> = withContext(Dispatchers.IO) {
@@ -166,7 +195,7 @@ class Gallery(
         } catch (e: IOException) { null to "This file cannot be read." } catch (e: SecurityException) { null to "This file cannot be opened." } catch (e: OutOfMemoryError) { null to "This table is too large for this phone." }
     }
 
-    override fun rest() { roll.clear(); darkroom.rest() }
+    override fun rest() { roll.clear(); darkroom.rest(); synchronized(this) { parts = null; toned = null } }
     override suspend fun original(frame: Frame, side: Int): Bitmap? = withContext(io) { quietly { roll.picture(frame.id, side, untouched = true) } }
     override suspend fun change(frame: Frame) { withContext(disk + NonCancellable) { quietly { roll.change(frame) } } }
     override suspend fun forget(frame: Frame) { withContext(disk + NonCancellable) { quietly { roll.forget(frame.id) } } }

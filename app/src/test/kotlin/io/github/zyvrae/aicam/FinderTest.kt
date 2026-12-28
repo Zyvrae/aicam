@@ -424,6 +424,26 @@ class FinderTest {
         assertEquals("never merged or cleaned", emptyList<String>(), store.finished)
     }
 
+    @Test fun `grade it for me asks once, falls back to the phone, and every step can be undone`() {
+        var asked = 0
+        val engine = object : CoachEngine {
+            override suspend fun find(frame: io.github.zyvrae.aicam.engine.CoachFrame) = io.github.zyvrae.aicam.coach.CoachResult.Failed
+            override suspend fun grade(picture: android.graphics.Bitmap, people: Boolean, privateOnly: Boolean): List<io.github.zyvrae.aicam.engine.finish.Suggestion>? { asked++; assertTrue("private, and not known means people", privateOnly && people); return null }
+        }
+        val store = StillStore(); open(engine = engine, camera = StillCamera(), store = store, memory = Memory.Short(saveAll = true).apply { told = false }); compose.runOnIdle { state.scripting = false }
+        tap("Take photo"); compose.waitUntil(5_000) { compose.mainClock.advanceTimeBy(50); state.frames.isNotEmpty() }
+        compose.runOnIdle { state.leaveReview(); state.viewing = true }; compose.waitForIdle()
+        tap("Grade"); assertEquals("opening it sends nothing", 0, asked)
+        tap("Grade it for me"); assertEquals("not before the user knows", 0, asked)
+        tap("Send it"); compose.waitUntil(5_000) { compose.mainClock.advanceTimeBy(50); state.graded != null }
+        assertEquals("one tap, one question", 1, asked); says("No answer from the AI. This phone suggests these.")
+        fun edit() = state.frames.first().edit
+        tap("Golden"); assertTrue(edit().grade != null); tap("Clear"); val clear = edit().grade
+        tap("Undo"); assertTrue(edit().grade != null && edit().grade != clear); tap("Undo"); assertEquals(null, edit().grade)
+        tap("Golden"); tap("Save as my Look"); pass(100); assertTrue("My Look" in state.ownLooks)
+        tap("Reset"); assertEquals(null, edit().grade)
+    }
+
     @Test fun `leaving the app ends auto photos`() {
         open(camera = StillCamera()); compose.runOnIdle { state.choose(Mode.Auto) }; compose.runOnIdle { state.press() }; compose.waitForIdle()
         assertTrue(state.partyOn); compose.runOnIdle { state.away() }; assertEquals(false, state.partyOn)

@@ -122,6 +122,11 @@ What was wrong, checked in the code: automatic zoom went to about 2x, which enla
 - At most 15 photos of fireworks or 20 of people stay, "Not saved yet": the user chooses. What something better replaced is deleted at once.
 - **Heat:** nothing is merged or cleaned while it runs, and a warm phone takes one photo instead of three, every 4 seconds. **Neither real fireworks nor 15 minutes on a real phone were tried.**
 
+### Colour grading and parts of a photo (build 14)
+- "Grade" beside "Look" on a photo. "Grade it for me" gives three grades; each can be changed by hand: light, contrast, highlights, shadows, warmth, tint, colour, six single colours (shift, amount, light) and three wheels. Undo goes back 40 steps, Reset takes all of it away, a long press shows the original, "Save as my Look" keeps it under Look, Yours.
+- The Worker's `/v1/grade` uses the same checks, private services and daily scans as a scan. It works only after merging; until then, and offline, the phone suggests three of its own (`suggest`). **The AI's taste was never tried with real photos.**
+- **Parts:** a brush and a soft gradient, each with a grade of its own. No one-tap person, background or sky: a model that finds clean edges round hair and fingers was not tried, and bad edges are worse than none.
+
 ### Decided for build 12
 - **A photo with much grain never goes out uncleaned.** Where merging costs detail, only that part is taken from the first photo alone (`Merge.hold`). If cleaning costs detail, it is done again more softly. Leaving the light uncleaned is only allowed for photos with little grain.
 - **A new cleaner for the light** (`Clean.alike`): on five sizes of grain, each place takes the mean of those near it that look the same. Single dark dots are pulled to what is around them. Colour is cleaned as before.

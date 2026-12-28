@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -138,6 +139,14 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         set("gallery") { state.viewing = true }
         compose.onNodeWithContentDescription("Auto 100%").performClick(); set("photo-auto") { }
         compose.onNodeWithContentDescription("Look").performClick(); set("photo-look") { state.heart("Slate"); state.change(state.frames.first(), io.github.zyvrae.aicam.engine.finish.Edit(look = "Pepper")) }
+        compose.onNodeWithContentDescription("Grade").performClick(); set("grade") { }
+        compose.onNodeWithContentDescription("Grade it for me").performClick(); set("grade-ideas") { }
+        compose.onNodeWithContentDescription("Moody").performClick(); set("grade-moody") { }
+        compose.onNodeWithContentDescription("Wheels").performScrollTo().performClick(); set("grade-wheels") { }
+        compose.onNodeWithContentDescription("Single colours").performScrollTo().performClick(); set("grade-colours") { }
+        compose.onNodeWithContentDescription("Brush").performScrollTo().performClick(); set("grade-brush") { }
+        compose.onNodeWithContentDescription("Paint on the photo").performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(30f, 20f)); moveBy(androidx.compose.ui.geometry.Offset(40f, 0f)); up() }; set("grade-painted") { }
+        compose.onNodeWithContentDescription("Pepper").performClick(); set("photo-look-2") { }
         compose.onNodeWithContentDescription("More about this photo").performClick(); set("photo-menu") { }
         compose.onNodeWithContentDescription("Why this photo").performClick(); set("photo-why") { }
         fun wait(what: () -> Boolean) = compose.waitUntil(10_000) { compose.mainClock.advanceTimeBy(100); what() }

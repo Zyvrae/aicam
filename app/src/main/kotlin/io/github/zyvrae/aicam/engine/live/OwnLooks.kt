@@ -35,19 +35,23 @@ class OwnLooks(private val folder: File) {
     /** The new Look's name, or why it cannot be used. */
     fun add(from: InputStream, fileName: String?): Pair<String?, String?> {
         val read = when (val r = CubeFile.read(from)) { is CubeRead.Broken -> return null to r.why; is CubeRead.Fine -> r }
-        val plain = (read.title ?: fileName?.substringBeforeLast('.')).orEmpty().map { if (it.isLetterOrDigit() || it in " -+&.") it else ' ' }.joinToString("").trim().replace(Regex(" +"), " ").take(20).trim().ifEmpty { "My Look" }
+        return add(read.cube, read.title ?: fileName?.substringBeforeLast('.')) to null
+    }
+
+    fun add(cube: Cube, title: String?): String {
+        val plain = title.orEmpty().map { if (it.isLetterOrDigit() || it in " -+&.") it else ' ' }.joinToString("").trim().replace(Regex(" +"), " ").take(20).trim().ifEmpty { "My Look" }
         return synchronized(this) {
             val used = (LookBook.Names + all().map { it.name }).map { it.lowercase() }
             var name = plain; var n = 2
             while (name.lowercase() in used) name = "$plain ${n++}"
             folder.mkdirs()
             val part = File(folder, "new.part")
-            val side = read.cube.side
-            val b = ByteBuffer.allocate(side * side * side * 6).also { b -> read.cube.values.forEach { b.putShort((it * 65535 + .5f).toInt().toShort()) } }
+            val side = cube.side
+            val b = ByteBuffer.allocate(side * side * side * 6).also { b -> cube.values.forEach { b.putShort((it * 65535 + .5f).toInt().toShort()) } }
             java.io.DataOutputStream(part.outputStream().buffered()).use { it.writeUTF(name); it.writeInt(side); it.write(b.array()) }
             if (!part.renameTo(File(folder, "${System.currentTimeMillis()}-${all().size}.look"))) throw IOException("not kept")
             known = null
-            name to null
+            name
         }
     }
 

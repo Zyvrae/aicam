@@ -17,7 +17,10 @@ import io.github.zyvrae.aicam.engine.Frame
 import io.github.zyvrae.aicam.engine.Keep
 import io.github.zyvrae.aicam.engine.More
 import io.github.zyvrae.aicam.engine.Note
+import io.github.zyvrae.aicam.engine.finish.Area
 import io.github.zyvrae.aicam.engine.finish.Edit
+import io.github.zyvrae.aicam.engine.finish.Grade
+import io.github.zyvrae.aicam.engine.finish.Knob
 import io.github.zyvrae.aicam.engine.live.Gallery
 import io.github.zyvrae.aicam.engine.live.develop
 import kotlinx.coroutines.launch
@@ -168,7 +171,8 @@ class GalleryTest {
 
     @Test fun `the saved photo is the one that was on the screen`() = runBlocking {
         val frame = (gallery.keep(scene(), 4f / 3, Edit(), Note()) as Keep).frame
-        for (edit in listOf(Edit(look = "Neon", strength = 1f), Edit(look = "Brass", strength = .35f, auto = .5f), Edit())) {
+        for (edit in listOf(Edit(look = "Neon", strength = 1f), Edit(look = "Brass", strength = .35f, auto = .5f), Edit(),
+            Edit(look = "Brass", strength = .5f, grade = Grade().with(Knob.Contrast, .4f).with(Knob.Warmth, -.3f), areas = listOf(Area(Area.Kind.Brush, Grade().with(Knob.Light, .6f), listOf(listOf(.3f, .3f, .6f, .5f))), Area(Area.Kind.Gradient, Grade().with(Knob.Colour, -1f), listOf(listOf(.5f, 0f, .5f, 1f))))))) {
             val seen = mutableListOf<io.github.zyvrae.aicam.engine.Shown>()
             gallery.show(frame.copy(edit = edit), 1080) { seen += it }
             val shown = seen.last().picture
@@ -183,6 +187,19 @@ class GalleryTest {
             println("report saved against shown, ${edit.look}: ${"%.2f".format(sum / count.toFloat())} of 255 on average, $most at most (edges)")
             assertTrue("${edit.look}: ${sum / count.toFloat()}", sum / count.toFloat() < 1.5f)
         }
+    }
+
+    @Test fun `a grade is kept with the photo, and as a look of one's own`() = runBlocking {
+        val edit = Edit(grade = Grade().with(Knob.Colour, -1f), areas = listOf(Area(Area.Kind.Brush, Grade().with(Knob.Light, .5f), listOf(listOf(.5f, .5f, .6f, .6f)), .25f)))
+        val frame = (gallery.keep(scene(), 4f / 3, Edit(), Note()) as Keep).frame
+        gallery.change(frame.copy(edit = edit))
+        val again = Gallery(RuntimeEnvironment.getApplication())
+        assertEquals("after a new start of the app", edit, again.frames().first { it.id == frame.id }.edit)
+        assertEquals("My Look", again.keepLook(edit)); assertEquals("My Look 2", again.keepLook(edit)); assertEquals(null, again.keepLook(Edit()))
+        val grey = again.show(frame.copy(edit = Edit(look = "My Look", strength = 1f)), 360)!!.let { it.getPixel(it.width / 3, it.height / 3) }
+        assertTrue(Integer.toHexString(grey), kotlin.math.abs(Color.red(grey) - Color.blue(grey)) < 6)
+        assertEquals("three ideas without the internet", 3, again.suggest(frame).size)
+        again.removeLook("My Look"); again.removeLook("My Look 2"); again.forget(frame)
     }
 
     @Test fun `an own look is on the screen, in the small pictures and in the saved photo`() = runBlocking {

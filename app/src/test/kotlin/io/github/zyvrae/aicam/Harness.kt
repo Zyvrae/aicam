@@ -188,12 +188,16 @@ class StillStore : PhotoStore {
     /** Whether the phone's own gallery lets go of a photo. */
     var holdsOn = false
     override suspend fun frames() = kept.values.reversed()
-    override suspend fun show(frame: Frame, side: Int) = films[frame.id]?.let { (f, a) -> develop(f, a) }
-    override suspend fun original(frame: Frame, side: Int) = show(frame, side)
+    override suspend fun show(frame: Frame, side: Int) = films[frame.id]?.let { (f, a) -> develop(f, a) }?.let { b ->
+        val e = frame.edit; if (e.grade == null && e.areas.none { it.works }) b else b.copy(Bitmap.Config.ARGB_8888, true).also { c -> val p = io.github.zyvrae.aicam.engine.live.BitmapPixels(c); val f = io.github.zyvrae.aicam.engine.finish.Finish; f.areas(p, e.areas); val (t, m) = f.tone(e, null); f.look(p, t, m, io.github.zyvrae.aicam.engine.finish.Edges(0f, 0f)) }
+    }
+    override suspend fun original(frame: Frame, side: Int) = show(frame.copy(edit = Edit()), side)
     val own = mutableListOf<String>()
     override suspend fun ownLooks() = own.toList()
     override suspend fun removeLook(name: String) { own -= name }
     override suspend fun suits(frame: Frame) = "Brass"
+    override suspend fun suggest(frame: Frame) = io.github.zyvrae.aicam.engine.finish.suggest(io.github.zyvrae.aicam.engine.finish.Sight(.4f, .7f, .3f, .1f, .5f, .1f, false, false))
+    override suspend fun keepLook(edit: Edit) = "My Look".also { own += it }
     override suspend fun gentle(frame: Frame) = "Brass"
     /** Real Looks on the photo, so that the picker can be judged by eye. */
     override suspend fun tries(frame: Frame): io.github.zyvrae.aicam.engine.Tries? {

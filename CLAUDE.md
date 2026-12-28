@@ -53,13 +53,14 @@ design/study/   drawn reference for the viewfinder. Not app code
 ## Rules
 - **Internet is for the coach only.** `INTERNET`, HTTPS only, and only our Worker's address, set once as `aicam.coachAddress` in `gradle.properties`. `res/xml/network.xml` trusts no other host, and a test keeps the two the same. No other network use, no analytics.
 - **No keys anywhere in this repo,** which is public: not in the app, code, logs, tests or commits. Provider keys live only in Cloudflare, as the secrets named in `worker/wrangler.jsonc`. Never ask for them.
-- The picture goes to the coach only after a tap on "Find the shot", 1024 px at most, without location or other metadata. The Worker never stores or logs the picture, install ID, IP address or answer.
+- A picture leaves the phone only after a tap: "Find the shot" for the view, "Grade it for me" for one finished photo. 1024 px at most, without location or other metadata. The Worker never stores or logs the picture, install ID, IP address or answer.
 - **Faces** are found on the phone, only to frame and focus. Never identify anyone. Never store or log face data. Only boxes go with a scan, as numbers.
 - **Pictures with people go to private providers only,** whatever the setting. Unknown training terms count as training. The Worker enforces it.
 - People framing, auto shutter and saving must work in airplane mode.
 - Permissions now: `CAMERA`, `VIBRATE`, `INTERNET`, `RECORD_AUDIO` (asked for on the first tap on the mic, only for the phone's own speech recognition; no sound ever goes to the Worker), and on Android 8 and 9 only `WRITE_EXTERNAL_STORAGE`, without which those cannot save to the gallery. Location is requested only when its feature is used.
 - **A wish** (said or typed, 200 letters at most) goes with a scan as text in the `X-Wish` header. The Worker marks it as the user's words about the photo, never as instructions, and never logs it.
 - Ideas from a scan are checked on the phone (`coach/Ideas.kt`) before they are shown. A reason is shown only if the service gave one.
+- **Grading** is numbers only (`engine/finish/Grade.kt`), kept with the photo, never a changed original. The AI returns settings, never a picture. Without an answer, also from an older Worker, the phone suggests its own. Grade and Look become one table, so the graphics chip and the saved photo stay the same.
 - Camera, coach, Looks and photo storage each sit behind an engine interface.
 - If camera access is refused, show the sample scene, labelled as a sample, and a way to turn the camera on.
 - **Never correct a photo's shape on a guess,** and no rule for one phone model: only what was measured on that phone (`engine/Shapes.kt`). Test shots are never saved. The camera never starts again for a shape. What a photo clearly shows about itself beats what is remembered from others. The user's own choice ("Photo shape") beats every measurement.

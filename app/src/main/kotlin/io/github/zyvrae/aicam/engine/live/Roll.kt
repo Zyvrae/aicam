@@ -13,6 +13,8 @@ import io.github.zyvrae.aicam.engine.More
 import io.github.zyvrae.aicam.engine.Note
 import io.github.zyvrae.aicam.engine.Shape
 import io.github.zyvrae.aicam.engine.Times
+import io.github.zyvrae.aicam.engine.finish.Area
+import io.github.zyvrae.aicam.engine.finish.Grade
 import io.github.zyvrae.aicam.engine.finish.Done
 import io.github.zyvrae.aicam.engine.finish.Edit
 import io.github.zyvrae.aicam.engine.finish.Finish
@@ -279,9 +281,11 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
     }
     private val sights = object : LinkedHashMap<String, Sight>(16, .75f, true) { override fun removeEldestEntry(eldest: Map.Entry<String, Sight>) = size > 12 }
 
+    suspend fun sight(frame: Frame): Sight? = synchronized(sights) { sights[frame.id] } ?: run { synchronized(judged) { judged.remove(frame.id) }; judge(frame.id); synchronized(sights) { sights[frame.id] } }
+
     /** Looks that suit a photo, best first. */
     suspend fun suits(frame: Frame): List<String> {
-        val sight = synchronized(sights) { sights[frame.id] } ?: run { synchronized(judged) { judged.remove(frame.id) }; judge(frame.id); synchronized(sights) { sights[frame.id] } } ?: return emptyList()
+        val sight = sight(frame) ?: return emptyList()
         return LookBook.forPhoto(sight, Scene.of(frame.note.scene), Mood.of(frame.note.mood), table)
     }
 
@@ -355,8 +359,10 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
             return if (k >= 1) b else Bitmap.createScaledBitmap(b, (b.width * k).toInt().coerceAtLeast(1), (b.height * k).toInt().coerceAtLeast(1), true)
         }
 
-        private fun write(e: Edit) = JSONObject().put("on", e.on).put("auto", e.auto.toDouble()).put("strength", e.strength.toDouble()).putOpt("look", e.look)
-        private fun edit(o: JSONObject) = Edit(o.getBoolean("on"), o.getDouble("auto").toFloat(), o.text("look"), o.getDouble("strength").toFloat())
+        private fun write(e: Edit) = JSONObject().put("on", e.on).put("auto", e.auto.toDouble()).put("strength", e.strength.toDouble()).putOpt("look", e.look).putOpt("grade", e.grade?.toString())
+            .putOpt("areas", e.areas.takeIf { it.isNotEmpty() }?.let { all -> org.json.JSONArray(all.map { a -> JSONObject().put("kind", a.kind.name).put("grade", a.grade.toString()).put("size", a.size.toDouble()).put("strokes", org.json.JSONArray(a.strokes.map { it.joinToString(" ") })) }) })
+        private fun edit(o: JSONObject) = Edit(o.getBoolean("on"), o.getDouble("auto").toFloat(), o.text("look"), o.getDouble("strength").toFloat(), o.optString("grade").takeIf { it.isNotEmpty() }?.let(Grade::of),
+            o.optJSONArray("areas")?.let { l -> (0 until l.length()).mapNotNull { i -> l.optJSONObject(i)?.let { a -> val s = a.optJSONArray("strokes"); Area.Kind.entries.find { it.name == a.optString("kind") }?.let { k -> Area(k, Grade.of(a.optString("grade")) ?: Grade(), (0 until (s?.length() ?: 0)).map { n -> s!!.optString(n).split(' ').mapNotNull(String::toFloatOrNull) }, a.optDouble("size", .12).toFloat()) } } } }.orEmpty())
         private fun JSONObject.text(name: String) = if (isNull(name)) null else getString(name)
         private fun pairs(l: List<Pair<String, Any>>) = JSONArray().apply { l.forEach { (a, b) -> put(JSONArray().put(a).put(b)) } }
         private fun JSONObject.pairs(name: String) = optJSONArray(name)?.let { a -> (0 until a.length()).map { a.getJSONArray(it) } }.orEmpty()

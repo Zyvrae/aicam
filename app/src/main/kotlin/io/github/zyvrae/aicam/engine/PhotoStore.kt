@@ -90,6 +90,10 @@ interface PhotoStore {
     /** Reads a `.cube` file. Gives the name of the new Look, or else why it cannot be used. */
     suspend fun bringLook(file: Uri): Pair<String?, String?> = null to "This does not work here."
     suspend fun removeLook(name: String) {}
+    /** Keeps the grade and Look of [edit] as one of the user's own Looks. Gives its name. */
+    suspend fun keepLook(edit: Edit): String? = null
+    /** Grades this phone suggests for a photo by itself. */
+    suspend fun suggest(frame: Frame): List<io.github.zyvrae.aicam.engine.finish.Suggestion> = emptyList()
     /** For choosing a Look. Null if the photo cannot be read. */
     suspend fun tries(frame: Frame): Tries? = null
     /** The Look that suits a photo best. */

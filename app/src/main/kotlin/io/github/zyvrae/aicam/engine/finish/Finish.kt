@@ -10,7 +10,19 @@ import kotlin.math.pow
 import kotlin.math.sqrt
 
 /** A colour table with [side] points for each of red, green and blue. Red changes fastest. */
-class Cube(val side: Int, val values: FloatArray)
+class Cube(val side: Int, val values: FloatArray) {
+    /** Moves one colour, 0 to 1 each, by [much] of this table. */
+    fun through(c: FloatArray, much: Float) {
+        val m = side - 1
+        val x = min((c[0] * m).toInt(), m - 1); val y = min((c[1] * m).toInt(), m - 1); val z = min((c[2] * m).toInt(), m - 1)
+        val fx = c[0] * m - x; val fy = c[1] * m - y; val fz = c[2] * m - z
+        for (k in 0..2) {
+            var v = 0f
+            for (i in 0..7) { val a = i and 1; val b = i shr 1 and 1; val d = i shr 2; v += values[(((z + d) * side + y + b) * side + x + a) * 3 + k] * (if (a == 1) fx else 1 - fx) * (if (b == 1) fy else 1 - fy) * (if (d == 1) fz else 1 - fz) }
+            c[k] += (v - c[k]) * much
+        }
+    }
+}
 
 /** Our 50 Looks as colour tables, made by `scripts/looks.py`. The order is the file's, and the same as [LookBook.Names]. */
 class Looks(file: ByteArray) {
@@ -29,7 +41,10 @@ class Looks(file: ByteArray) {
 }
 
 /** What the user chose for a photo. [auto] and [strength] go from 0 to 1. */
-data class Edit(val on: Boolean = true, val auto: Float = 1f, val look: String? = null, val strength: Float = .6f)
+data class Edit(val on: Boolean = true, val auto: Float = 1f, val look: String? = null, val strength: Float = .6f,
+    /** The user's own light and colour for the whole photo, and for parts of it. */
+    val grade: Grade? = null, val areas: List<Area> = emptyList(),
+)
 
 /** How much of each step a photo gets, decided from the photo itself. */
 class Recipe internal constructor(
@@ -70,6 +85,8 @@ class Recipe internal constructor(
         if (abs(shift) >= 1) add((if (shift > 0) "Warmer" else "Cooler") to "${abs(shift).toInt()}%")
         part("Contrast", contrast + black)
         part("Colour", colour)
+        edit.areas.filter { it.works }.forEach { a -> a.grade.told().forEach { (n, v) -> add("${a.kind.title}, ${n.lowercase()}" to v) } }
+        edit.grade?.told()?.let(::addAll)
         if (edit.look != null && edit.strength > 0) add("Look, ${edit.look}" to "${(edit.strength * 100).toInt()}%")
         part("Sharper", sharpen)
     }
@@ -232,7 +249,39 @@ object Finish {
     fun apply(p: Pixels, r: Recipe, edit: Edit, look: Cube?) {
         if (!edit.on) return
         before(p, r, edit)
-        look(p, look, edit.strength, r.edges(edit))
+        areas(p, edit.areas)
+        val (cube, much) = tone(edit, look)
+        look(p, cube, much, r.edges(edit))
+    }
+
+    /** The grade and the Look as one table, and how much of it. */
+    fun tone(edit: Edit, look: Cube?): Pair<Cube?, Float> {
+        val grade = edit.grade?.takeIf { !it.none } ?: return look to edit.strength
+        return grade.cube(look, edit.strength) to 1f
+    }
+
+    /** Parts of the photo with a grade of their own, in place. */
+    fun areas(p: Pixels, areas: List<Area>, alive: () -> Boolean = { true }) {
+        val w = p.width; val h = p.height
+        for (a in areas) if (a.works) {
+            val mask = a.mask(w, h); val cube = a.grade.cube()
+            inStrips(p, 128, 0, alive) { top, rows, _, src ->
+                val c = FloatArray(3)
+                for (j in 0 until rows) {
+                    val v = ((top + j + .5f) / h * mask.h - .5f).coerceIn(0f, mask.h - 1f); val v0 = v.toInt(); val v1 = min(v0 + 1, mask.h - 1); val fv = v - v0
+                    for (x in 0 until w) {
+                        val u = ((x + .5f) / w * mask.w - .5f).coerceIn(0f, mask.w - 1f); val u0 = u.toInt(); val u1 = min(u0 + 1, mask.w - 1); val fu = u - u0
+                        val much = (mask.v[v0 * mask.w + u0] * (1 - fu) + mask.v[v0 * mask.w + u1] * fu) * (1 - fv) + (mask.v[v1 * mask.w + u0] * (1 - fu) + mask.v[v1 * mask.w + u1] * fu) * fv
+                        if (much < .002f) continue
+                        val i = j * w + x; val s = src[i]
+                        c[0] = (s shr 16 and 255) / 255f; c[1] = (s shr 8 and 255) / 255f; c[2] = (s and 255) / 255f
+                        cube.through(c, much)
+                        src[i] = colour(c[0], c[1], c[2], dither(x, top + j, 0x2f3b1d))
+                    }
+                }
+                src
+            }
+        }
     }
 
     /** Noise, light and colour. The result does not depend on the Look, so it is kept while Looks are tried. */
