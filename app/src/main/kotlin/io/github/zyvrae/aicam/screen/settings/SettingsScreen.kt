@@ -71,7 +71,7 @@ fun SettingsScreen(state: FinderState) {
             }
             Block {
                 Words("Save photos", Type.Selected, align = TextAlign.Start)
-                Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+                androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
                     Chip("Ask me", !state.saveAll, { state.chooseSaveAll(false) })
                     Chip("Automatically", state.saveAll, { state.chooseSaveAll(true) })
                 }

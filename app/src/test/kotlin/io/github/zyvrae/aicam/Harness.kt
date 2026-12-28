@@ -109,8 +109,8 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
         shots++
         if (takes > 0) kotlinx.coroutines.delay(takes)
         if (broken) return null
-        val w = (picture.width / lastZoom).roundToInt()
-        val h = (picture.height / lastZoom).roundToInt()
+        val w = (picture.width / lastZoom.coerceAtLeast(1f)).roundToInt()
+        val h = (picture.height / lastZoom.coerceAtLeast(1f)).roundToInt()
         val raw = Bitmap.createBitmap(picture, (picture.width - w) / 2, (picture.height - h) / 2, w, h, Matrix().apply { postRotate(-turn.toFloat()) }, false)
         val from = if (squeezes == null) null else source!!
         if (from == null || !squeezed) return film(raw, from, w, h)
@@ -155,6 +155,7 @@ class StillCamera(scene: SampleScene = SampleScene.Market, override var capabili
 class StillStore : PhotoStore {
     val photos = linkedMapOf<Saved, Bitmap>()
     val films = linkedMapOf<String, Pair<Film, Float>>()
+    private var given = 0
     val kept = linkedMapOf<String, Frame>()
     var full = false
     /** The app's own storage is full too. */
@@ -162,7 +163,7 @@ class StillStore : PhotoStore {
     var changes = 0
     override suspend fun keep(film: Film, aspect: Float, edit: Edit, note: Note): KeepResult {
         if (stuffed) return NoKeep(NotSaved.NoRoom)
-        val f = Frame("${films.size + 1}", edit, note)
+        val f = Frame("${++given}", edit, note)
         films[f.id] = film to aspect; kept[f.id] = f
         return Keep(f)
     }
