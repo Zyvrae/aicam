@@ -110,6 +110,9 @@ class RingSpec(
         /** 0 to 100 percent, in steps of 5. */
         fun percent(name: String, home: Int) = RingSpec(name, "%", 0..20, home / 5, mapOf(0 to "0", 10 to "50", 20 to "100"), { "${(it * 5).roundToInt()}" }, { it / 20 })
 
+        /** -100 to 100, in steps of 5. */
+        fun signed(name: String, home: Int) = RingSpec(name, "", -20..20, home.coerceIn(-20, 20), mapOf(-20 to "-100", -10 to "-50", 0 to "0", 10 to "50", 20 to "100"), { "${(it * 5).roundToInt()}" }, { it / 20 })
+
         /** Auto first, then one detent per entry of [labels]. Every [printed]th one is written under the scale. */
         fun choices(name: String, unit: String, labels: List<String>, printed: Int, icons: List<Icon>? = null): RingSpec {
             val all = listOf(Auto) + labels

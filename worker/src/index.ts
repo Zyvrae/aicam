@@ -24,7 +24,7 @@ const secretOf = (env: Env) => (name: string) => {
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     const { pathname } = new URL(request.url);
-    if (pathname === "/v1/scan") {
+    if (pathname === "/v1/scan" || pathname === "/v1/grade") {
       if (request.method !== "POST") return new Response("Use POST", { status: 405, headers: { allow: "POST" } });
       const allowance = (key: string) => env.ALLOWANCE.get(env.ALLOWANCE.idFromName(key));
       const shared = () => allowance("services");
@@ -43,7 +43,7 @@ export default {
         take: (key) => allowance(key).take(Number(env.DAILY_SCANS)),
         giveBack: (key) => ctx.waitUntil(allowance(key).giveBack()),
         log: (line) => console.log(line),
-      });
+      }, pathname === "/v1/grade");
     }
     if (pathname === "/try" && request.method === "GET") return tryPage(env);
     return new Response("Not found", { status: 404 });

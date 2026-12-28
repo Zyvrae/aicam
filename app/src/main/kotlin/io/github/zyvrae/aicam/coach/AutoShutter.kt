@@ -34,26 +34,3 @@ class AutoShutter(private val fillMs: Long = 1_000, private val calmMs: Long = 3
 
     private fun stop() { calmSince = -1; fillSince = -1; bestAt = -1; best = 0; progress = 0f }
 }
-
-/** Which photo of a burst to keep: everyone in it, most eyes open, then the sharpest faces. One list of faces per photo. */
-fun bestOf(photos: List<List<Face>>): Int {
-    val most = photos.maxOfOrNull { it.size } ?: return 0
-    if (most == 0) return 0
-    // The same person sits at nearly the same place in every photo of a burst.
-    val people = photos.first { it.size == most }
-    fun same(photo: List<Face>, person: Face) = photo.filter { abs2(it, person) < person.height * person.height }.minByOrNull { abs2(it, person) }
-    val open = people.map { p -> photos.maxOf { same(it, p)?.open ?: 0f } }
-    val sharp = people.map { p -> photos.maxOf { same(it, p)?.sharp ?: 0f } }
-    val scores = photos.map { photo ->
-        people.indices.sumOf { i ->
-            val f = same(photo, people[i]) ?: return@sumOf -1.0
-            val eyes = if (open[i] <= 0f) 1f else (f.open / open[i]).coerceIn(0f, 1f)
-            val clear = if (sharp[i] <= 0f) 1f else (f.sharp / sharp[i]).coerceIn(0f, 1f)
-            (if (eyes >= .75f) 1.0 else eyes * .5) + clear * .5
-        }
-    }
-    // The first one on a tie: it is nearest to the moment.
-    return scores.indices.maxBy { scores[it] }
-}
-
-private fun abs2(a: Face, b: Face) = (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)

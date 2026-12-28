@@ -10,7 +10,19 @@ import kotlin.math.pow
 import kotlin.math.sqrt
 
 /** A colour table with [side] points for each of red, green and blue. Red changes fastest. */
-class Cube(val side: Int, val values: FloatArray)
+class Cube(val side: Int, val values: FloatArray) {
+    /** Moves one colour, 0 to 1 each, by [much] of this table. */
+    fun through(c: FloatArray, much: Float) {
+        val m = side - 1
+        val x = min((c[0] * m).toInt(), m - 1); val y = min((c[1] * m).toInt(), m - 1); val z = min((c[2] * m).toInt(), m - 1)
+        val fx = c[0] * m - x; val fy = c[1] * m - y; val fz = c[2] * m - z
+        for (k in 0..2) {
+            var v = 0f
+            for (i in 0..7) { val a = i and 1; val b = i shr 1 and 1; val d = i shr 2; v += values[(((z + d) * side + y + b) * side + x + a) * 3 + k] * (if (a == 1) fx else 1 - fx) * (if (b == 1) fy else 1 - fy) * (if (d == 1) fz else 1 - fz) }
+            c[k] += (v - c[k]) * much
+        }
+    }
+}
 
 /** Our 50 Looks as colour tables, made by `scripts/looks.py`. The order is the file's, and the same as [LookBook.Names]. */
 class Looks(file: ByteArray) {
@@ -29,7 +41,10 @@ class Looks(file: ByteArray) {
 }
 
 /** What the user chose for a photo. [auto] and [strength] go from 0 to 1. */
-data class Edit(val on: Boolean = true, val auto: Float = 1f, val look: String? = null, val strength: Float = .6f)
+data class Edit(val on: Boolean = true, val auto: Float = 1f, val look: String? = null, val strength: Float = .6f,
+    /** The user's own light and colour for the whole photo, and for parts of it. */
+    val grade: Grade? = null, val areas: List<Area> = emptyList(),
+)
 
 /** How much of each step a photo gets, decided from the photo itself. */
 class Recipe internal constructor(
@@ -47,12 +62,16 @@ class Recipe internal constructor(
     val black: Float,
     val contrast: Float, val colour: Float, val sharpen: Float,
     internal val base: Base,
+    /** It was cleaned before, all scales of grain at once. Then nothing is softened here, and only what stands well out of the last grain is an edge. */
+    private val clean: Boolean = false,
+    /** Fireworks: nothing may be softened, sharpened or lifted. */
+    private val sparks: Boolean = false,
 ) {
     /** The same decisions for the same photo in another size, where grain and edges are not the same. */
-    fun with(grain: Float, crisp: Float) = Finish.noise(grain).let { n -> Recipe(grain, n, exposure, shadows, highlights, red, blue, black, contrast, colour, Finish.sharpen(crisp, n), base) }
+    fun with(grain: Float, crisp: Float, clean: Boolean = false, strain: Float = 0f) = if (sparks) this else Finish.noise(grain).let { n -> Recipe(grain, if (clean) 0f else n, exposure, shadows, highlights, red, blue, black, contrast, colour, Finish.sharpen(crisp, n) * Finish.calm(strain), base, clean) }
 
     /** How much edges are sharpened, and which differences are too small to be edges. */
-    fun edges(edit: Edit) = Edges(sharpen * edit.auto.coerceIn(0f, 1f), maxOf(grain, .6f) / 255f * (1.1f - .6f * noise * edit.auto.coerceIn(0f, 1f)))
+    fun edges(edit: Edit) = Edges(sharpen * edit.auto.coerceIn(0f, 1f), maxOf(grain, .6f) / 255f * if (clean) 2f else 1.1f - .6f * noise * edit.auto.coerceIn(0f, 1f))
 
     /** Every step that really changes the photo, in the order it is done, in plain words. */
     fun told(edit: Edit): List<Pair<String, String>> = if (!edit.on) emptyList() else buildList {
@@ -66,6 +85,8 @@ class Recipe internal constructor(
         if (abs(shift) >= 1) add((if (shift > 0) "Warmer" else "Cooler") to "${abs(shift).toInt()}%")
         part("Contrast", contrast + black)
         part("Colour", colour)
+        edit.areas.filter { it.works }.forEach { a -> a.grade.told().forEach { (n, v) -> add("${a.kind.title}, ${n.lowercase()}" to v) } }
+        edit.grade?.told()?.let(::addAll)
         if (edit.look != null && edit.strength > 0) add("Look, ${edit.look}" to "${(edit.strength * 100).toInt()}%")
         part("Sharper", sharpen)
     }
@@ -111,9 +132,10 @@ object Finish {
 
     /**
      * Looks at a photo and decides. [small] is a copy of about 400 pixels, [grain] and [crisp] come from [texture] of the photo in
-     * the size it is finished in. [faces] is how bright each face is, 0 to 1.
+     * the size it is finished in. [faces] is how bright each face is, 0 to 1. [left] is the grain that cleaning could not take out: lifting
+     * dark parts would bring it up again.
      */
-    fun study(small: Pixels, grain: Float, crisp: Float, faces: List<Float> = emptyList()): Recipe {
+    fun study(small: Pixels, grain: Float, crisp: Float, faces: List<Float> = emptyList(), left: Float = 0f, strain: Float = 0f): Recipe {
         val w = small.width; val h = small.height; val n = w * h
         val all = IntArray(n).also { small.read(0, h, it) }
         val y = FloatArray(n) { luma(all[it]) / 255f }
@@ -136,7 +158,10 @@ object Finish {
         // Faces decide where they are: lit ones are not washed out, and a pale wall behind them does not darken them.
         if (people) ev = if (ev > 0) min(ev, max(0f, (.62f - face) * 2f)) else if (face > .72f) max(ev, -.25f) else 0f
 
-        val shadows = if (night) .18f else if (against) .6f else (dark * 1.5f - .08f).coerceIn(0f, .55f)
+        // Lifting the dark lifts its grain too, even what was cleaned. So only as far as the photos taken together can carry.
+        val room = if (strain <= Carries) 1f else (Carries / strain).coerceAtLeast(.3f)
+        if (ev > 0) ev *= room
+        val shadows = room * if (night) .18f else if (against) .6f else (dark * 1.5f - .08f).coerceIn(0f, .55f) * (1 - .5f * noise(left))
         val highlights = ((bright - white * .6f) * 2.2f).coerceIn(0f, .6f)
         val black = if (night) 0f else ((p1 - .035f) * .8f).coerceIn(0f, .07f)
         val spread = p95 - p5
@@ -164,6 +189,17 @@ object Finish {
         return Recipe(grain, noise, ev, shadows, highlights, red, blue, black, contrast, colour, sharpen(crisp, noise), base(y, w, h))
     }
 
+    /** For fireworks: the sky black, the colours strong, and every spark as it was. */
+    fun sparks(small: Pixels): Recipe {
+        val all = IntArray(small.width * small.height).also { small.read(0, small.height, it) }
+        val sky = FloatArray(all.size) { luma(all[it]) / 255f }.apply { sort() }[all.size / 2]
+        return Recipe(0f, 0f, 0f, 0f, 0f, 1f, 1f, (sky * 1.1f).coerceIn(.01f, .09f), .06f, .16f, 0f, study(small, 0f, 0f).base, clean = true, sparks = true)
+    }
+
+    /** Grain of one photo by the root of how many were merged, in steps of 255, that may be brightened as much as the scene asks for. */
+    private const val Carries = .9f
+    /** Where much grain was cleaned away, its last traces must not be drawn as edges. */
+    internal fun calm(strain: Float) = (1 - (strain - Carries) / 2.5f).coerceIn(.3f, 1f)
     internal fun noise(grain: Float) = ((grain - 1.3f) / 4.5f).coerceIn(0f, 1f)
     internal fun sharpen(crisp: Float, noise: Float) = (.62f * (1 - (crisp - .16f) / .3f).coerceIn(.15f, 1f) * (1 - noise * .8f)).coerceIn(0f, .62f)
 
@@ -213,7 +249,39 @@ object Finish {
     fun apply(p: Pixels, r: Recipe, edit: Edit, look: Cube?) {
         if (!edit.on) return
         before(p, r, edit)
-        look(p, look, edit.strength, r.edges(edit))
+        areas(p, edit.areas)
+        val (cube, much) = tone(edit, look)
+        look(p, cube, much, r.edges(edit))
+    }
+
+    /** The grade and the Look as one table, and how much of it. */
+    fun tone(edit: Edit, look: Cube?): Pair<Cube?, Float> {
+        val grade = edit.grade?.takeIf { !it.none } ?: return look to edit.strength
+        return grade.cube(look, edit.strength) to 1f
+    }
+
+    /** Parts of the photo with a grade of their own, in place. */
+    fun areas(p: Pixels, areas: List<Area>, alive: () -> Boolean = { true }) {
+        val w = p.width; val h = p.height
+        for (a in areas) if (a.works) {
+            val mask = a.mask(w, h); val cube = a.grade.cube()
+            inStrips(p, 128, 0, alive) { top, rows, _, src ->
+                val c = FloatArray(3)
+                for (j in 0 until rows) {
+                    val v = ((top + j + .5f) / h * mask.h - .5f).coerceIn(0f, mask.h - 1f); val v0 = v.toInt(); val v1 = min(v0 + 1, mask.h - 1); val fv = v - v0
+                    for (x in 0 until w) {
+                        val u = ((x + .5f) / w * mask.w - .5f).coerceIn(0f, mask.w - 1f); val u0 = u.toInt(); val u1 = min(u0 + 1, mask.w - 1); val fu = u - u0
+                        val much = (mask.v[v0 * mask.w + u0] * (1 - fu) + mask.v[v0 * mask.w + u1] * fu) * (1 - fv) + (mask.v[v1 * mask.w + u0] * (1 - fu) + mask.v[v1 * mask.w + u1] * fu) * fv
+                        if (much < .002f) continue
+                        val i = j * w + x; val s = src[i]
+                        c[0] = (s shr 16 and 255) / 255f; c[1] = (s shr 8 and 255) / 255f; c[2] = (s and 255) / 255f
+                        cube.through(c, much)
+                        src[i] = colour(c[0], c[1], c[2], dither(x, top + j, 0x2f3b1d))
+                    }
+                }
+                src
+            }
+        }
     }
 
     /** Noise, light and colour. The result does not depend on the Look, so it is kept while Looks are tried. */

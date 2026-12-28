@@ -15,11 +15,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -98,9 +103,11 @@ fun GalleryScreen(state: FinderState) {
     val page = pager.settledPage.coerceIn(0, count - 1)
     val now = item(page)
     var panel by remember { mutableStateOf<Panel?>(null) }
+    val tool = remember(now?.frame?.id) { Grading() }
     var menu by remember { mutableStateOf(false) }
     var why by remember { mutableStateOf(false) }
-    DisposableEffect(state) { onDispose(state::rest) }
+    DisposableEffect(state) { onDispose { state.rest(); state.looking = null } }
+    LaunchedEffect(now?.frame?.id) { state.looking = now?.frame?.id }
     BackHandler { if (why) why = false else if (menu) menu = false else state.viewing = false }
     LaunchedEffect(pager.currentPage) { menu = false; why = false }
     val scope = rememberCoroutineScope()
@@ -117,18 +124,18 @@ fun GalleryScreen(state: FinderState) {
                 Words(if (now != null && now.saved == null) "Not saved yet" else if (count > 1) "${page + 1} of $count" else "Last photo", Type.Label, Modifier.weight(1f))
                 if (now?.frame != null) RoundButton(Icon.More, "More about this photo", { menu = !menu }) else Spacer(Modifier.size(48.dp))
             }
-            if (panel != Panel.Look) if (state.waiting.size > 1 || state.waiting.isNotEmpty() && now?.saved != null) WaitingRow(state, now?.frame?.id) { id -> scope.launch { pager.animateScrollToPage(items.indexOfFirst { it.frame?.id == id }.coerceAtLeast(0)) } }
+            if (panel != Panel.Look && panel != Panel.Grade) if (state.waiting.size > 1 || state.waiting.isNotEmpty() && now?.saved != null) WaitingRow(state, now?.frame?.id) { id -> scope.launch { pager.animateScrollToPage(items.indexOfFirst { it.frame?.id == id }.coerceAtLeast(0)) } }
         }
         val photo: @Composable (Modifier) -> Unit = { m ->
             HorizontalPager(pager, m, pageSpacing = 12.dp, key = { item(it)?.key ?: "new" }) { i ->
                 val it = item(i)
-                if (it == null) { if (loose != null) Loose(loose) } else Picture(it, state, pager.settledPage == i)
+                if (it == null) { if (loose != null) Loose(loose) } else Picture(it, state, pager.settledPage == i, tool.takeIf { panel == Panel.Grade && pager.settledPage == i })
             }
         }
         val foot: @Composable () -> Unit = {
-            if (now?.frame != null) Finishing(state, now.frame, panel) { panel = it }
+            if (now?.frame != null) Finishing(state, now.frame, panel, tool, if (wide) null else maxHeight * .52f) { panel = it }
             // Choosing a Look needs the room. The photo matters more than its buttons then.
-            if (!(low && panel == Panel.Look && now?.frame != null)) Actions(state, now, loose, page)
+            if (!(low && panel == Panel.Look && now?.frame != null) && !(!wide && panel == Panel.Grade && now?.frame != null)) Actions(state, now, loose, page)
         }
         if (wide) Row(Modifier.fillMaxSize(), Arrangement.spacedBy(12.dp)) {
             photo(Modifier.weight(1f).fillMaxHeight())
@@ -139,11 +146,11 @@ fun GalleryScreen(state: FinderState) {
             foot()
         }
         if (menu && now?.frame != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 52.dp)) { Chip("Why this photo", true, { menu = false; why = true }) }
-        if (why && now?.frame != null) WhyCard(now.frame, if (wide) Modifier.align(Alignment.BottomEnd).width(side) else Modifier.align(Alignment.BottomCenter)) { why = false }
+        if (why && now?.frame != null) WhyCard(state, now.frame, if (wide) Modifier.align(Alignment.BottomEnd).width(side) else Modifier.align(Alignment.BottomCenter)) { why = false }
     }
 }
 
-private enum class Panel { Auto, Look }
+private enum class Panel { Auto, Look, Grade }
 
 /** Small pictures of everything that waits. */
 @Composable
@@ -152,7 +159,7 @@ private fun WaitingRow(state: FinderState, chosen: String?, onChoose: (String) -
     LazyRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (chosen == null || state.waiting.none { it.id == chosen }) item { Words("Not saved yet", Type.Label, Modifier.padding(horizontal = 6.dp), Ink.Muted) }
         items(state.waiting, { it.id }) { f ->
-            val picture by produceState<ImageBitmap?>(null, f.id) { value = state.original(f, 160)?.asImageBitmap() }
+            val picture by produceState<ImageBitmap?>(null, f.id, f.note.shape?.stretch) { value = state.original(f, 160)?.asImageBitmap() }
             Press("Photo that is not saved yet", { onChoose(f.id) }) {
                 Box(Modifier.size(52.dp).clip(shape).background(Ink.Surface).border(if (f.id == chosen) 2.dp else 0.dp, if (f.id == chosen) Ink.White else Ink.Surface, shape)) {
                     picture?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = if (f.id == chosen) 1f else .5f) }
@@ -173,31 +180,41 @@ private fun Loose(shot: Shot) = Box(Modifier.fillMaxSize(), Alignment.Center) {
 }
 
 @Composable
-private fun Picture(item: Item, state: FinderState, active: Boolean) {
+private fun Picture(item: Item, state: FinderState, active: Boolean, tool: Grading? = null) {
     val closer = remember { Closer() }
     var held by remember { mutableStateOf(false) }
     // Three states: being read, read, and gone. A new finish replaces the old one only when it is there.
     val latest by rememberUpdatedState(item)
     var drawnBy by remember { mutableStateOf("") }
+    // The photo as it came from the camera goes over softly into the merged and cleaned one.
+    var raw by remember { mutableStateOf(false) }
+    var older by remember { mutableStateOf<ImageBitmap?>(null) }
+    val fade = remember(older) { Animatable(1f) }
+    LaunchedEffect(older) { if (older != null) { fade.animateTo(0f, tween(450)); older = null } }
     // A new save writes the same picture again, so only a photo without its original depends on it.
     val full by produceState<Result<ImageBitmap?>?>(null, item.frame?.id ?: item.saved, closer.near) {
         // Every pixel the screen can use, once someone looks closely.
         val side = if (closer.near) 2400 else 1080
         if (latest.frame == null) value = Result.success(latest.saved?.let { state.open(it, side) }?.asImageBitmap())
-        else snapshotFlow { latest.frame?.edit }.collectLatest { edit ->
-            val frame = latest.frame?.copy(edit = edit ?: return@collectLatest) ?: return@collectLatest
+        else snapshotFlow { latest.frame?.let { Triple(it.edit, it.raw, it.note.shape?.stretch) } }.collectLatest { now ->
+            val frame = latest.frame?.copy(edit = now?.first ?: return@collectLatest) ?: return@collectLatest
             var some = false
-            state.show(frame, side) { value = Result.success(it.picture.asImageBitmap()); drawnBy = it.by; some = true }
+            state.show(frame, side) { if (raw && !frame.raw) older = value?.getOrNull(); raw = frame.raw; value = Result.success(it.picture.asImageBitmap()); drawnBy = it.by; some = true }
             if (!some && value == null) value = Result.success(null)
         }
     }
-    val untouched by produceState<ImageBitmap?>(null, item.frame?.id, held) { if (held && value == null) value = item.frame?.let { state.original(it) }?.asImageBitmap() }
+    val untouched by produceState<ImageBitmap?>(null, item.frame?.id, held, item.frame?.note?.shape?.stretch) { if (held) value = item.frame?.let { state.original(it) }?.asImageBitmap() }
     // It is on the glass when the frame after the one that draws it begins.
     LaunchedEffect(full) { if (drawnBy != "") { withFrameNanos { }; withFrameNanos { }; state.seen(drawnBy) } }
     val picture = full?.getOrNull()
     Box(Modifier.fillMaxSize(), Alignment.Center) {
         if (picture != null) {
             ZoomPicture(untouched.takeIf { held } ?: picture, "Photo", closer, active, onHold = if (item.frame != null) ({ held = it }) else null)
+            older?.let { o -> if (!held) Image(o, null, Modifier.fillMaxSize().clipToBounds().graphicsLayer { alpha = fade.value; scaleX = closer.scale; scaleY = closer.scale; translationX = closer.move.x; translationY = closer.move.y }, contentScale = ContentScale.Fit) }
+            val frame = item.frame; val part = tool?.part
+            if (tool != null && part != null && frame != null) PartTouch(tool, part, tool.area(frame.edit, part), androidx.compose.ui.geometry.Size(picture.width.toFloat(), picture.height.toFloat()), closer) { a ->
+                tool.remember(frame.edit, ""); state.change(frame, tool.with(frame.edit, a))
+            }
             if (held && untouched != null) Words("Original", Type.Label, Modifier.align(Alignment.TopCenter).padding(10.dp).background(Color(0xCC000000), CircleShape).padding(horizontal = 14.dp, vertical = 8.dp))
         } else Words(if (full == null) "Finishing" else "This photo can't be opened. It may have been deleted.", Type.Body, Modifier.padding(24.dp), Ink.Muted)
     }
@@ -205,7 +222,7 @@ private fun Picture(item: Item, state: FinderState, active: Boolean) {
 
 /** How strongly the photo is finished, and with which Look. */
 @Composable
-private fun Finishing(state: FinderState, frame: Frame, open: Panel?, onOpen: (Panel?) -> Unit) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
+private fun Finishing(state: FinderState, frame: Frame, open: Panel?, tool: Grading, most: androidx.compose.ui.unit.Dp?, onOpen: (Panel?) -> Unit) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
     val edit = frame.edit
     val latest by rememberUpdatedState(frame)
     LaunchedEffect(state) { state.findLooks() }
@@ -215,6 +232,7 @@ private fun Finishing(state: FinderState, frame: Frame, open: Panel?, onOpen: (P
             if (edit.look != null) PercentDial("Look", frame.id + edit.look, edit.strength) { state.change(latest, latest.edit.copy(on = true, strength = it)) }
             LookPicker(state, frame) { name -> state.change(latest, latest.edit.copy(on = true, look = name)) }
         }
+        Panel.Grade -> Column(if (most != null) Modifier.heightIn(max = most).verticalScroll(rememberScrollState()) else Modifier) { GradePanel(state, frame, tool) { state.change(latest, it) } }
         null -> Unit
     }
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
@@ -228,6 +246,7 @@ private fun Finishing(state: FinderState, frame: Frame, open: Panel?, onOpen: (P
             }
             if (edit.look in state.ownLooks) { val scope = rememberCoroutineScope(); Chip("Remove this Look", false, { scope.launch { state.removeLook(edit.look) } }) }
         }
+        Chip("Grade", edit.on && open == Panel.Grade, { toggle(Panel.Grade) })
         Chip("Off", !edit.on, { onOpen(null); state.change(frame, edit.copy(on = !edit.on)) })
     }
 }
@@ -265,7 +284,7 @@ private fun Actions(state: FinderState, item: Item?, loose: Shot?, page: Int) {
         if (item == null) { if (loose?.kept == Kept.Failed && state.trouble != null) Chip("Try again", true, state::tryAgain) }
         else if (sure) {
             Chip("Keep", false, { sure = false })
-            Chip("Delete", true, { scope.launch { if (!state.delete(item)) trouble = "The phone would not delete it. Try in your gallery app."; sure = false } })
+            Chip("Delete", true, { sure = false; state.delete(item) })
         } else {
             fun open(intent: Intent) = try { context.startActivity(intent) } catch (e: ActivityNotFoundException) { trouble = "No app on this phone can do that." }
             if (frame != null && !saving && (frame.saved == null || frame.edit != frame.savedEdit)) Chip(if (frame.saved == null) "Save" else "Save again", true, { state.save(frame) })

@@ -20,8 +20,6 @@ class FaceFrame(
 interface FaceEngine {
     /** Faces it is sure of at least [least], 0 to 1. */
     suspend fun find(picture: Bitmap, least: Float = Sure): List<Face>
-    /** Which of these photos of one moment to keep. */
-    suspend fun best(films: List<Film>): Int
 
     companion object {
         const val Sure = .68f

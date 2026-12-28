@@ -16,7 +16,11 @@ import io.github.zyvrae.aicam.engine.CoachEngine
 import io.github.zyvrae.aicam.engine.CoachFrame
 import io.github.zyvrae.aicam.engine.CoachTimeoutMs
 import io.github.zyvrae.aicam.engine.ScanReport
+import io.github.zyvrae.aicam.engine.finish.Grade
+import io.github.zyvrae.aicam.engine.finish.Knob
 import io.github.zyvrae.aicam.engine.finish.Mood
+import io.github.zyvrae.aicam.engine.finish.Suggestion
+import io.github.zyvrae.aicam.engine.finish.Tone
 import io.github.zyvrae.aicam.engine.finish.Scene
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +89,18 @@ class RemoteCoach(private val address: String, private val install: () -> String
             note("unreadable")
             return CoachResult.Failed
         }
+    }
+
+    /** A Worker that does not know this yet answers "Not found", which counts as no answer. */
+    override suspend fun grade(picture: Bitmap, people: Boolean, privateOnly: Boolean): List<Suggestion>? {
+        val start = SystemClock.elapsedRealtime()
+        fun note(answer: String, reply: JSONObject? = null) { last = ScanReport("grade, $answer", reply?.optString("provider")?.ifEmpty { null }, SystemClock.elapsedRealtime() - start, null, "photo", "", reply?.optInt("left", -1)?.takeIf { it >= 0 }) }
+        return try {
+            val jpeg = withContext(Dispatchers.Default) { ByteArrayOutputStream().also { shrink(picture).compress(Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray() }
+            val reply = JSONObject(post(URL("$address/v1/grade?private=${if (privateOnly) 1 else 0}&people=${if (people) 1 else 0}"), jpeg, null))
+            note(reply.optString("result", "unreadable"), reply)
+            readGrades(reply, people)
+        } catch (e: IOException) { note("offline, ${e.javaClass.simpleName}"); null } catch (e: JSONException) { note("unreadable"); null }
     }
 
     private suspend fun post(url: URL, jpeg: ByteArray, wish: String?): String = suspendCancellableCoroutine { wait ->
@@ -167,6 +183,32 @@ internal fun readReply(reply: JSONObject, now: ZonedDateTime): CoachResult = whe
     "limit_reached" -> CoachResult.LimitReached(againWords(reply.optString("again"), now))
     "switched_off" -> CoachResult.SwitchedOff
     else -> CoachResult.Failed
+}
+
+/** Everything is kept within limits again here, tighter with people, so that skin stays skin. */
+internal fun readGrades(reply: JSONObject, people: Boolean): List<Suggestion>? {
+    if (reply.optString("result") != "graded") return null
+    val all = reply.optJSONArray("grades") ?: return null
+    return (0 until minOf(3, all.length())).mapNotNull { i ->
+        val o = all.optJSONObject(i) ?: return@mapNotNull null
+        val name = o.optString("name").trim().take(24).ifEmpty { return@mapNotNull null }
+        fun n(key: String, most: Float = .6f) = (o.optDouble(key, 0.0).takeIf { it.isFinite() } ?: 0.0).toFloat().div(100).coerceIn(-most, most)
+        val tint = if (people) .25f else .6f
+        var g = Grade().with(Knob.Light, n("light")).with(Knob.Contrast, n("contrast")).with(Knob.Highlights, n("highlights")).with(Knob.Shadows, n("shadows"))
+            .with(Knob.Warmth, n("warmth", tint)).with(Knob.Tint, n("tint", tint)).with(Knob.Colour, n("colour", tint))
+        for ((tone, key) in listOf(Tone.Shadows to "dark", Tone.Highlights to "bright")) {
+            val a = Math.toRadians(okHue(o.optDouble("${key}_hue", 0.0)).toDouble()); val r = n("${key}_tint", .4f).coerceAtLeast(0f) * if (people) .8f else 1.5f
+            g = g.with(tone, (kotlin.math.cos(a) * r).toFloat(), (kotlin.math.sin(a) * r).toFloat())
+        }
+        Suggestion(name, g).takeIf { !g.none }
+    }.distinctBy { it.name }.takeIf { it.size >= 2 }
+}
+
+/** From the hue everyone knows, red 0 and blue 240, to where OKLab has it. */
+private fun okHue(hue: Double): Float {
+    val at = (if (hue.isFinite()) hue else 0.0).coerceIn(0.0, 360.0).toFloat() / 60; val i = at.toInt().coerceAtMost(5)
+    val to = floatArrayOf(29f, 110f, 142f, 195f, 264f, 328f, 389f)
+    return to[i] + (to[i + 1] - to[i]) * (at - i)
 }
 
 private fun JSONObject.text(name: String) = optString(name).trim().take(80).ifEmpty { null }

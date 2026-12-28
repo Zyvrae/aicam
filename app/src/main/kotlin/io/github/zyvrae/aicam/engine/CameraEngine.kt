@@ -39,15 +39,12 @@ class Glimpse(val picture: Bitmap, val at: Long)
 /** A full photo as it came from the camera. It stands upright after turning it clockwise by [turn] degrees; [mirror] is for selfies. */
 class Film(
     val jpeg: ByteArray, val turn: Int, val mirror: Boolean,
-    /** More photos of the same moment, to take the grain out of this one. */
-    val others: List<ByteArray> = emptyList(),
     /** The live frame of that moment, upright and unmirrored, to compare shapes with. */
     val seen: LumaGrid? = null,
     val from: Source? = null,
 ) {
     /** How much too wide the camera made the photo, held upright. It is corrected by this. */
     @Volatile var stretch = 1f
-    fun with(others: List<ByteArray>) = Film(jpeg, turn, mirror, others, seen, from)
 }
 
 /** What a lock really holds on this phone. */
@@ -74,14 +71,15 @@ interface CameraEngine {
     val session: Int get() = 0
     /** Which of the phone's own processing to use, if it has any that leaves the rest working. */
     fun enhance(kind: Enhance) = Unit
-    /** What is known about stretched pictures on this phone. The camera chooses its sizes by it. */
-    var shapes: Shapes?
-        get() = null
-        set(_) {}
     /** The camera, sizes and lens in use now. */
     val source: Source? get() = null
-    /** Starts again with other sizes if those in use turned out to be stretched. */
-    fun refit() = Unit
+    /**
+     * Takes photos in the sensor's own 16:9 size, if it has one, instead of 4:3. A camera that squeezes a 16:9 cut into 4:3 files has nothing
+     * to squeeze there. Only for a shape the user just chose: the live view may blink. False if it stays as it was.
+     */
+    suspend fun tall(on: Boolean): Boolean = false
+    /** A test photo to compare with the live picture, never kept or shown. Null if the camera is busy: a real photo never waits for one to start. */
+    suspend fun probe(): Film? = null
     /** Called off the main thread with a small upright copy of the live picture about ten times a second, while set. Not reused soon. */
     var outlines: ((LumaGrid) -> Unit)?
         get() = null
@@ -112,6 +110,16 @@ interface CameraEngine {
     suspend fun grab(): Glimpse?
     /** Takes a full photo now, at the zoom that is set. Null if the camera could not. */
     suspend fun shoot(): Film?
+    /** It can take a photo with less or more light than it would choose itself. */
+    val brackets: Boolean get() = false
+    /** The same with [stops] more light, or less if below zero. Null if the camera could not. */
+    suspend fun shoot(stops: Float): Film? = null
+    /** In little light: the next photos get a longer shutter and a lower ISO, as far as the phone is held still enough right now. */
+    suspend fun gather(on: Boolean) {}
+    /** How long a photo is lit now, in seconds, or null if the phone does not say. */
+    val lit: Float? get() = null
+    /** How much the phone can take now: false on a small or hot one. */
+    val strong: Boolean get() = true
     /** Keeps the focus on these places, as shares of the whole upright picture. Empty leaves it to the camera. A tap ends it. */
     fun follow(places: List<Rect>)
     /** Also asks the phone's own face finder, to compare. For the debug display. */

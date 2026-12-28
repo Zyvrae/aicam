@@ -25,6 +25,10 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,15 +75,28 @@ import kotlin.math.sin
 @Composable
 fun Press(
     label: String, onClick: () -> Unit, modifier: Modifier = Modifier, give: Float = .94f,
+    /** Acts when the finger comes down, not when it leaves. Only for the shutter, where the moment counts. */
+    atOnce: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val touch = remember { MutableInteractionSource() }
     val pressed by touch.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) give else 1f, spring(.75f, 900f), label = "press")
+    val act by rememberUpdatedState(onClick)
     Box(
         modifier.defaultMinSize(48.dp, 48.dp)
             .clickable(touch, indication = null, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label }
+            // Being further inside, this takes the touch before the click does. Screen readers and keys still click.
+            .then(if (atOnce) Modifier.pointerInput(touch) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(); down.consume()
+                    val press = PressInteraction.Press(down.position); touch.tryEmit(press)
+                    act()
+                    do { val e = awaitPointerEvent(); e.changes.forEach { it.consume() } } while (e.changes.any { it.pressed })
+                    touch.tryEmit(PressInteraction.Release(press))
+                }
+            } else Modifier)
             .graphicsLayer { scaleX = scale; scaleY = scale },
         Alignment.Center, content = content,
     )
@@ -106,7 +123,7 @@ fun Pill(text: String, icon: Icon?, onClick: () -> Unit, modifier: Modifier = Mo
         }
     }
 
-enum class ShutterLook { Photo, CoachReady, Video, Recording }
+enum class ShutterLook { Photo, CoachReady, Video, Recording, Start, Stop }
 
 /** A white disc in a ring of dots. The dots fill with orchid when the coach says the shot is ready. */
 @Composable
@@ -125,15 +142,17 @@ fun Shutter(
         ShutterLook.Video -> "Start recording"
         ShutterLook.CoachReady -> "Take photo, the shot is ready"
         ShutterLook.Photo -> "Take photo"
+        ShutterLook.Start -> "Start Auto photos"
+        ShutterLook.Stop -> "Stop Auto photos"
     }
-    Press(label, { haptics.play(Feel.Shutter); onClick() }, modifier.size(size), give = .93f) {
+    Press(label, { haptics.play(Feel.Shutter); onClick() }, modifier.size(size), give = .93f, atOnce = true) {
         Canvas(Modifier.fillMaxSize()) {
             val r = this.size.minDimension / 2
             val ring = r - 4.dp.toPx()
-            if (look == ShutterLook.Recording) {
+            if (look == ShutterLook.Recording || look == ShutterLook.Stop) {
                 drawCircle(Ink.White, ring - 1.dp.toPx(), style = Stroke(3.dp.toPx()))
                 stop.rewind()
-                stop.addSquircle(Rect(center, 13.dp.toPx()), 8.dp.toPx())
+                (if (look == ShutterLook.Stop) 22.dp else 13.dp).toPx().let { stop.addSquircle(Rect(center, it), it * .6f) }
                 drawPath(stop, Ink.Ember)
                 return@Canvas
             }

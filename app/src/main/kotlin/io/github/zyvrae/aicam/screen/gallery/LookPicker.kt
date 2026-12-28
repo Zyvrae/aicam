@@ -78,11 +78,12 @@ fun LookPicker(state: FinderState, frame: Frame, onChoose: (String?) -> Unit) {
     val tiles = remember(forThis, hearts, state.ownLooks) {
         buildList {
             add(Tile(ForThis, null))
+            // Beside the first picture, where nobody has to look for it.
+            add(Tile(ForThis, null, add = true))
             forThis.forEach { add(Tile(ForThis, it)) }
+            state.ownLooks.forEach { add(Tile(Yours, it)) }
             (LookBook.Names + state.ownLooks).filter { it in hearts }.forEach { add(Tile(Hearts, it)) }
             LookBook.Groups.forEach { (g, l) -> l.forEach { add(Tile(g, it)) } }
-            state.ownLooks.forEach { add(Tile(Yours, it)) }
-            add(Tile(Yours, null, add = true))
         }
     }
     val groups = tiles.map { it.group }.distinct()
@@ -110,7 +111,7 @@ fun LookPicker(state: FinderState, frame: Frame, onChoose: (String?) -> Unit) {
         LazyRow(state = list, horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 4.dp)) {
             itemsIndexed(tiles, key = { _, t -> "${t.group}/${t.look}/${t.add}" }) { i, t ->
                 val on = !t.add && edit.on && t.look == edit.look
-                val name = if (t.add) "Add a .cube file" else t.look ?: "No Look"
+                val name = if (t.add) "Add your own Look, a .cube file" else t.look ?: "No Look"
                 // A little room between groups.
                 Press(name, { trouble = null; if (t.add) open.launch(arrayOf("*/*")) else onChoose(t.look) }, Modifier.padding(start = if (i > 0 && tiles[i - 1].group != t.group) 14.dp else 0.dp).semantics { selected = on }, give = .96f) {
                     Column(Modifier.width(wide), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -119,7 +120,7 @@ fun LookPicker(state: FinderState, frame: Frame, onChoose: (String?) -> Unit) {
                             if (t.add) Glyph(Icon.Add) else (if (t.look == null) p?.first else p?.second?.get(t.look))?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                             if (t.look != null && t.look in state.hearts) Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(20.dp).background(Color(0x99000000), CircleShape), Alignment.Center) { Glyph(Icon.Heart, size = 13.dp) }
                         }
-                        Words(if (t.add) "Add .cube" else name, Type.Label, Modifier.padding(top = 5.dp, bottom = 4.dp).wrapContentWidth(), if (on) Ink.White else Ink.Muted, TextAlign.Center, maxLines = 1)
+                        Words(if (t.add) "Add your own (.cube)" else name, Type.Label, Modifier.padding(top = 5.dp, bottom = 4.dp).wrapContentWidth(), if (on) Ink.White else Ink.Muted, TextAlign.Center, maxLines = if (t.add) 3 else 1)
                     }
                 }
             }

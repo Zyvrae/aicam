@@ -32,6 +32,45 @@ class Interest(val width: Int, val height: Int, private val cells: FloatArray) {
         return sum
     }
 
+    /** The one part that stands out, if there is one. */
+    fun spot(): Thing? {
+        // Neighbours count too, so a pattern of small bright spots is one thing.
+        val soft = FloatArray(cells.size) { i ->
+            val x = i % width; val y = i / width; var s = 0f; var n = 0
+            for (v in max(0, y - 1)..min(height - 1, y + 1)) for (u in max(0, x - 1)..min(width - 1, x + 1)) { s += cells[v * width + u]; n++ }
+            s / n
+        }
+        val high = max(1.5f, soft.max() * .45f)
+        val seen = BooleanArray(cells.size); val sums = ArrayList<Pair<Float, Thing>>()
+        for (from in cells.indices) if (!seen[from] && soft[from] >= high) {
+            val line = ArrayDeque(listOf(from)); seen[from] = true
+            var sum = 0f; var l = width; var r = 0; var t = height; var b = 0
+            while (line.isNotEmpty()) {
+                val i = line.removeFirst(); val x = i % width; val y = i / width
+                sum += soft[i]; l = min(l, x); r = max(r, x + 1); t = min(t, y); b = max(b, y + 1)
+                for ((u, v) in listOf(x - 1 to y, x + 1 to y, x to y - 1, x to y + 1)) if (u in 0 until width && v in 0 until height) { val k = v * width + u; if (!seen[k] && soft[k] >= high) { seen[k] = true; line += k } }
+            }
+            sums += sum to Thing(l.toFloat() / width, t.toFloat() / height, r.toFloat() / width, b.toFloat() / height, Kind.Thing)
+        }
+        val top = sums.maxByOrNull { it.first } ?: return null
+        // Two that are alike are a scene, not a subject. So is one that is everywhere, and a speck is nothing.
+        if (sums.any { it !== top && it.first > top.first * .6f }) return null
+        return top.second.takeIf { it.width * it.height in .02f.. .45f && max(it.width, it.height) < .8f }
+    }
+
+    /** Where most is to be seen, even if nothing stands out. Null on a bare wall, where every place is as good as the next. */
+    fun liveliest(): Thing? {
+        var best: Thing? = null; var most = 0f
+        for (size in floatArrayOf(.3f, .42f)) for (j in 0..6) for (i in 0..6) {
+            val x = (1 - size) * i / 6; val y = (1 - size) * j / 6
+            // How much more than its share. A larger part has it harder, so it gets a little credit.
+            val v = within(x, y, x + size, y + size) / total / (size * size) * (1 + size * .2f)
+            if (v > most) { most = v; best = Thing(x, y, x + size, y + size, Kind.Thing) }
+        }
+        return best.takeIf { most > 1.25f }
+    }
+    private val total = within(0f, 0f, 1f, 1f)
+
     companion object {
         fun of(p: Pixels): Interest {
             val w = if (p.width < p.height) 24 else 32; val h = if (p.width < p.height) 32 else 24
@@ -123,7 +162,7 @@ object Framings {
      * @param asked the first idea's subject is what the user tapped or asked for
      * @return the best clearly different photos, best first. The first is [CoachTarget.good] if nothing beats the view
      */
-    fun best(ideas: List<CoachTarget>, faces: List<Face>, shape: Float, most: Float, map: Interest?, asked: Boolean = false): List<CoachTarget> {
+    fun best(ideas: List<CoachTarget>, faces: List<Face>, shape: Float, most: Float, map: Interest?, asked: Boolean = false, better: Float = Better): List<CoachTarget> {
         if (ideas.none { it.thing != null }) return ideas
         val main = PeopleFraming.main(faces)
         val people = framingScore(faces, shape)?.total
@@ -165,7 +204,7 @@ object Framings {
         /** The same subject again has to be clearly closer or wider. */
         fun differs(a: Try, b: Try) = overlap(a.crop, b.crop) < .55f && (a.of != b.of || max(a.crop.size / b.crop.size, b.crop.size / a.crop.size) > 1.45f)
         val out = ArrayList<Try>()
-        rest.firstOrNull { it.score >= view + Better && (!asked || it.of == 0) }.let { out += it ?: all.first { t -> t.target.good } }
+        rest.firstOrNull { it.score >= view + better && (!asked || it.of == 0) }.let { out += it ?: all.first { t -> t.target.good } }
         for (t in rest) {
             if (out.size == Most) break
             if (t.score >= Decent && out.all { differs(it, t) }) out += t
@@ -177,6 +216,28 @@ object Framings {
             val before = out.take(i).lastOrNull { it.of == t.of }
             if (before == null || t.target.subject == null) t.target else t.target.copy(subject = "${t.target.subject}, ${if (t.crop.size < before.crop.size) "closer" else "with more room"}")
         }
+    }
+
+    /** Without knowing what it looks at, the phone moves the user only for a clear gain. */
+    private const val Sure = 8f
+    private const val Mild = 1.6f
+
+    /**
+     * The phone's own answer, without any AI: people by the rules for people, otherwise closer to the place where most is to be
+     * seen, otherwise the view as it is. Never says what is in the picture, as it does not know. Never empty.
+     * @param tap what the user tapped, in shares of the view
+     */
+    fun alone(faces: List<Face>, shape: Float, most: Float, map: Interest?, tap: Pair<Float, Float>? = null): List<CoachTarget> {
+        val asIs = CoachTarget(.5f, .5f, 1f, null, null, good = true, own = true)
+        if (PeopleFraming.main(faces).isNotEmpty()) {
+            val ideas = PeopleFraming.plan(faces, shape, { min(it, most) }).ideas.filter { it.good || it.zoom <= most * 1.01f }
+            if (ideas.isNotEmpty()) return ideas.map { it.copy(own = true) }
+        }
+        val tapped = tap?.let { (x, y) -> Thing(max(0f, x - .16f), max(0f, y - .16f), min(1f, x + .16f), min(1f, y + .16f), Kind.Thing) }
+        val clear = tapped ?: map?.spot()
+        val spot = clear ?: map?.liveliest() ?: return listOf(asIs)
+        // A part that is only livelier than the rest is a mild improvement at best, so the phone only offers a mild one: never much closer.
+        return best(listOf(asIs.copy(thing = spot)), faces, shape, if (clear == null) min(most, Mild) else most, map, tapped != null, if (tapped != null || clear == null) Better else Sure).map { it.copy(own = true) }
     }
 
     private val Seats = floatArrayOf(1 / 3f, .5f, 2 / 3f)

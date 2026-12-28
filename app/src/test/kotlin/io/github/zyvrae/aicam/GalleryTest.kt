@@ -15,13 +15,19 @@ import io.github.zyvrae.aicam.engine.Saved
 import io.github.zyvrae.aicam.engine.Film
 import io.github.zyvrae.aicam.engine.Frame
 import io.github.zyvrae.aicam.engine.Keep
+import io.github.zyvrae.aicam.engine.More
 import io.github.zyvrae.aicam.engine.Note
+import io.github.zyvrae.aicam.engine.finish.Area
 import io.github.zyvrae.aicam.engine.finish.Edit
+import io.github.zyvrae.aicam.engine.finish.Grade
+import io.github.zyvrae.aicam.engine.finish.Knob
 import io.github.zyvrae.aicam.engine.live.Gallery
 import io.github.zyvrae.aicam.engine.live.develop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -165,7 +171,8 @@ class GalleryTest {
 
     @Test fun `the saved photo is the one that was on the screen`() = runBlocking {
         val frame = (gallery.keep(scene(), 4f / 3, Edit(), Note()) as Keep).frame
-        for (edit in listOf(Edit(look = "Neon", strength = 1f), Edit(look = "Brass", strength = .35f, auto = .5f), Edit())) {
+        for (edit in listOf(Edit(look = "Neon", strength = 1f), Edit(look = "Brass", strength = .35f, auto = .5f), Edit(),
+            Edit(look = "Brass", strength = .5f, grade = Grade().with(Knob.Contrast, .4f).with(Knob.Warmth, -.3f), areas = listOf(Area(Area.Kind.Brush, Grade().with(Knob.Light, .6f), listOf(listOf(.3f, .3f, .6f, .5f))), Area(Area.Kind.Gradient, Grade().with(Knob.Colour, -1f), listOf(listOf(.5f, 0f, .5f, 1f))))))) {
             val seen = mutableListOf<io.github.zyvrae.aicam.engine.Shown>()
             gallery.show(frame.copy(edit = edit), 1080) { seen += it }
             val shown = seen.last().picture
@@ -180,6 +187,19 @@ class GalleryTest {
             println("report saved against shown, ${edit.look}: ${"%.2f".format(sum / count.toFloat())} of 255 on average, $most at most (edges)")
             assertTrue("${edit.look}: ${sum / count.toFloat()}", sum / count.toFloat() < 1.5f)
         }
+    }
+
+    @Test fun `a grade is kept with the photo, and as a look of one's own`() = runBlocking {
+        val edit = Edit(grade = Grade().with(Knob.Colour, -1f), areas = listOf(Area(Area.Kind.Brush, Grade().with(Knob.Light, .5f), listOf(listOf(.5f, .5f, .6f, .6f)), .25f)))
+        val frame = (gallery.keep(scene(), 4f / 3, Edit(), Note()) as Keep).frame
+        gallery.change(frame.copy(edit = edit))
+        val again = Gallery(RuntimeEnvironment.getApplication())
+        assertEquals("after a new start of the app", edit, again.frames().first { it.id == frame.id }.edit)
+        assertEquals("My Look", again.keepLook(edit)); assertEquals("My Look 2", again.keepLook(edit)); assertEquals(null, again.keepLook(Edit()))
+        val grey = again.show(frame.copy(edit = Edit(look = "My Look", strength = 1f)), 360)!!.let { it.getPixel(it.width / 3, it.height / 3) }
+        assertTrue(Integer.toHexString(grey), kotlin.math.abs(Color.red(grey) - Color.blue(grey)) < 6)
+        assertEquals("three ideas without the internet", 3, again.suggest(frame).size)
+        again.removeLook("My Look"); again.removeLook("My Look 2"); again.forget(frame)
     }
 
     @Test fun `an own look is on the screen, in the small pictures and in the saved photo`() = runBlocking {
@@ -223,13 +243,46 @@ class GalleryTest {
     }
 
     @Test fun `photos of one moment are merged once, and that is written down`() = runBlocking {
-        val f = film(90)
-        val frame = (gallery.keep(Film(f.jpeg, f.turn, f.mirror, listOf(f.jpeg, f.jpeg)), 3f / 4, Edit(), Note()) as Keep).frame
+        // Without any grain there would be nothing to merge for.
+        fun grainy(seed: Long): Film {
+            val r = java.util.Random(seed); val b = Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888)
+            for (y in 0 until 300) for (x in 0 until 400) { val c = IntArray(3) { (120 + 30 * kotlin.math.sin(x / 9f) + r.nextGaussian() * 9).toInt() }; b.setPixel(x, y, Color.rgb(c[0], c[1], c[2])) }
+            return Film(ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 97, it) }.toByteArray(), 90, false)
+        }
+        val f = grainy(1)
+        val frame = (gallery.keep(f, 3f / 4, Edit(), Note(dark = true)) as Keep).frame
+        assertTrue("safe before anything is done to it", gallery.frames().single().raw)
+        gallery.add(frame, listOf(More(grainy(2).jpeg), More(grainy(3).jpeg)))
         gallery.show(frame, 200)
+        assertTrue("looking at it does not wait for that", gallery.frames().single().raw)
+        assertEquals(3, gallery.finish(frame).frame.note.merged)
         assertEquals(3, gallery.frames().single().note.merged)
-        assertEquals(setOf("original.jpg", "clean.jpg", "about.json"), File(RuntimeEnvironment.getApplication().filesDir, "photos/${frame.id}").list()!!.toSet())
+        gallery.frames().single().note.let { assertTrue(it.dark); assertTrue("the steps are kept for the phone report", it.work!!.startsWith("merge")) }
+        fun files() = File(RuntimeEnvironment.getApplication().filesDir, "photos/${frame.id}").list()!!.toSet()
+        assertTrue("all of them stay until it is saved, should its shape turn out wrong", "more-2.jpg" in files())
         gallery.change(frame.copy(edit = Edit(auto = .5f)))
         assertEquals("a later change does not forget it", 3, gallery.frames().single().note.merged)
+        assertTrue(gallery.save(gallery.frames().single()).second is Saved)
+        assertEquals(setOf("original.jpg", "clean.jpg", "about.json"), files())
+    }
+
+    @Test fun `a photo that ends the app twice stays as the camera gave it`() = runBlocking {
+        val frame = (gallery.keep(film(90), 3f / 4, Edit(), Note()) as Keep).frame
+        val about = File(RuntimeEnvironment.getApplication().filesDir, "photos/${frame.id}/about.json")
+        about.writeText(org.json.JSONObject(about.readText()).put("tries", 2).toString())
+        val done = gallery.finish(frame).frame
+        assertFalse(done.raw); assertNull(done.note.grain); assertNotNull(gallery.show(done, 200))
+        assertFalse("and is not tried again", gallery.frames().single().raw)
+    }
+
+    @Test fun `a save cut off by closing the app is known at the next start`() = runBlocking {
+        val frame = (gallery.keep(film(90), 3f / 4, Edit(), Note()) as Keep).frame
+        val about = File(RuntimeEnvironment.getApplication().filesDir, "photos/${frame.id}/about.json")
+        about.writeText(org.json.JSONObject(about.readText()).put("saving", true).toString())
+        assertTrue(gallery.frames().single().interrupted)
+        val (done, result) = gallery.save(gallery.frames().single())
+        assertTrue(result is Saved); assertFalse(done.interrupted)
+        assertFalse(gallery.frames().single().run { interrupted || raw })
     }
 
     @Test fun `no room leaves nothing behind`() = runBlocking {

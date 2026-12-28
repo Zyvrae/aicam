@@ -42,6 +42,7 @@ import io.github.zyvrae.aicam.design.Words
 import io.github.zyvrae.aicam.engine.KeptOriginals
 import io.github.zyvrae.aicam.engine.ScansADay
 import io.github.zyvrae.aicam.screen.finder.FinderState
+import io.github.zyvrae.aicam.screen.gallery.PhotoShape
 
 @Composable
 fun SettingsScreen(state: FinderState) {
@@ -70,11 +71,32 @@ fun SettingsScreen(state: FinderState) {
             }
             Block {
                 Words("Save photos", Type.Selected, align = TextAlign.Start)
-                Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+                androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
                     Chip("Ask me", !state.saveAll, { state.chooseSaveAll(false) })
                     Chip("Automatically", state.saveAll, { state.chooseSaveAll(true) })
                 }
                 Small(if (state.saveAll) "Every photo goes straight to your phone's gallery." else "Photos wait in the app until you save or delete them. Only you can see them there.")
+            }
+            Block {
+                Words("Clean", Type.Selected, align = TextAlign.Start)
+                Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+                    Chip("Strong", !state.natural, { state.chooseNatural(false) })
+                    Chip("Natural", state.natural, { state.chooseNatural(true) })
+                }
+                Small(if (state.natural) "Grain is cleaned lightly in every light. A little of it stays, and so do the finest threads." else "In little light, grain is cleaned away. In good light the photo is only cleaned lightly.")
+            }
+            Block {
+                Words("Auto Look", Type.Selected, align = TextAlign.Start)
+                Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+                    Chip("Off", !state.autoLook, { state.chooseAutoLook(false) })
+                    Chip("On", state.autoLook, { state.chooseAutoLook(true) })
+                }
+                Small(if (state.autoLook) "New photos get a gentle Look that suits them, at low strength. You can take it off." else "New photos keep their natural colours. Looks are only suggested.")
+            }
+            Block {
+                Words("Photo shape", Type.Selected, align = TextAlign.Start)
+                val sample = state.sampleOfShape
+                if (sample == null) Small("Take a photo first, then come back.") else PhotoShape(state, sample, Modifier.padding(top = 6.dp))
             }
             Block {
                 Words("Photos", Type.Selected, align = TextAlign.Start)

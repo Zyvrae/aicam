@@ -115,6 +115,20 @@ class RemoteCoachTest {
         assertEquals("never a second try", 17, asks.size)
     }
 
+    @Test fun `grades come as settings, within limits, and an old worker is no answer`() {
+        fun grade(status: String, body: String, people: Boolean = false) = run { answer = Triple(status, "", body); runBlocking { coach.grade(frame.picture, people, true) } }
+        val body = """{"result":"graded","left":7,"provider":"groq","grades":[{"name":"Clean","light":10,"contrast":12},{"name":"Warm evening","warmth":900,"dark_hue":240,"dark_tint":20},{"name":"Nothing"}]}"""
+        val got = grade("200 OK", body)!!
+        assertEquals(listOf("Clean", "Warm evening"), got.map { it.name })
+        assertEquals(.6f, got[1].grade[io.github.zyvrae.aicam.engine.finish.Knob.Warmth]); assertTrue("blue", got[1].grade[io.github.zyvrae.aicam.engine.finish.Tone.Shadows].second < -.2f)
+        assertEquals(7, coach.last?.left)
+        val ask = asks.poll(1, TimeUnit.SECONDS)!!
+        assertEquals("POST /v1/grade?private=1&people=0 HTTP/1.1", ask.line)
+        assertFalse("no metadata", String(ask.body, Charsets.ISO_8859_1).contains("Exif"))
+        assertEquals("gentler with people", .25f, grade("200 OK", body, true)!![1].grade[io.github.zyvrae.aicam.engine.finish.Knob.Warmth])
+        listOf("404 Not Found" to "Not found", "502 Bad Gateway" to """{"result":"failed"}""", "200 OK" to """{"result":"graded","grades":[]}""", "200 OK" to "<html>").forEach { (s, b) -> assertNull(b, grade(s, b)) }
+    }
+
     @Test fun `already good is the view itself`() {
         val found = find("200 OK", """{"result":"already_good","ideas":[{"subject":"Sea","tip":"","already_good":true,"zoom":1,"crop":{"x":0.03,"y":0,"width":1,"height":1}}]}""") as CoachResult.Found
         assertEquals(Triple(.5f, .5f, 1f), found.ideas.single().let { Triple(it.x, it.y, it.zoom) })

@@ -6,7 +6,9 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.github.takahirom.roborazzi.captureRoboImage
 import io.github.zyvrae.aicam.debug.DebugTools
 import io.github.zyvrae.aicam.engine.CameraStatus
@@ -137,12 +139,31 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         set("gallery") { state.viewing = true }
         compose.onNodeWithContentDescription("Auto 100%").performClick(); set("photo-auto") { }
         compose.onNodeWithContentDescription("Look").performClick(); set("photo-look") { state.heart("Slate"); state.change(state.frames.first(), io.github.zyvrae.aicam.engine.finish.Edit(look = "Pepper")) }
+        compose.onNodeWithContentDescription("Grade").performClick(); set("grade") { }
+        compose.onNodeWithContentDescription("Grade it for me").performClick(); set("grade-ideas") { }
+        compose.onNodeWithContentDescription("Moody").performClick(); set("grade-moody") { }
+        compose.onNodeWithContentDescription("Wheels").performScrollTo().performClick(); set("grade-wheels") { }
+        compose.onNodeWithContentDescription("Single colours").performScrollTo().performClick(); set("grade-colours") { }
+        compose.onNodeWithContentDescription("Brush").performScrollTo().performClick(); set("grade-brush") { }
+        compose.onNodeWithContentDescription("Paint on the photo").performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(30f, 20f)); moveBy(androidx.compose.ui.geometry.Offset(40f, 0f)); up() }; set("grade-painted") { }
+        compose.onNodeWithContentDescription("Pepper").performClick(); set("photo-look-2") { }
         compose.onNodeWithContentDescription("More about this photo").performClick(); set("photo-menu") { }
         compose.onNodeWithContentDescription("Why this photo").performClick(); set("photo-why") { }
+        fun wait(what: () -> Boolean) = compose.waitUntil(10_000) { compose.mainClock.advanceTimeBy(100); what() }
+        fun there(name: String) = wait { compose.onAllNodes(androidx.compose.ui.test.hasContentDescription(name, substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Photo shape").performClick(); there("As it came"); set("photo-shape") { }
+        compose.onNodeWithContentDescription("75% wide").performClick(); wait { !state.busy && store.kept.values.last().note.shape?.chosen == true }; set("photo-shape-chosen") { }
+        compose.runOnIdle { state.chooseShape(state.frames.first(), null); state.viewing = false; state.settings = true }; there("As it came")
+        compose.onNodeWithContentDescription("As it came", substring = true).performScrollTo(); set("settings-shape") { }
+        set("closed") { state.settings = false }
         compose.runOnIdle { state.viewing = false; state.chooseSaveAll(false); state.take() }; compose.waitForIdle(); compose.mainClock.advanceTimeBy(400); set("review") { }
         compose.runOnIdle { state.take() }; compose.waitForIdle(); compose.mainClock.advanceTimeBy(400)
         set("waiting") { state.leaveReview() }
         set("waiting-row") { state.start = null; state.viewing = true }
+        set("party-ready") { state.viewing = false; state.choose(Mode.Auto) }
+        set("party-people") { state.choose(io.github.zyvrae.aicam.coach.Party.People) }
+        set("party-on") { state.choose(io.github.zyvrae.aicam.coach.Party.Fireworks); state.press() }
+        set("party-off") { state.stopParty() }
         set("white") { state.viewing = false; state.choose(Mode.Pro); state.dial = io.github.zyvrae.aicam.screen.finder.Dial.White }
         io.github.zyvrae.aicam.screen.finder.Dial.entries.forEach { d -> set("ring-$d".lowercase()) { state.dial = d } }
     }
@@ -176,6 +197,27 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         compose.runOnIdle { state.overlay = true }
         compose.mainClock.advanceTimeBy(100)
         compose.onRoot().captureRoboImage("build/shots/measure-$phone-level.png")
+    }
+
+    /** The two shapes whose controls lie on the picture. */
+    @Test fun whole() {
+        if (scene !in listOf(SampleScene.Dusk, SampleScene.Snow)) return
+        RuntimeEnvironment.setQualifiers(qualifiers)
+        RuntimeEnvironment.setFontScale(font)
+        val camera = StillCamera(scene)
+        lateinit var state: FinderState
+        val memory = io.github.zyvrae.aicam.engine.Memory.Short()
+        compose.setContent { Finder(scene, camera = camera, now = { compose.mainClock.currentTime }, memory = memory) { state = it } }
+        fun shoot(name: String, set: () -> Unit) {
+            compose.runOnIdle(set); compose.waitForIdle(); compose.mainClock.advanceTimeBy(500); compose.waitForIdle()
+            compose.onRoot().captureRoboImage("build/shots/whole-$phone-${scene.name}-$name.png".lowercase())
+        }
+        for (r in listOf(Ratio.Full, Ratio.Tall)) {
+            listOf(Preset.Idle, Preset.Guiding, Preset.Ready, Preset.Pro).forEach { shoot("${r.name}-$it") { state.ratio = r; runBlocking { state.show(it) } } }
+            shoot("${r.name}-tray") { runBlocking { state.show(Preset.Idle) }; state.tray = true }
+            shoot("${r.name}-review") { state.tray = false; state.take() }
+            compose.runOnIdle { state.leaveReview() }
+        }
     }
 
     @Test fun refused() {

@@ -14,6 +14,15 @@ testset/fetch.py ~/aicam-pictures
 ./gradlew testDebugUnitTest --tests '*FaceTest' -Paicam.pictures=$HOME/aicam-pictures
 ```
 
+## Pretend bursts, for grain
+```bash
+testset/bursts.py ~/aicam-pictures ~/aicam-bursts
+```
+```bash
+./gradlew testDebugUnitTest --tests '*BurstTest' -Paicam.bursts=$HOME/aicam-bursts
+```
+Nine scenes by day, indoors and at night, in all four shapes. The finished photo must be nearer to the clean one than a single photo in every case. Before and after are written beside the frames: look at them at 100%.
+
 ## What is expected
 | Group | Expected |
 |---|---|

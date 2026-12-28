@@ -76,12 +76,12 @@ class MergeTest {
         val one = ArrayPixels(base.width, base.height, base.all.copyOf())
         val others = listOf(Triple(3.4f, -2.2f, .002f), Triple(-6.7f, 4.1f, -.003f), Triple(9.3f, 7.6f, .004f)).mapIndexed { i, (x, y, t) -> pixels(shot(clean, 2 + i, x, y, t, 13f, walk * (i + 1))) }
         val start = System.nanoTime()
-        val used = Merge.into(base, others)
+        val used = Merge(base).let { m -> others.forEach { m.add(it) }; m.depth() }
         val ms = (System.nanoTime() - start) / 1_000_000
         val body = { x: Int, y: Int -> x in base.width * 2 / 5 - 60..base.width * 3 / 5 + 60 && y > base.height / 3 }
         val all = quality(base, truth) - quality(one, truth)
         val moved = quality(base, truth, body) - quality(one, truth, body)
-        println("merge $name walk $walk: %.1f dB, now %+.1f dB, where someone moved %+.1f dB, used %.0f%%, %d ms".format(quality(one, truth), all, moved, used * 100, ms))
+        println("merge $name walk $walk: %.1f dB, now %+.1f dB, where someone moved %+.1f dB, depth %.1f, %d ms".format(quality(one, truth), all, moved, used, ms))
         out?.let { f -> listOf("one" to one, "merged" to base).forEach { (n, p) -> ImageIO.write(BufferedImage(p.width, p.height, BufferedImage.TYPE_INT_RGB).apply { setRGB(0, 0, p.width, p.height, p.all, 0, p.width) }, "png", File(f, "merge-$name-$walk-$n.png")) } }
         return all to moved
     }

@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { type Answer, instructions, readAnswer, schema, shape } from "./answer.ts";
 import { type Board, type Event, outUntil } from "./board.ts";
+import { type Grade, gradeInstructions, gradeSchema, readGrades } from "./grade.ts";
 import type { Seen } from "./people.ts";
 
 /** One AI service, as listed in wrangler.jsonc. Adding one needs only an entry there and its secret. */
@@ -64,10 +65,12 @@ export interface Question {
   /** One service by its id, for the test page. */
   only: string | null;
   think: string | null;
+  /** Asks for three grades of a finished photo, not for a framing. */
+  grading?: boolean;
 }
 export type Outcome =
-  | { answer: Answer; provider: string; errors: string[]; tokens: number | null; aiMs: number }
-  | { answer: null; again: number | null; errors: string[] };
+  | { answer: Answer | null; grades: Grade[] | null; again: null; provider: string; errors: string[]; tokens: number | null; aiMs: number }
+  | { answer: null; grades: null; provider: null; again: number | null; errors: string[] };
 
 /** Time kept for the next service, and too little to start one with. */
 const spare = 2600;
@@ -104,11 +107,12 @@ export async function ask(q: Question, deadline: number, o: AskOptions, board: B
     o.note(p.id, { asked: true });
     try {
       const reply = read(await within(Math.min(p.timeoutMs, left - next), (signal) => (p.address === "openai" ? askOpenAi : askWorkersAi)(p, body(p, url, q), signal, o)));
-      const answer = readAnswer(reply.content, p.boxes === "longer_side" ? q.shape : null, q.seen.faces.length > 0);
-      if (!answer) throw new ProviderError(reply.cutOff ? "cut_off" : "invalid");
+      const grades = q.grading ? readGrades(reply.content) : null;
+      const answer = q.grading ? null : readAnswer(reply.content, p.boxes === "longer_side" ? q.shape : null, q.seen.faces.length > 0);
+      if (!answer && !grades) throw new ProviderError(reply.cutOff ? "cut_off" : "invalid");
       const aiMs = o.now() - start;
       o.note(p.id, { ms: aiMs });
-      return { answer, provider: p.id, errors, tokens: reply.tokens, aiMs };
+      return { answer, grades, again: null, provider: p.id, errors, tokens: reply.tokens, aiMs };
     } catch (e) {
       const error = e instanceof ProviderError ? e : new ProviderError("network");
       errors.push(`${p.id}:${error.kind}`);
@@ -119,7 +123,7 @@ export async function ask(q: Question, deadline: number, o: AskOptions, board: B
     }
   }
   const allOut = agains.length > 0 && agains.every((a) => a !== null);
-  return { answer: null, again: allOut ? Math.min(...(agains as number[])) : null, errors };
+  return { answer: null, grades: null, provider: null, again: allOut ? Math.min(...(agains as number[])) : null, errors };
 }
 
 function body(p: Provider, url: string, q: Question) {
@@ -129,18 +133,18 @@ function body(p: Provider, url: string, q: Question) {
   if (p.url?.startsWith("https://openrouter.ai/")) extra.provider = { ...(extra.provider as object), zdr: true, data_collection: "deny" };
   return {
     messages: [
-      { role: "system", content: instructions(p.ideas) + (p.form === "json" ? `\n${shape}` : "") },
+      { role: "system", content: q.grading ? gradeInstructions : instructions(p.ideas) + (p.form === "json" ? `\n${shape}` : "") },
       {
         role: "user",
         content: [
-          { type: "text", text: `${q.front ? "Front camera view. " : ""}Find the photo.${about(q, p.boxes === "longer_side" ? q.shape : 1)}${wished(q)}` },
+          { type: "text", text: q.grading ? "Grade this photo." : `${q.front ? "Front camera view. " : ""}Find the photo.${about(q, p.boxes === "longer_side" ? q.shape : 1)}${wished(q)}` },
           { type: "image_url", image_url: { url } },
         ],
       },
     ],
     temperature: 0.2,
     [p.tokensName]: extra.reasoning_effort === "low" ? p.maxTokens * 2 : p.maxTokens,
-    response_format: p.form === "json" ? { type: "json_object" } : { type: "json_schema", json_schema: { name: "shot", strict: true, schema } },
+    response_format: p.form === "json" ? { type: "json_object" } : { type: "json_schema", json_schema: { name: q.grading ? "grades" : "shot", strict: true, schema: q.grading ? gradeSchema : schema } },
     ...extra,
   };
 }

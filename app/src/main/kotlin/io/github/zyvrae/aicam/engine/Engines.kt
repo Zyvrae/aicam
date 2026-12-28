@@ -34,6 +34,8 @@ data class ScanReport(val answer: String, val provider: String?, val ms: Long, v
 fun interface CoachEngine {
     suspend fun find(frame: CoachFrame): CoachResult
     val last: ScanReport? get() = null
+    /** Settings for a finished photo, never a picture. Null if none came, for whatever reason. */
+    suspend fun grade(picture: android.graphics.Bitmap, people: Boolean, privateOnly: Boolean): List<io.github.zyvrae.aicam.engine.finish.Suggestion>? = null
 }
 
 /** Scans a day, as the Worker has it. */

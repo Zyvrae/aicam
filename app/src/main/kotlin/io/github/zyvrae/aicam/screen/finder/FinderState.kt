@@ -21,6 +21,16 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import io.github.zyvrae.aicam.engine.finish.Suggestion
+import io.github.zyvrae.aicam.engine.finish.Merge
+import io.github.zyvrae.aicam.engine.live.glance
+import io.github.zyvrae.aicam.engine.LumaGrid
+import io.github.zyvrae.aicam.coach.fireworks
+import io.github.zyvrae.aicam.coach.PeoplePick
+import io.github.zyvrae.aicam.coach.Party
+import io.github.zyvrae.aicam.coach.Pick
+import io.github.zyvrae.aicam.coach.Best
+import io.github.zyvrae.aicam.coach.BurstWatch
 import io.github.zyvrae.aicam.coach.CoachEvent
 import io.github.zyvrae.aicam.coach.Command
 import io.github.zyvrae.aicam.coach.LongestWish
@@ -31,6 +41,7 @@ import io.github.zyvrae.aicam.engine.Ears
 import io.github.zyvrae.aicam.engine.Heard
 import io.github.zyvrae.aicam.engine.phoneReport
 import io.github.zyvrae.aicam.coach.AutoShutter
+import io.github.zyvrae.aicam.coach.Burst
 import io.github.zyvrae.aicam.coach.CoachPhase
 import io.github.zyvrae.aicam.coach.CoachResult
 import io.github.zyvrae.aicam.coach.CoachState
@@ -79,17 +90,23 @@ import io.github.zyvrae.aicam.engine.LiveShape
 import io.github.zyvrae.aicam.engine.LongLens
 import io.github.zyvrae.aicam.engine.Manual
 import io.github.zyvrae.aicam.engine.Memory
+import io.github.zyvrae.aicam.engine.More
 import io.github.zyvrae.aicam.engine.NotSaved
 import io.github.zyvrae.aicam.engine.PhotoStore
 import io.github.zyvrae.aicam.engine.Saved
 import io.github.zyvrae.aicam.engine.Shown
 import io.github.zyvrae.aicam.engine.Shapes
+import io.github.zyvrae.aicam.engine.Shape
+import io.github.zyvrae.aicam.engine.Times
 import io.github.zyvrae.aicam.engine.fake.SampleScene
 import io.github.zyvrae.aicam.engine.fake.SceneHeight
 import io.github.zyvrae.aicam.engine.fake.SceneWidth
 import io.github.zyvrae.aicam.engine.fake.ScriptedCoach
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -97,6 +114,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -110,13 +128,17 @@ import kotlin.math.sqrt
 import kotlin.math.tan
 
 enum class Mode(val title: String) {
-    Night("Night"), Portrait("Portrait"), Photo("Photo"), Video("Video"), Pro("Pro");
+    Night("Night"), Portrait("Portrait"), Photo("Photo"), /** "Auto photos": good moments by themselves. */ Auto("Auto"), Video("Video"), Pro("Pro");
 
     val coached get() = this == Photo || this == Night
 }
 
+private const val HoldStill = "Hold still"
+/** Auto photos ends by itself after this. */
+private const val PartyMs = 30 * 60_000L
+
 /** [portrait] is width over height with the phone upright. */
-enum class Ratio(val title: String, val portrait: Float) { Classic("3:4", 3f / 4), Tall("9:16", 9f / 16), Square("1:1", 1f), Full("Full", 9f / 20) }
+enum class Ratio(val title: String, val portrait: Float) { Classic("3:4", 3f / 4), Tall("9:16", 9f / 16), Square("1:1", 1f), /** The whole screen, whatever its shape is. The view's own size says which. */ Full("Full", 9f / 20) }
 
 enum class Kept {
     /** Of a sample scene: only in memory. */
@@ -158,7 +180,7 @@ const val Mono = "Pepper"
 data class FocusPoint(val at: Offset, val locked: Boolean, val step: Int = 0)
 
 /** The states the user signs off, and the ones the debug tools can jump to. */
-enum class Preset { Idle, Scanning, Guiding, Almost, Merged, Ready, Lost, NothingFound, Offline, LimitReached, Failed, TimedOut, SlowDown, SwitchedOff, AlreadyGood, FirstUse, Recording, Night, Portrait, Pro }
+enum class Preset { Idle, Scanning, Guiding, Almost, Merged, Ready, Lost, NothingFound, Offline, LimitReached, Failed, TimedOut, SlowDown, SwitchedOff, AlreadyGood, FirstUse, Recording, Night, Portrait, Pro, Party }
 
 /** The camera needs a moment to arrive at a new zoom. A picture before that shows something else. */
 private const val ZoomSettlesMs = 250L
@@ -174,7 +196,7 @@ private const val WorseMs = 900L
 private const val SameForMs = 180_000L
 private const val GoneMs = 1_200L
 private const val SpotMs = 10_000L
-private const val ThumbSide = 720
+private const val ThumbSide = 720 // As `screen.jpg` in Roll.
 
 @Stable
 class FinderState(
@@ -361,6 +383,8 @@ class FinderState(
                 Mode.Night -> c.night
                 Mode.Portrait -> c.portrait
                 Mode.Pro -> c.manual.any
+                // It needs a real camera.
+                Mode.Auto -> live
                 else -> true
             }
         }
@@ -368,7 +392,7 @@ class FinderState(
 
     val glow by derivedStateOf {
         when {
-            recording -> Glow.Ember
+            recording || partyOn -> Glow.Ember
             coach.active && !coach.phase.message -> Glow.Orchid
             mode == Mode.Video || mode == Mode.Pro -> Glow.Indigo
             else -> Glow.Graphite
@@ -378,13 +402,15 @@ class FinderState(
     /** What the camera should be set to now. */
     val manual: Manual get() = when (mode) {
         Mode.Pro -> pro.manual
+        // The camera would make a black sky grey and burn the burst. One fixed light, and the focus far away.
+        Mode.Auto -> if (partyOn && party == Party.Fireworks) sparkLight() else Manual(steadyPhoto = steadyLens.takeIf { capabilities.steadyPhoto })
         Mode.Video -> Manual(frameRate = if (sixty && 60 in capabilities.frameRates) 60 else 30, steady = steady && capabilities.steadyVideo)
         else -> Manual(steadyPhoto = steadyLens.takeIf { capabilities.steadyPhoto })
     }
-    val exposureStep: Int get() = focus?.step ?: if (mode == Mode.Pro) pro.exposureStep else lift
+    val exposureStep: Int get() = focus?.step ?: if (partyOn && party == Party.Fireworks) { if (sparkLight().exposure) 0 else -(2 / capabilities.manual.exposureStep.coerceAtLeast(.05f)).roundToInt().coerceAtMost(capabilities.manual.exposureSteps) } else if (mode == Mode.Pro) pro.exposureStep else lift
 
     /** Faces matter in these modes, while the camera is what the user looks at. */
-    val seesPeople by derivedStateOf { live && camera?.status == CameraStatus.Running && (mode.coached || mode == Mode.Portrait) && !viewing && !settings && review == null && talk == null }
+    val seesPeople by derivedStateOf { live && camera?.status == CameraStatus.Running && (mode.coached || mode == Mode.Portrait || mode == Mode.Auto && party == Party.People) && !viewing && !settings && review == null && talk == null }
     /** The phone's movement counts: something in the scene is being followed. */
     val watching by derivedStateOf { coach.active && !coach.phase.message || live && (anyone || spot != null || autoShutter && taken != null) }
     /** The photo may be taken by itself as soon as the phone is held still. */
@@ -394,8 +420,19 @@ class FinderState(
     }
 
     /** Whether this phone's pictures come out in the right shape. */
-    private val shapes = Shapes({ memory.shapes }) { memory.shapes = it }
-    init { camera?.shapes = shapes }
+    private val shapes = Shapes({ memory.shapes }, { memory.shapes = it }, { memory.ownShapes }) { memory.ownShapes = it }
+    /** How long things take on this phone, for the phone report. */
+    val times = Times()
+    init {
+        store?.times = times
+        store?.open = { review ?: looking.takeIf { viewing } }
+        store?.shooting = { shooting }
+        store?.natural = { softly }
+    }
+    /** The photo on the gallery's page. It is finished before the others. */
+    @Volatile var looking: String? = null
+    /** Read from other threads. */
+    @Volatile private var shooting = false
     private val liveShape = LiveShape()
     /** The live picture has not been checked against the phone's turning yet. */
     var checksShape by mutableStateOf(false); private set
@@ -417,14 +454,138 @@ class FinderState(
         shapeAsked = now()
         val s = camera?.source ?: return
         val v = liveShape.wide() ?: return
-        shapes.liveIs(s.camera, s.setup, if (viewSize.width <= viewSize.height) v else 1 / v)
+        shapes.liveIs(s.camera, s.setup, Shapes.turned(v, viewSize.width <= viewSize.height))
         watchShape()
-        if (v != 1f) refit()
+        scope.launch { settle() }
     }
     private var shapeAsked = 0L
 
-    /** Other sizes, if those in use are stretched. Never while a photo is being taken. */
-    private fun refit() { if (taking == 0 && countdown == 0 && !recording && !coach.active) camera?.refit() }
+    /**
+     * Finds out whether photos come out in the right shape before the user needs one: a test photo beside the live picture, again and again
+     * until it is sure, for each camera, setup and lens in use. No test photo is ever kept or shown, and the camera never starts again for it.
+     */
+    suspend fun prove() {
+        val c = camera ?: return
+        var tries = 0; var last: String? = null
+        while (true) {
+            val s = c.source
+            // Photos that are as wide as the live picture wait for the turning of the phone. More of them would not help.
+            val known = s == null || shapes.proven(s) != null || shapes.alike(shapes.name(s))
+            val here = s?.let(shapes::name)
+            if (here != last) { last = here; tries = 0 }
+            if (frames.any { it.note.shape?.waits == true }) settle()
+            if (known || !live || c.status != CameraStatus.Running || viewing || settings || taking > 0 || countdown > 0 || recording || coach.active && !coach.phase.tracking) { delay(if (known) 1_000 else 300); continue }
+            // A plain wall proves nothing, so the pauses get longer. A new view helps more than another photo of the same.
+            delay(minOf(250L + tries * 350L, 5_000L))
+            if (taking > 0) continue
+            val film = c.probe()
+            tries++
+            val from = film?.from ?: continue
+            withContext(Dispatchers.Default) { shapes.judge(outline(film), film.seen, from) }
+            settle()
+        }
+    }
+
+    /** On a camera known to stretch its 4:3 photos, 9:16 and Full use the sensor's own 16:9 size. Asked when the user chooses a shape or the camera starts, never in between. */
+    suspend fun chooseSize() {
+        val c = camera ?: return
+        val s = c.source ?: return
+        c.tall((ratio == Ratio.Tall || ratio == Ratio.Full) && shapes.wantsTall(s.camera, s.lens))
+    }
+
+    /** Photos that were taken before their shape was known get it now. */
+    private suspend fun settle() {
+        for (id in frames.map { it.id }) {
+            // As it is now: the user may have chosen or deleted while another one was at work.
+            val f = current(id)?.takeIf { it.note.shape?.waits == true && it.id !in working && it.id !in saving } ?: continue
+            val next = shaped(f)
+            if (next != null) {
+                if (next.raw) finish(f.id, shot?.takeIf { it.frame?.id == f.id })
+                renew(f, next)
+            }
+            // The copy in the gallery had the wrong shape.
+            current(f.id)?.let { c -> if (f.saved != null && next != null && next.note.shape?.stretch != f.note.shape?.stretch || saveAll && f.saved == null && settled(c)) save(c) }
+        }
+    }
+
+    /** The photo with its true shape, or null if that is still not known. */
+    private suspend fun shaped(f: Frame): Frame? {
+        val was = f.note.shape?.takeIf { it.waits } ?: return null
+        val name = was.from ?: return null
+        val v = shapes.proven(name, f.note.upright) ?: return null
+        return reshape(f, Shape(v, null, true, was.sizes, name, chosen = shapes.chosen(name) != null))
+    }
+    private suspend fun reshape(f: Frame, to: Shape): Frame? {
+        val next = store?.reshape(f, to) ?: return null
+        frames = frames.map { if (it.id == f.id) next else it }
+        shot?.takeIf { it.frame?.id == f.id }?.frame = next
+        return next
+    }
+
+    /** Good enough for the phone's gallery without a question. A shape that may still turn out wrong waits, unless this phone has no way to tell. */
+    private fun settled(f: Frame) = f.note.shape.let { s -> s?.waits != true || !capabilities.gyroscope && s.from?.let(shapes::alike) == true }
+
+    /** The picture on the screen follows a new shape. */
+    private suspend fun renew(before: Frame, now: Frame) {
+        if (before.note.shape?.stretch == now.note.shape?.stretch) return
+        val s = shot?.takeIf { it.frame?.id == now.id } ?: return
+        store?.show(current(now.id) ?: return, ThumbSide)?.let { s.picture = it.asImageBitmap() }
+    }
+
+    // ---- "Photo shape", if the measuring is ever wrong ----
+
+    /** The camera and lens a photo came from. Photos from before build 10 did not write it down, but their zoom tells. */
+    private fun cameraOf(f: Frame): String = f.note.shape?.from ?: run {
+        val front = f.note.lens == "front camera"
+        val mode = f.note.way.orEmpty().let { w -> if ("HDR" in w) " hdr" else if ("Night" in w) " night" else if ("Auto" in w) " auto" else "" }
+        val lens = if (front) null else capabilities.lenses.sorted().lastOrNull { it <= f.note.zoom * 1.02f }
+        "${if (front) "front" else "back"}$mode||${"%.1fx".format(java.util.Locale.ROOT, lens ?: 1f)}"
+    }
+    private fun sameCamera(a: String, b: String) = shapes.lensOf(a) == shapes.lensOf(b)
+
+    /** Goes up with every choice, as what was chosen lies elsewhere. */
+    private var choices by mutableStateOf(0)
+    /** How much too wide the user says photos like [f] are, as [f] is held, or null if they said nothing. */
+    fun chosenShape(f: Frame): Float? { choices; return shapes.chosen(cameraOf(f))?.let { Shapes.turned(it, f.note.upright) } }
+
+    /**
+     * The user says how much too wide [f] came out of the camera, or takes that back with null. It counts from now on for that camera and lens, for
+     * all their photos that are not saved, and for [f] itself.
+     */
+    fun chooseShape(f: Frame, v: Float?) {
+        val camera = cameraOf(f)
+        shapes.choose(camera, v?.let { Shapes.turned(it, f.note.upright) })
+        val turn = ++choices
+        scope.launch {
+            for (id in frames.filter { it.id == f.id || it.saved == null && sameCamera(cameraOf(it), camera) }.map { it.id }) {
+                // One that is being finished or saved right now comes after that.
+                working[id]?.join()
+                while (id in saving) delay(50)
+                if (turn != choices) return@launch
+                val one = current(id) ?: continue
+                val was = one.note.shape
+                // Without a choice, what the photo said about itself counts first.
+                val to = if (shapes.chosen(camera) != null) shapes.proven(camera, one.note.upright) else was?.measured ?: shapes.proven(was?.from ?: camera, one.note.upright)
+                val next = reshape(one, Shape(to ?: 1f, was?.measured, to != null, was?.sizes, was?.from, to == null && was?.from != null, shapes.chosen(camera) != null)) ?: continue
+                renew(one, next)
+                if (next.raw) { val done = Job(); working[id] = done; try { finish(id, shot?.takeIf { it.frame?.id == id }) } finally { working -= id; done.complete() } }
+                // Its copy in the phone's gallery follows, where the user wants all photos there.
+                if (saveAll) current(id)?.takeIf(::settled)?.let(::save)
+            }
+        }
+    }
+    /** The photo exactly as wide as the camera sent it, to choose by. */
+    suspend fun unshaped(f: Frame, side: Int): Bitmap? = store?.original(f, side)?.let { b ->
+        val s = current(f.id)?.note?.shape?.stretch ?: 1f
+        // By height, so that all three choices are equally high.
+        if (s == 1f) b else Bitmap.createScaledBitmap(b, (b.width * s).roundToInt().coerceAtLeast(1), b.height, true)
+    }
+    /** The photo to choose by in the settings: the newest one that still has its original. */
+    val sampleOfShape: Frame? get() = frames.firstOrNull { it.saved == null } ?: frames.firstOrNull()
+    fun cameraName(f: Frame): String = cameraOf(f).let { n ->
+        val c = n.substringBefore('|'); val lens = n.substringAfterLast('|').substringBefore('~')
+        c.substringBefore(' ') + " camera" + (if (c.endsWith("hdr")) " with HDR" else if (c.endsWith("night")) " in Night" else if (c.endsWith("auto")) " with the phone's own processing" else "") + (if (c.startsWith("front")) "" else if (lens.startsWith("no.")) ", lens $lens" else ", ${lens.replace(".0x", "x")} lens") + if (Shapes.Tall in n) ", 16:9 photos" else ""
+    }
 
     private fun zoomRing() = RingState(RingSpec.zoom(capabilities.zoomMarks, capabilities.maxZoom))
 
@@ -609,7 +770,8 @@ class FinderState(
 
     fun find() {
         if (coach.active && coach.phase != CoachPhase.Ready && !coach.phase.message && !coach.local) return
-        if (!memory.told && !scripting) { asking = true; return }
+        if (!memory.told && !scripting && !alone) { asking = true; return }
+        better?.cancel()
         tray = false
         taken = null
         // What the user tapped stays the subject, wherever the phone points by then.
@@ -630,13 +792,15 @@ class FinderState(
                 val before = zoom.value
                 if (autoZoom) launch { zoom.reset() }
                 else if (!ownZoom) launch { zoom.follow(seenZoom) }
-                if (live && autoZoom && before > zoom.spec.valueAt(zoom.spec.home.toFloat()) * 1.01f) delay(ZoomSettlesMs + 250)
+                if (live && autoZoom && before > zoom.spec.valueAt(zoom.spec.home.toFloat()) * 1.01f) delay(ZoomSettlesMs)
             }
             leftAt = zoom.value
             seenZoom = zoom.value
             baseZoom = seenZoom
             seen = shown()
-            val glimpse = visible()
+            // Right after opening or turning the camera round there is no picture yet. It comes within a moment.
+            var glimpse = visible(); var tries = 0
+            while (glimpse == null && live && tries++ < 25) { delay(100); glimpse = visible() }
             val tap = tapped?.takeIf { live && glimpse != null }?.let { it - trail.place(glimpse!!.at, pan) }
                 ?.let { Offset(it.x / seen.width + .5f, it.y / seen.height + .5f) }?.takeIf { it.x in 0f..1f && it.y in 0f..1f }
             // The answer will be about this moment. Movement counts from here, also what came while the picture was on its way.
@@ -659,35 +823,84 @@ class FinderState(
                 asked != null && sight != null && !scripting && now() - s.at < SameForMs && s.asked.tap == null && asked.tap == null && s.asked.wish == asked.wish &&
                     s.asked.front == asked.front && s.asked.autoZoom == asked.autoZoom && s.asked.faces.size == asked.faces.size && s.sight like sight
             }
-            val raw = before?.answer ?: ask(asked)
-            if (before != null) say("Same view, no scan used", 2_200)
-            else scanned = if (asked != null && sight != null && !scripting && (raw is CoachResult.Found || raw is CoachResult.NothingFound)) Scanned(sight, asked, raw, now()) else null
-            (raw as? CoachResult.Found)?.ideas?.firstOrNull().let { feel = it?.scene to it?.mood }
-            // The phone tries framings of its own, and everything is checked against the view the user has already.
-            val answer = if (asked == null || !live) raw else {
+            /** The phone tries framings of its own for what the scan found, and everything is checked against the view the user has already. */
+            fun checked(raw: CoachResult): CoachResult = if (asked == null || !live) raw else {
                 val shape = asked.picture.width.toFloat() / asked.picture.height
                 (if (raw is CoachResult.Found) CoachResult.Found(Framings.best(raw.ideas, asked.faces, shape, if (asked.autoZoom) asked.most ?: 1f else 1f, map, pointed)) else raw).checked(asked.faces, shape, asked = pointed)
             }
             spot = null
-            coachEngine?.last?.left?.takeIf { !scripting && before == null }?.let { memory.left = it; memory.leftDay = today(); scansLeft = it }
-            send(CoachEvent.Answered(answer))
-            if (coach.phase.message && standIn(answer)) return@launch
-            if (coach.phase.message) {
-                launch { scan.animateTo(0f, tween(260)) }
-                delay(MessageMs)
-                if (coach.phase.message) send(CoachEvent.Cancel)
+            val told = memory.told && !alone
+            if (scripting || asked == null) {
+                val raw = ask(asked)
+                scanned = null
+                (raw as? CoachResult.Found)?.ideas?.firstOrNull().let { feel = it?.scene to it?.mood }
+                send(CoachEvent.Answered(checked(raw)))
+                if (coach.phase.message) {
+                    launch { scan.animateTo(0f, tween(260)) }
+                    delay(MessageMs)
+                    if (coach.phase.message) send(CoachEvent.Cancel)
+                    return@launch
+                }
+                present(520)
                 return@launch
             }
-            gather.animateTo(1f, tween(520, easing = FastOutSlowInEasing))
-            send(CoachEvent.Gathered)
-            if (coach.phase == CoachPhase.Merged) {
-                launch { scan.animateTo(0f, tween(260)) }
-                merge()
-                return@launch
-            }
-            launch { scan.animateTo(0f, tween(260)) }
-            launch { ghost.animateTo(1f, tween(260)) }
-            framed.animateTo(1f, spring(1f, 380f))
+            // The phone's own answer comes first and needs nobody. The AI is asked at the same time.
+            feel = null to null
+            if (before == null && told) improve(asked, sight, ::checked)
+            val known = (before?.answer as? CoachResult.Found)?.let { f -> f.ideas.firstOrNull().let { feel = it?.scene to it?.mood }; checked(f) as? CoachResult.Found }?.ideas?.takeIf { it.isNotEmpty() }
+            if (before != null) say("Same view, no scan used", 2_200)
+            val shape = asked.picture.width.toFloat() / asked.picture.height
+            val own = known ?: withContext(Dispatchers.Default) { Framings.alone(asked.faces, shape, if (asked.autoZoom) asked.most ?: 1f else 1f, map, asked.tap?.let { it.x to it.y }) }
+            quiet = null
+            send(CoachEvent.Answered(CoachResult.Found(own)))
+            present(260)
+        }
+    }
+
+    /** What was found, drawn: the dots gather on it, then the two frames appear. */
+    private suspend fun present(gathering: Int) = coroutineScope {
+        gather.animateTo(1f, tween(gathering, easing = FastOutSlowInEasing))
+        send(CoachEvent.Gathered)
+        launch { scan.animateTo(0f, tween(260)) }
+        if (coach.phase == CoachPhase.Merged) { merge(); return@coroutineScope }
+        launch { ghost.animateTo(1f, tween(260)) }
+        framed.animateTo(1f, spring(1f, 380f))
+    }
+
+    /** The user said no to sending pictures. The phone answers alone until the app is opened anew. */
+    private var alone = false
+    private var better: Job? = null
+    /** The phone has shown its own framing, and the AI may still know a better one. */
+    var improving by mutableStateOf(false); private set
+
+    /** Asks the AI behind the phone's own answer. If one comes in time it takes its place. If not, nothing is lost and nothing is said. */
+    private fun improve(asked: CoachFrame, sight: SameView?, checked: (CoachResult) -> CoachResult) {
+        better = scope.launch {
+            improving = true
+            try {
+                val raw = ask(asked)
+                scanned = if (sight != null && (raw is CoachResult.Found || raw is CoachResult.NothingFound)) Scanned(sight, asked, raw, now()) else null
+                coachEngine?.last?.left?.let { memory.left = it; memory.leftDay = today(); scansLeft = it }
+                // The phone's own answer is never far away.
+                while (coach.phase == CoachPhase.Scanning) delay(50)
+                if (raw is CoachResult.LimitReached) say("No AI scans left. Try again ${raw.again}", 5_000)
+                val ideas = (checked(raw) as? CoachResult.Found)?.ideas.orEmpty()
+                if (ideas.isEmpty()) return@launch
+                (raw as CoachResult.Found).ideas.first().let { feel = it.scene to it.mood }
+                val was = coach.phase
+                send(CoachEvent.Better(ideas))
+                if (coach.phase == CoachPhase.Gathering && was != CoachPhase.Gathering) {
+                    job?.cancel()
+                    job = scope.launch {
+                        launch { ghost.animateTo(0f, tween(120)) }
+                        launch { closed.animateTo(0f, tween(160)) }
+                        if (!ownZoom) launch { glide(seenZoom, 200) }
+                        gather.snapTo(0f)
+                        launch { scan.animateTo(1f, tween(120)) }
+                        present(260)
+                    }
+                }
+            } finally { improving = false }
         }
     }
 
@@ -702,7 +915,8 @@ class FinderState(
     /** The answer to "a picture will be sent". */
     fun agree(yes: Boolean) {
         asking = false
-        if (yes) { memory.told = true; find() }
+        if (yes) { memory.told = true; alone = false } else alone = true
+        find()
     }
 
     /** The next photo from the same scan. The phone may have moved: it still counts from the same picture. */
@@ -757,7 +971,7 @@ class FinderState(
         }
     }
 
-    fun cancelCoach() { send(CoachEvent.Cancel); relax() }
+    fun cancelCoach() { better?.cancel(); send(CoachEvent.Cancel); relax() }
 
     /** The user does not want this frame. Quiet until the people or the view change. */
     fun hideFrame() { hush(); cancelCoach() }
@@ -829,6 +1043,7 @@ class FinderState(
 
     /** The shutter always works, whatever the coach is doing. */
     fun press() {
+        if (mode == Mode.Auto) { if (partyOn) stopParty() else startParty(); return }
         if (mode == Mode.Video) { if (recording) stopRecording() else startRecording(); return }
         if (countdown > 0) { timerJob?.cancel(); countdown = 0; return }
         if (timer == 0) { take(); return }
@@ -841,8 +1056,9 @@ class FinderState(
 
     fun take(byItself: Boolean = false) {
         val coached = coach.active
-        // After a scan the photo gets the Look that suits it best. Without one it is left as it is.
-        val dressed = coached && !coach.local && !coach.phase.message && look == null && (feel.first ?: feel.second) != null
+        // What the scan said helps to suggest Looks later. No Look is put on by it.
+        val told = coached && !coach.local && !coach.phase.message
+        val pressed = now()
         val people = if (byItself) PeopleFraming.main(faces, subject) else emptyList()
         val rated = score?.takeIf { live && now() - scoreAt < 1_000 }
         val note = noted(byItself, rated)
@@ -850,19 +1066,22 @@ class FinderState(
         if (live) { taken = scene(); changedSince = -1 }
         missing = null; goodShot = false; lacks = null
         auto.rest(now()); autoFill = 0f
-        taking++
+        taking++; shooting = true
         said = null
         asking = false
         review = null
-        if (coached) { job?.cancel(); send(CoachEvent.Shot) }
+        if (coached) { job?.cancel(); better?.cancel(); send(CoachEvent.Shot) }
         val shape = aspect
         val real = live
-        if (real && mode == Mode.Night) say("Hold still", 1_800)
+        // In little light the camera goes on for a while. Shown until it is done.
+        val dark = real && manyInTheDark()
+        if (dark || real && mode == Mode.Night) say(HoldStill, if (dark) Times.DimCaptureMs + 1_000 else 1_800)
         val edit = Edit(look = look, strength = if (look != null) .8f else LookBook.strength(faces.isNotEmpty()))
+        val turn = ++number
         scope.launch { try {
-            // First of all: this is the moment the user chose.
-            var rows = 1
-            val film = if (real) async(start = CoroutineStart.UNDISPATCHED) { if (camera?.enhanced != null) camera.shoot() else if (people.isNotEmpty()) burst { rows = it } else if (grainy) several() else camera?.shoot() } else null
+            // First of all: this is the moment the user chose. The camera goes on at once with the others.
+            val first = if (real) async(start = CoroutineStart.UNDISPATCHED) { camera?.shoot() } else null
+            val rest = first?.let { async(start = CoroutineStart.UNDISPATCHED) { burst(it, turn, shape, pressed, dark) } }
             launch { blink.animateTo(1f, tween(55, easing = LinearEasing)); blink.animateTo(0f, tween(65, easing = LinearEasing)) }
             val seen = visible()
             val taken = seen?.let { Shot((shot?.number ?: 0) + 1, it.picture.asImageBitmap(), look.takeIf { !real }, if (real) Kept.Finishing else Kept.Sample) }
@@ -870,69 +1089,145 @@ class FinderState(
                 shot = taken
                 launch { flight.snapTo(0f); flight.animateTo(1f, tween(320, easing = FastOutSlowInEasing)) }
             }
-            val got = film?.await()
-            // Only now: letting go earlier would zoom out before the picture is taken.
+            val got = first?.await()
+            if (real) scope.launch { keep(got, rest!!, shape, taken, edit, note.copy(scene = feel.first.takeIf { told }, mood = feel.second.takeIf { told }), pressed, dark) }
+            rest?.await()
+            if (dark && taking == 1 && said == HoldStill) { noteJob?.cancel(); said = null }
+            // Only now: letting go earlier would zoom out before the pictures are taken.
             if (coached && !coach.active) relax()
-            if (real) keep(got, shape, taken, edit, note.copy(outOf = rows, scene = feel.first.takeIf { dressed }, mood = feel.second.takeIf { dressed }))
-        } finally { taking--; refit() } }
+        } finally { taking--; shooting = taking > 0 } }
     }
 
-    /** Little light means grain. Several photos laid over each other have much less of it. */
-    private val grainy get() = mode == Mode.Night || camera?.dim == true && mode.coached && !torch
+    /** Each photo taken has a number, so that a new one ends the burst of the one before. */
+    private var number = 0
 
-    /** The first one is the moment the user chose. The others only clean it. */
-    private suspend fun several(): Film? {
-        val first = camera?.shoot() ?: return null
-        val others = ArrayList<ByteArray>()
-        val start = SystemClock.elapsedRealtime()
-        while (others.size < 3 && SystemClock.elapsedRealtime() - start < 1_500) others += camera.shoot()?.jpeg ?: break
-        return first.with(others)
+
+    /** More of the same moment, laid over the first later on. That is what takes the grain out, by day too. A phone that does this itself needs only one. */
+    private suspend fun burst(first: Deferred<Film?>, turn: Int, shape: Float, pressed: Long, dark: Boolean): List<More> {
+        val one = first.await() ?: return emptyList()
+        fun time() = now() - pressed
+        var each = time()
+        times.note(Times.First, each)
+        val cam = camera
+        if (cam == null || cam.enhanced != null) return emptyList()
+        val narrow = minOf(shape, 1 / shape)
+        val plan = Burst.plan(dark, false, maxOf(1f, .75f / narrow) * (zoom.value * coachZoom.value / (lensAt() ?: 1f)).coerceAtLeast(1f), cam.lit, cam.strong, store?.most(dark) ?: 6)
+        val more = ArrayList<More>()
+        /** Everything is taken within a second of the press, a little longer in the dark, or until the next press if that comes sooner. A slow phone takes fewer. */
+        fun fits(costs: Long) = turn == number && time() + costs <= if (dark) Times.DimCaptureMs else Times.CaptureMs
+        try {
+            while (more.size + 1 < plan.photos && fits(each)) {
+                val t = time()
+                more += More((cam.shoot() ?: break).jpeg)
+                each = time() - t
+                // Two of the same light tell what is grain. The others may take in more light if the phone is still enough.
+                if (dark && more.size == 1 && turn == number) cam.gather(true)
+            }
+        } finally { if (dark) cam.gather(false) }
+        // Where something is white or black, once with less and once with more light, which the camera has to be set to first.
+        if (cam.brackets && cam.strong && plan.photos < 6) for (stops in Burst.brackets(one.seen?.cells ?: ByteArray(0), cam.lit)) {
+            if (more.size >= 5 || !fits(each * 2)) break
+            cam.shoot(stops)?.let { more += More(it.jpeg, stops) }
+        }
+        times.note(Times.Last, time())
+        return more
     }
 
-    /** A few photos quickly, and the best of them: open eyes, sharp faces. */
-    private suspend fun burst(count: (Int) -> Unit): Film? {
-        val films = ArrayList<Film>()
-        val start = SystemClock.elapsedRealtime()
-        // On a slow camera fewer, so nobody has to stand still for long.
-        while (films.size < 5 && (films.size < 2 || SystemClock.elapsedRealtime() - start < 1_200)) films += camera?.shoot() ?: break
-        count(films.size)
-        if (films.size < 2) return films.firstOrNull()
-        val best = try { faceEngine?.best(films) ?: 0 } catch (e: Exception) { currentCoroutineContext().ensureActive(); 0 }
-        val chosen = films.getOrNull(best) ?: films[0]
-        return if (grainy) chosen.with(films.filter { it !== chosen }.take(3).map { it.jpeg }) else chosen
-    }
+    /** Little light, and no processing by the phone itself: many photos then make one. */
+    private fun manyInTheDark() = camera?.let { it.enhanced == null && it.strong && (it.dim && !torch || mode == Mode.Night) && (it.lit ?: 0f) <= .2f } == true
 
-    /** The original first, so nothing is lost, then the finished photo. */
-    private suspend fun keep(film: Film?, shape: Float, shot: Shot?, edit: Edit, note: Note) {
+    private fun lensAt() = if (camera?.front == true) null else capabilities.lenses.sorted().lastOrNull { it <= zoom.value * coachZoom.value * 1.02f }
+
+    /** Photos being merged and cleaned, by their id. */
+    private val working = HashMap<String, CompletableJob>()
+    /** What is being done to each photo, so that deleting it ends that. */
+    private val doing = HashMap<String, Job>()
+    /** Deleted ones: photos by their id, saved copies by their place. Whatever still comes in about them is ignored. */
+    private val gone = HashSet<Any>()
+
+    /** The original first, so nothing is lost, and on screen at once. Then the others beside it, and the finished photo in its place. */
+    private suspend fun keep(film: Film?, rest: Deferred<List<More>>, shape: Float, shot: Shot?, edit: Edit, note: Note, pressed: Long, dark: Boolean) {
         val from = store
-        // Before anything else, as everything after it needs the true shape.
-        val measured = film?.from?.let { s -> withContext(Dispatchers.Default) { shapes.judge(outline(film), film.seen, s) } }
-        if (measured != null) film.stretch = measured.stretch
-        val result = if (film == null) NoKeep(NotSaved.NoPicture) else from?.keep(film, shape, edit, note.copy(shape = measured)) ?: NoKeep(NotSaved.Other)
+        fun time() = now() - pressed
+        // In the shape that is known already. Looking whether this photo says the same must not keep anyone waiting.
+        val known = film?.from?.let { shapes.known(it, shape <= 1f) }
+        if (known != null) film.stretch = known.stretch
+        // The newest is on screen at once. Of photos in a row the earlier ones are not worth reading twice.
+        fun newest() = this.shot === shot || shot == null
+        val quick = if (film == null || !newest()) null else scope.async { from?.quick(film, shape, ThumbSide) }
+        val written = now()
+        val result = if (film == null) NoKeep(NotSaved.NoPicture) else from?.keep(film, shape, edit, note.copy(shape = known, upright = shape <= 1f, dark = dark)) ?: NoKeep(NotSaved.Other)
+        times.note(Times.Written, now() - written)
         if (result is NoKeep) {
             shot?.kept = Kept.Failed
-            trouble = Trouble(result.reason, film?.let { { shot?.kept = Kept.Finishing; scope.launch { keep(it, shape, shot, edit, note) } } })
+            trouble = Trouble(result.reason, film?.let { { shot?.kept = Kept.Finishing; scope.launch { keep(it, rest, shape, shot, edit, note, now(), dark) } } })
             return
         }
-        var frame = (result as Keep).frame
-        if (edit.look == null && (note.scene ?: note.mood) != null) from!!.suits(frame)?.let { name -> frame = frame.copy(edit = edit.copy(look = name)); from.change(frame) }
-        frames = listOf(frame) + frames
-        shot?.frame = frame
-        val ready = from!!.show(frame, ThumbSide)
-        if (ready != null) shot?.picture = ready.asImageBitmap()
-        if (shot?.kept == Kept.Finishing) shot.kept = Kept.Waiting
-        when {
-            saveAll -> save(frame)
-            // Photos that take themselves never interrupt.
-            note.byItself -> say("Good shot. It waits in your photos", 2_600)
-            // The next photo is already being taken.
-            taking > 1 || shot == null || this.shot !== shot || viewing || settings || ready == null -> Unit
-            else -> review = frame.id
+        val frame = (result as Keep).frame
+        val done = Job(); working[frame.id] = done; doing[frame.id] = currentCoroutineContext().job
+        try {
+            frames = listOf(frame) + frames
+            shot?.frame = frame
+            val ready = quick?.await() ?: if (newest()) from!!.show(frame, ThumbSide) else null
+            if (ready != null) { shot?.picture = ready.asImageBitmap(); times.note(Times.Seen, time()) }
+            if (shot?.kept == Kept.Finishing && !saveAll) shot.kept = Kept.Waiting
+            // The big picture would hide "Hold still", and the phone would be lowered.
+            if (dark) rest.await()
+            when {
+                saveAll -> Unit
+                // Photos that take themselves never interrupt.
+                note.byItself -> say("Good shot. It waits in your photos", 2_600)
+                // The next photo is already being taken.
+                taking > 1 || shot == null || this.shot !== shot || viewing || settings || ready == null || frame.id in gone -> Unit
+                else -> review = frame.id
+            }
+            // While the others are being taken there is time for a look at its shape.
+            val measured = film!!.from?.let { s -> withContext(Dispatchers.Default) { shapes.judge(outline(film), film.seen, s) } }
+            val more = rest.await()
+            if (more.isNotEmpty()) from!!.add(frame, more)
+            if (measured != null && measured != known) current(frame.id)?.let { f -> reshape(f, measured)?.let { if (it.note.shape?.stretch != known?.stretch && newest()) renew(f, it) } }
+            // Finished in the size of the screen first, which is what everybody waits for.
+            val shown = newest() && from!!.preview(current(frame.id) ?: return)
+            if (shown && (newest() || review == frame.id)) { from!!.show(current(frame.id) ?: return, ThumbSide)?.let { p -> shot?.picture = p.asImageBitmap() }; times.note(Times.Ready, time()) }
+            finish(frame.id, shot, shown)
+            if (!shown) times.note(Times.Ready, time())
+            if (autoLook && edit.look == null) from!!.gentle(current(frame.id) ?: return)?.let { name -> current(frame.id)?.takeIf { it.edit.look == null }?.let { change(it, it.edit.copy(look = name, strength = LookBook.AutoStrength)) } }
+            times.note(Times.Full, time())
+        } finally { working -= frame.id; doing -= frame.id; done.complete() }
+        // One whose shape nobody knows stays in the app until it is known.
+        if (saveAll) current(frame.id)?.takeIf(::settled)?.let(::save)
+    }
+
+    private fun note(id: String, change: (Note) -> Note) { frames = frames.map { if (it.id == id) it.copy(note = change(it.note)) else it } }
+
+    /** Merges and cleans a photo while the first of it is already on screen. */
+    private suspend fun finish(id: String, shot: Shot?, shown: Boolean = false) {
+        val from = store ?: return
+        val got = from.finish(current(id) ?: return)
+        // Deleted in the meantime, or changed: then only what is new here counts.
+        val now = current(id) ?: return
+        val next = now.copy(note = now.note.copy(merged = got.frame.note.merged, left = got.frame.note.left, grain = got.frame.note.grain, work = got.frame.note.work), width = got.frame.width, height = got.frame.height, raw = false)
+        frames = frames.map { if (it.id == id) next else it }
+        if (shot?.frame?.id == id) { shot.frame = next; if (!shown && (this.shot === shot || review == id)) from.show(next, ThumbSide)?.let { shot.picture = it.asImageBitmap() } }
+    }
+
+    /** Goes on with what was left undone when the app was closed. */
+    private fun goOn(all: List<Frame>) = if (partyOn) Unit else all.filter { (it.raw || it.interrupted) && it.id !in working && it.id !in saving }.reversed().forEach { f ->
+        val done = Job(); working[f.id] = done
+        doing[f.id] = scope.launch {
+            try { shaped(f); if (f.raw) finish(f.id, shot?.takeIf { it.frame?.id == f.id }) } finally { working -= f.id; doing -= f.id; done.complete() }
+            if (f.interrupted) current(f.id)?.let(::save)
         }
     }
 
     /** The photo stays in the row "Not saved yet". */
     fun leaveReview() { review = null }
+
+    var autoLook by mutableStateOf(memory.autoLook); private set
+    @Volatile private var softly = memory.natural
+    var natural by mutableStateOf(memory.natural); private set
+    fun chooseNatural(on: Boolean) { natural = on; softly = on; memory.natural = on }
+    fun chooseAutoLook(on: Boolean) { autoLook = on; memory.autoLook = on }
 
     fun chooseSaveAll(on: Boolean) { saveAll = on; memory.saveAll = on }
 
@@ -946,8 +1241,12 @@ class FinderState(
         val shown = shot?.takeIf { it.frame?.id == frame.id }
         shown?.kept = Kept.Saving
         scope.launch {
+            // All photos of the moment have to be there first.
+            working[frame.id]?.join()
             val wanted = current(frame.id) ?: frame
             val (done, result) = try { store?.save(wanted) ?: (wanted to NotSaved.Other) } finally { saving -= frame.id }
+            // Deleted while it was being written: then the copy goes too.
+            if (frame.id in gone) { if (result is Saved) store?.delete(result); return@launch }
             // What was changed while it was being written stays.
             val next = done.copy(edit = current(frame.id)?.edit ?: done.edit)
             frames = frames.map { if (it.id == next.id) next else it }
@@ -987,6 +1286,35 @@ class FinderState(
     suspend fun findLooks() { ownLooks = store?.ownLooks().orEmpty() }
     suspend fun bringLook(file: android.net.Uri): Pair<String?, String?> = (store?.bringLook(file) ?: (null to "This does not work here.")).also { findLooks() }
     suspend fun removeLook(name: String) { store?.removeLook(name); if (name in hearts) heart(name); findLooks() }
+
+    /** Grades someone suggests for the photo [id], and who did. */
+    class Graded(val id: String, val all: List<Suggestion>, val why: String)
+    var graded by mutableStateOf<Graded?>(null); private set
+    /** The photo that is being looked at for a grade. */
+    var grading by mutableStateOf<String?>(null); private set
+    /** The user has not been told yet that a picture goes to an AI service. */
+    val asksFirst get() = !memory.told && coachEngine != null
+    fun agreeCoach() { memory.told = true }
+    /** One tap, one question. If the AI does not answer, or is not wanted, this phone suggests its own. */
+    fun gradeIt(frame: Frame, ai: Boolean) {
+        val from = store ?: return
+        if (grading != null) return
+        grading = frame.id; graded = null
+        scope.launch {
+            try {
+                val engine = coachEngine?.takeIf { ai }
+                val answer = if (engine == null) null else from.show(frame.copy(edit = frame.edit.copy(grade = null, areas = emptyList(), look = null)), 768)?.let { b ->
+                    // Not knowing whether anyone is in it counts as someone.
+                    val people = lookFor(b)?.isNotEmpty() ?: true
+                    withTimeoutOrNull(CoachTimeoutMs + 2_000) { engine.grade(b, people, privateOnly = true) }
+                }
+                if (engine != null) engine.last?.left?.let { memory.left = it; memory.leftDay = today(); scansLeft = it }
+                graded = if (answer != null) Graded(frame.id, answer, "Three ideas from AI. Tap one, then change what you like.")
+                else from.suggest(frame).let { own -> Graded(frame.id, own, if (own.isEmpty()) "No idea for this photo. Try it by hand." else if (engine != null) "No answer from the AI. This phone suggests these." else "This phone suggests these.") }
+            } finally { grading = null }
+        }
+    }
+    suspend fun keepLook(edit: Edit): String? = store?.keepLook(edit)?.also { findLooks() }
 
     /** Nobody looks at photos any more. */
     fun rest() { store?.rest() }
@@ -1047,6 +1375,14 @@ class FinderState(
 
     fun clearWish() { wish = null }
 
+    /** What was done to a photo, for the phone report. Nothing about what it shows. */
+    private fun told(f: Frame): String {
+        fun n(v: Float?) = if (v == null) "not measured" else "%.3f".format(java.util.Locale.ROOT, v)
+        val s = f.note.shape
+        val by = if (s == null) "nobody looked" else if (s.chosen) "chosen by the user" else if (s.waits) "not known yet" else if (s.remembered) "remembered" else if (s.measured != null) "measured on it" else "left as it came"
+        return "Photo, ${if (f.raw) "quick version" else if (f.note.grain == null) "not finished" else "finished"}, ${f.note.merged} merged, ${f.note.left} left out, ${f.note.work ?: "no steps"}. Shape: corrected by ${n(s?.stretch)}, $by, measured ${n(s?.measured)}, ${s?.from ?: "no camera"}, ${s?.sizes ?: "no sizes"}, ${f.width} x ${f.height}"
+    }
+
     /** Text about the phone, for whoever looks into a problem. */
     fun report(context: android.content.Context): String {
         val c = context.resources.configuration
@@ -1055,7 +1391,7 @@ class FinderState(
             "${app.versionName} (${androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(app)})", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}", "Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.VERSION.SDK_INT})",
             camera?.capabilities, camera?.facts().orEmpty(), camera?.photo?.let { "${it.width} x ${it.height}" }, camera?.way, camera?.stats, lastFaces,
             "${c.screenWidthDp} x ${c.screenHeightDp} dp, text ${(c.fontScale * 100).roundToInt()}%", ears.let { if (it?.able != true) "none" else if (it.private) "on the phone" else "the phone's service" },
-            coachEngine?.last, camera?.lastError, camera?.source?.sizes, shapes.lines(), change,
+            coachEngine?.last, camera?.lastError, camera?.source?.sizes, shapes.lines() + frames.take(3).map(::told), change, times.lines(),
         )
     }
 
@@ -1284,21 +1620,6 @@ class FinderState(
         if (!kept) send(CoachEvent.People(ideas, index))
     }
 
-    /** No answer from a scan, but people in view: the phone frames them itself. True if it did. */
-    private fun standIn(answer: CoachResult): Boolean {
-        if (now() - planAt > 1_000 || plan.ideas.isEmpty()) return false
-        val why = when (answer) {
-            is CoachResult.LimitReached -> "No scans left. Framed on the phone"
-            CoachResult.Offline -> "No connection. Framed on the phone"
-            is CoachResult.NothingFound -> null
-            else -> "No answer. Framed on the phone"
-        }
-        if (why != null) say(why, 4_000)
-        quiet = null
-        if (plan.good) cancelCoach() else show(plan.ideas, 0, facesPan, shown())
-        return true
-    }
-
     private suspend fun lookFor(picture: Bitmap): List<Face>? = try { faceEngine?.find(picture, FaceEngine.Perhaps) } catch (e: Exception) { currentCoroutineContext().ensureActive(); null }
 
     /** The row where the horizon runs through the view, if the phone looks that way and a long level edge is really there. */
@@ -1338,8 +1659,8 @@ class FinderState(
     suspend fun recall() {
         val from = store ?: return
         val now = shot
-        val album = from.all()
-        var mine = from.frames()
+        val album = from.all()?.filter { it.uri !in gone }
+        var mine = from.frames().filter { it.id !in gone }
         if (album != null) {
             photos = album
             // Deleted in another app: then its original and its notes go too.
@@ -1349,7 +1670,8 @@ class FinderState(
         }
         // A photo taken in the meantime is newer.
         if (shot !== now) return
-        frames = mine
+        frames = mine.filter { it.id !in gone }; photos = photos.filter { it.uri !in gone }
+        goOn(mine)
         if (now != null && now.kept in listOf(Kept.Finishing, Kept.Saving, Kept.Sample, Kept.Failed)) return
         val newest = mine.firstOrNull()?.takeIf { it.saved == null }?.let { Item(it, null) } ?: photos.firstOrNull()?.let { p -> Item(mine.firstOrNull { it.saved == p.uri }, p) } ?: items.firstOrNull()
         if (newest != null && (now?.frame?.id == newest.frame?.id && newest.frame != null || newest.saved != null && now?.saved == newest.saved)) return
@@ -1362,16 +1684,127 @@ class FinderState(
     /** Large enough to fill the screen. */
     suspend fun open(photo: Saved, side: Int = 1080): Bitmap? = store?.open(photo, side)
 
-    /** The photo, its original and its notes. False if the phone would not let go of it. */
-    suspend fun delete(item: Item): Boolean {
-        val from = store ?: return false
-        if (item.saved != null) { if (!from.delete(item.saved)) return false; photos = photos - item.saved }
-        item.frame?.let { f -> from.forget(f); frames = frames.filter { it.id != f.id }; if (review == f.id) review = null }
-        val s = shot
-        if (s != null && (s.saved != null && s.saved == item.saved || s.frame != null && s.frame?.id == item.frame?.id)) { shot = null; recall() }
+    /**
+     * The photo, its original and its notes. It is off the screen at once, and nothing goes on being done to it. The files go behind
+     * that. If the phone will not let go of the copy in its gallery, the photo comes back, and we say so.
+     */
+    fun delete(item: Item) {
+        val from = store ?: return
+        val start = now()
+        val f = item.frame; val s = item.saved
+        val was = photos.indexOf(s) to frames.indexOfFirst { it.id == f?.id }
+        f?.let { gone += it.id; doing.remove(it.id)?.cancel(); working.remove(it.id)?.complete(); if (review == it.id) review = null }
+        s?.let { gone += it.uri }
+        if (s != null) photos = photos - s
+        if (f != null) frames = frames.filter { it.id != f.id }
+        val shown = shot?.let { it.saved != null && it.saved == s || it.frame != null && it.frame?.id == f?.id } == true
+        if (shown) shot = null
         if (items.isEmpty() && shot == null) viewing = false
-        return true
+        times.note(Times.Delete, now() - start)
+        scope.launch {
+            if (s != null && !from.delete(s)) {
+                gone -= s.uri; f?.let { gone -= it.id }
+                if (s !in photos) photos = photos.toMutableList().apply { add(was.first.coerceIn(0, size), s) }
+                if (f != null && frames.none { it.id == f.id }) frames = frames.toMutableList().apply { add(was.second.coerceIn(0, size), f) }
+                say("The phone would not delete it", 4_000)
+            } else if (f != null) from.forget(f)
+            if (shown) recall()
+        }
     }
+
+    /** What "Auto photos" waits for, and whether the phone stands by itself. */
+    var party by mutableStateOf(Party.Fireworks); private set
+    var stand by mutableStateOf(false)
+    var partyOn by mutableStateOf(false); private set
+    /** How many good ones it holds now. */
+    var picked by mutableIntStateOf(0); private set
+    /** The phone is warm, so fewer are taken. */
+    var warm by mutableStateOf(false); private set
+    private var partyJob: Job? = null
+    fun choose(next: Party) { if (partyOn || next == party) return; blind(); party = next }
+
+    /** ISO low and the same shutter all the time. Null values leave it to the camera, on phones that allow nothing else. */
+    private fun sparkLight(): Manual {
+        val can = capabilities.manual; val iso = can.iso; val shutter = can.shutterNs
+        val far = 0f.takeIf { can.nearestFocus != null }
+        val lens = if (stand) false.takeIf { capabilities.steadyPhoto } else steadyLens.takeIf { capabilities.steadyPhoto }
+        return if (iso == null || shutter == null) Manual(focus = far, steadyPhoto = lens)
+        else Manual((if (stand) 100 else 200).coerceIn(iso), (1_000_000_000L / if (stand) 8 else 30).coerceIn(shutter), far, steadyPhoto = lens)
+    }
+
+    private fun startParty() {
+        val cam = camera ?: return; val from = store ?: return
+        if (partyOn || !live || cam.status != CameraStatus.Running) return
+        hush(); tray = false; review = null; torch = false; unfocus()
+        seconds = 0; picked = 0; warm = false; partyOn = true
+        val kind = party; val shape = aspect; val begin = now()
+        val watch = BurstWatch(); val flash = Channel<Unit>(Channel.CONFLATED)
+        val before = cam.watcher
+        val ear = { g: LumaGrid -> before?.invoke(g); if (watch.see(g, now())) flash.trySend(Unit); Unit }
+        if (kind == Party.Fireworks) cam.watcher = ear
+        partyJob = scope.launch {
+            val best = Best(if (kind == Party.Fireworks) 15 else 20); val people = PeoplePick(); var group = 0
+            try {
+                // The new light first, or it would be taken for a burst.
+                delay(700)
+                if (kind == Party.Fireworks) { watch.rest(now(), 0); flash.tryReceive() }
+                while (partyOn && now() - begin < PartyMs) {
+                    warm = !cam.strong
+                    if (kind == Party.Fireworks) { if (withTimeoutOrNull(1_000) { flash.receive() } == null) continue }
+                    else {
+                        delay(if (warm) 2_500 else 900)
+                        // Somebody is there, and the phone is held fairly still.
+                        if (faces.isEmpty() || speed > .5f) continue
+                    }
+                    if (!partyOn) break
+                    group++
+                    val rated = score?.takeIf { now() - scoreAt < 1_000 }?.total
+                    shooting = true
+                    // A burst opens within a second or so: several in a row, and the best stays.
+                    val films = ArrayList<Film>()
+                    try { for (i in 0 until if (kind == Party.People || warm) 1 else 3) { films += cam.shoot() ?: break; if (!partyOn) break } } finally { shooting = taking > 0 }
+                    watch.rest(now(), if (warm) 4_000 else 300)
+                    flash.tryReceive()
+                    val dark = cam.dim
+                    val picks = withContext(Dispatchers.Default) { films.map { f -> pick(f, kind, people, rated, group) } }
+                    val at = picks.indices.maxByOrNull { picks[it].score } ?: continue
+                    val p = picks[at]
+                    if (p.score <= 0 || !best.wants(p)) continue
+                    val film = films[at]
+                    val known = film.from?.let { shapes.known(it, shape <= 1f) }
+                    if (known != null) film.stretch = known.stretch
+                    val note = noted(true, null).copy(shape = known, upright = shape <= 1f, dark = kind == Party.People && dark, party = kind.title)
+                    val got = from.keep(film, shape, Edit(), note)
+                    if (got !is Keep) { trouble = Trouble((got as NoKeep).reason, null); break }
+                    frames = listOf(got.frame) + frames
+                    best.put(Pick(got.frame.id, p.score, p.view, p.group)).forEach { id -> frames.firstOrNull { it.id == id && it.saved == null }?.let(::drop) }
+                    picked = best.size
+                }
+            } finally {
+                if (cam.watcher === ear) cam.watcher = before
+                partyOn = false
+            }
+            // Nothing heavy ran until now, which kept the phone cool.
+            val top = best.top?.let { t -> frames.firstOrNull { it.id == t.id } }
+            if (top != null) from.show(top, ThumbSide)?.let { b -> shot = Shot((shot?.number ?: 0) + 1, b.asImageBitmap(), null, Kept.Waiting).also { it.frame = top } }
+            say(when (best.size) { 0 -> "No good moment this time"; 1 -> "1 photo waits in your photos"; else -> "${best.size} photos wait in your photos" }, 5_000)
+            goOn(frames)
+        }
+    }
+    /** Ends after the photo that is being taken. */
+    fun stopParty() { partyOn = false }
+
+    /** Looks at one photo, in a small copy and only in memory. */
+    private suspend fun pick(f: Film, kind: Party, people: PeoplePick, rated: Int?, group: Int): Pick {
+        val b = glance(f.jpeg) ?: return Pick("", 0f, null, group)
+        val up = if (f.turn == 0) b else Bitmap.createBitmap(b, 0, 0, b.width, b.height, android.graphics.Matrix().apply { postRotate(f.turn.toFloat()) }, false)
+        val p = BitmapPixels(up)
+        return if (kind == Party.Fireworks) Pick("", fireworks(p), null, group)
+        else Pick("", people.score(lookFor(up).orEmpty(), Merge.sharpness(p), rated), SameView.of(p), group)
+    }
+
+    /** A photo of its own that something better took the place of. The user never saw it. */
+    private fun drop(f: Frame) { gone += f.id; frames = frames.filter { it.id != f.id }; scope.launch { store?.forget(f) } }
 
     private fun startRecording() { seconds = 0; paused = false; tray = false; recording = true }
     private fun stopRecording() { recording = false; paused = false }
@@ -1383,7 +1816,7 @@ class FinderState(
         timerJob?.cancel(); countdown = 0
         if (coach.active) cancelCoach()
         stopRecording()
-        unfocus()
+        unfocus(); stopParty()
         val before = mode
         mode = next
         // Faces look better from a step back, so portrait starts at 2x where the phone can.
@@ -1395,7 +1828,7 @@ class FinderState(
     /** The screen went away. Nothing may keep running, and a coach that missed the movement would point the wrong way. */
     fun away() {
         timerJob?.cancel(); countdown = 0
-        stopRecording()
+        stopRecording(); stopParty()
         torch = false
         unfocus()
         closeTalk()
@@ -1404,6 +1837,7 @@ class FinderState(
     }
 
     fun flip() {
+        stopParty()
         blind()
         if (coach.active) cancelCoach()
         unfocus()
@@ -1457,6 +1891,7 @@ class FinderState(
             Preset.Recording -> { mode = Mode.Video; recording = true; seconds = 12 }
             Preset.Night -> mode = Mode.Night
             Preset.Portrait -> mode = Mode.Portrait
+            Preset.Party -> { mode = Mode.Auto; partyOn = true; seconds = 754; picked = 7 }
             Preset.Pro -> mode = Mode.Pro
         }
     }

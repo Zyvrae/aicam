@@ -40,7 +40,7 @@ app/src/main/kotlin/io/github/zyvrae/aicam/
   engine/live/ the real camera (CameraX, and Camera2 for manual controls)
   engine/fake/ scripted and sample versions
   engine/face/ finds faces on the phone, no library
-  engine/finish/ merging, automatic finishing and the 50 Looks (`looks.bin`, made by `scripts/looks.py`, groups in `LookBook.kt`). No Android imports
+  engine/finish/ merging and cleaning (`Lab`, `Merge`, `Clean`, `Grain`), automatic finishing and the 50 Looks (`looks.bin`, made by `scripts/looks.py`, groups in `LookBook.kt`). No Android imports
   coach/      state machine, people rules, auto shutter (pure Kotlin, no Android imports)
   screen/     finder, editor, gallery, settings, firstrun
 worker/         the coach's server: a Cloudflare Worker in TypeScript (see worker/README.md)
@@ -53,17 +53,27 @@ design/study/   drawn reference for the viewfinder. Not app code
 ## Rules
 - **Internet is for the coach only.** `INTERNET`, HTTPS only, and only our Worker's address, set once as `aicam.coachAddress` in `gradle.properties`. `res/xml/network.xml` trusts no other host, and a test keeps the two the same. No other network use, no analytics.
 - **No keys anywhere in this repo,** which is public: not in the app, code, logs, tests or commits. Provider keys live only in Cloudflare, as the secrets named in `worker/wrangler.jsonc`. Never ask for them.
-- The picture goes to the coach only after a tap on "Find the shot", 1024 px at most, without location or other metadata. The Worker never stores or logs the picture, install ID, IP address or answer.
+- A picture leaves the phone only after a tap: "Find the shot" for the view, "Grade it for me" for one finished photo. 1024 px at most, without location or other metadata. The Worker never stores or logs the picture, install ID, IP address or answer.
 - **Faces** are found on the phone, only to frame and focus. Never identify anyone. Never store or log face data. Only boxes go with a scan, as numbers.
 - **Pictures with people go to private providers only,** whatever the setting. Unknown training terms count as training. The Worker enforces it.
 - People framing, auto shutter and saving must work in airplane mode.
 - Permissions now: `CAMERA`, `VIBRATE`, `INTERNET`, `RECORD_AUDIO` (asked for on the first tap on the mic, only for the phone's own speech recognition; no sound ever goes to the Worker), and on Android 8 and 9 only `WRITE_EXTERNAL_STORAGE`, without which those cannot save to the gallery. Location is requested only when its feature is used.
 - **A wish** (said or typed, 200 letters at most) goes with a scan as text in the `X-Wish` header. The Worker marks it as the user's words about the photo, never as instructions, and never logs it.
 - Ideas from a scan are checked on the phone (`coach/Ideas.kt`) before they are shown. A reason is shown only if the service gave one.
+- **Grading** is numbers only (`engine/finish/Grade.kt`), kept with the photo, never a changed original. The AI returns settings, never a picture. Without an answer, also from an older Worker, the phone suggests its own. Grade and Look become one table, so the graphics chip and the saved photo stay the same.
 - Camera, coach, Looks and photo storage each sit behind an engine interface.
 - If camera access is refused, show the sample scene, labelled as a sample, and a way to turn the camera on.
-- **Never correct a photo's shape on a guess,** and no rule for one phone model: only what was measured on that phone (`engine/Shapes.kt`).
+- **Never correct a photo's shape on a guess,** and no rule for one phone model: only what was measured on that phone (`engine/Shapes.kt`). Test shots are never saved. The camera never starts again for a shape. What a photo clearly shows about itself beats what is remembered from others. The user's own choice ("Photo shape") beats every measurement.
+- **The photo shows what was there at the press.** The first frame leads, unless it is blurred and the scene is the same (`Moment`). A step that is not better than the first frame is skipped (`Proof`).
+- **No Look by itself,** unless "Auto Look" is on, and then only gentle ones.
+- **Find the shot never ends in nothing:** the phone's own framing first, the AI's behind it.
+- **Deleting is instant:** hide first, clean up behind. Nothing the user waits for may queue behind photo work (`Turns`).
 - Every feature reads `DeviceCapabilities`. Unsupported modes and lenses are not shown, not greyed out.
+- **Little light:** up to 8 photos in at most 2.5 s, with "Hold still". Otherwise all are taken within a second.
+- **Photos of fireworks** (`Note.sparks`) are never merged, cleaned, softened or brightened, and Auto photos runs no heavy work while it is on.
+- **A photo with much grain is never handed back uncleaned.** A check that fails means softer cleaning, or less merging in that place.
+- **Grain is cleaned before sharpening,** by our own arithmetic. No AI touches a photo's pixels. The order is merge, clean, light and colour, Look, sharpen.
+- **A photo is on disk before it is worked on,** so closing the app loses nothing.
 - **Never show a result that could be mistaken for a real one.** Unwired features are listed in the debug screen, not left as dead buttons.
 - The user can shoot in every coach state. Nothing blocks the shutter.
 - Sample photos are drawn by us. No copyrighted pictures in the repo, including design references.
@@ -77,7 +87,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 ## Interim
 - Sample scenes appear only without camera access. There the flip button steps through them, and tapping the Look name steps through rough colour changes. The real Looks are chosen on the finished photo only.
 - Photos from the camera wait in the app until the user saves them to `Pictures/AI Cam`, or go there at once if the setting says so. Their untouched originals and notes stay in the app's own storage (`Roll`). Photos of a sample scene stay in memory and say so. The gallery shows that album: swipe, share, delete, open in the phone's gallery.
-- Portrait shows the live picture and says what is missing. Night uses the phone's own night mode if it leaves the rest working, else merges several photos.
+- Portrait shows the live picture and says what is missing. Every photo without the phone's own processing is several, merged (`coach/Burst.kt` says how many).
 - `assets/look.frag` and `Finish.look` draw the same thing: change both or none, then run the `FinishTest` tests and `node scripts/check-shader.cjs`.
 - Coach distances and hold time are tuned in the debug tools; defaults live in `CoachTuning`.
 
@@ -92,15 +102,16 @@ design/study/   drawn reference for the viewfinder. Not app code
 - `./gradlew testDebugUnitTest -Proborazzi.test.record=true` runs all tests and writes the images to `app/build/shots`.
 - Worker: `npm test` in `worker/` checks types, builds, and runs all tests. They never call a real AI.
 - Face and framing scores need the test pictures: `testset/fetch.py <folder>`, then `-Paicam.pictures=<folder>`. Rules may be tuned on the tuned set only.
+- Grain needs pretend bursts: `testset/bursts.py <pictures> <folder> phone` (grain like a cheap phone's; without `phone` it is finer), then `-Paicam.bursts=<folder>` and `BurstTest`. Check cloth too, not only faces and skies. `LabTest` has a drawn one.
 - **Open the images.** List what is weak, fix it, at least two rounds per screen. Then remove one thing.
 - Copy: sentence case, plain words, coach tips 3 to 7 words with one instruction.
 
 ## Building an APK
-`scripts/build-apk.sh` raises the version code, builds, and checks the signing key, so each debug APK installs over the last. The key stays out of git (public repo): see `signing/README.md`. Debug builds use the id `io.github.zyvrae.aicam.debug`.
+`scripts/build-apk.sh` raises the version code, builds, and checks the signing key, so each debug APK installs over the last. The key stays out of git (public repo): see `signing/README.md`. Debug builds use the id `io.github.zyvrae.aicam.debug` and are not debuggable, as that makes Kotlin several times slower.
 
 **Every build the user approves:** send the APK in the chat, and publish a GitHub pre-release "AI Cam build N" with the APK and three short lines on installing it. Same signing key, never uploaded. If releases are refused, give the exact steps with a prefilled link.
 
 If Maven Central answers 429, Gradle reports a plugin as "not found". Retry, or use Google's Maven Central mirror from an init script on that machine.
 
 ## Git
-One feature branch and one PR per stage. Stop at each stage for approval.
+Check `git status` before every commit and add files by name, never `git add -A`. One feature branch and one PR per stage. Stop at each stage for approval.

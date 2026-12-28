@@ -21,7 +21,8 @@ export interface Services extends AskOptions {
 
 type Reply = { result: string; [more: string]: unknown };
 
-export async function scan(request: Request, s: Services): Promise<Response> {
+/** [grading]: a finished photo, for which only settings come back. The same checks, limits and services. */
+export async function scan(request: Request, s: Services, grading = false): Promise<Response> {
   const start = s.now();
   let provider = "none";
   let error = "";
@@ -40,8 +41,8 @@ export async function scan(request: Request, s: Services): Promise<Response> {
     const install = request.headers.get("x-install-id") ?? "";
     if (!/^[A-Za-z0-9-]{16,64}$/.test(install)) return refuse(400, "install_id");
     const q = new URL(request.url).searchParams;
-    const finder = number(q.get("shape"), 0.4, 2.5);
-    const front = q.get("front");
+    const finder = grading ? 1 : number(q.get("shape"), 0.4, 2.5);
+    const front = grading ? "0" : q.get("front");
     const reach = readReach(q);
     const think = q.get("think");
     if (finder === null || !reach || (front !== "0" && front !== "1") || (think !== null && think !== "none" && think !== "low")) return refuse(400, "numbers");
@@ -79,16 +80,17 @@ export async function scan(request: Request, s: Services): Promise<Response> {
     if ("again" in mine) { error = "daily"; return reply(429, { ...limit(mine.again), left: 0 }); }
 
     const shape = size.width / size.height;
-    const outcome = await ask({ picture, shape, front: front === "1", seen, wish, privately, only, think }, deadline, s, board);
+    const outcome = await ask({ picture, shape, front: front === "1", seen, wish, privately, only, think, grading }, deadline, s, board);
     error = outcome.errors.join(",");
-    if (!outcome.answer) {
+    if (outcome.provider === null) {
       // Our failure should not cost someone a scan.
       s.giveBack(key);
       return outcome.again !== null ? reply(429, { ...limit(outcome.again), left: 0, test: { errors: outcome.errors } }) : reply(502, { result: "failed", test: { errors: outcome.errors } });
     }
     provider = outcome.provider;
-    const answer = outcome.answer;
     const about = { provider, private: privately, ms: s.now() - start, left: mine.left };
+    if (outcome.grades) return reply(200, { result: "graded", grades: outcome.grades, ...about, test: { errors: outcome.errors, tokens: outcome.tokens, ai_ms: outcome.aiMs } });
+    const answer = outcome.answer!;
     // For testing. Never shown in the app's finder.
     const facts = { scene: answer.scene, errors: outcome.errors, tokens: outcome.tokens, ai_ms: outcome.aiMs };
     const ideas = answer.found ? answer.ideas : [];
