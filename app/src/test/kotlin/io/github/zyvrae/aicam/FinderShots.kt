@@ -151,6 +151,10 @@ abstract class FinderShots(private val phone: String, private val qualifiers: St
         compose.runOnIdle { state.take() }; compose.waitForIdle(); compose.mainClock.advanceTimeBy(400)
         set("waiting") { state.leaveReview() }
         set("waiting-row") { state.start = null; state.viewing = true }
+        set("party-ready") { state.viewing = false; state.choose(Mode.Auto) }
+        set("party-people") { state.choose(io.github.zyvrae.aicam.coach.Party.People) }
+        set("party-on") { state.choose(io.github.zyvrae.aicam.coach.Party.Fireworks); state.press() }
+        set("party-off") { state.stopParty() }
         set("white") { state.viewing = false; state.choose(Mode.Pro); state.dial = io.github.zyvrae.aicam.screen.finder.Dial.White }
         io.github.zyvrae.aicam.screen.finder.Dial.entries.forEach { d -> set("ring-$d".lowercase()) { state.dial = d } }
     }

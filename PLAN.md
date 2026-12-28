@@ -115,6 +115,13 @@ What was wrong, checked in the code: automatic zoom went to about 2x, which enla
 - **Groq stays on `none`.** On 2026-12-23, with three test pictures of people, `low` ran out of its 4 seconds every time. `none` answered two in 1.6 s, then the shared free limit was used up. Enough for time.
 - **`none` on 16 private pictures, 2026-12-24,** with the instructions from before build 5: an answer every time, in 1.1 to 2.8 s. The first idea had the right subject in 15; once it named only the baby of a family of three. It cut nobody off, but in 15 of 16 it was simply the whole view, so that says little about close crops. Mistakes: later ideas cut through a head in 3 pictures, and it called the phone tilted in 12 of 16, though most of them look straight. So the Worker now drops later ideas that cut a head, does not let an idea about one of several people lead, and drops tips about tilt, as the phone measures that. The new instructions have not been tried with a real AI yet.
 
+### Auto photos (build 13)
+- A mode of its own, "Auto". Choose Fireworks or People, start, and stop with the big button. A red card and "Auto photos is on" say so. It ends by itself after 30 minutes, or when the app is left. The screen stays on.
+- **Fireworks:** the live picture is watched for light jumping up in the dark (`BurstWatch`). Then three photos in a row, and the best stays: a coloured burst that reaches far over a black sky, not burnt white. One fixed light: ISO 200 and 1/30 s in the hand, ISO 100 and 1/8 s on a stand, focus far away. Phones without manual controls get two stops less light. These photos are never merged, cleaned, softened or brightened; the sky is made black by a curve.
+- **People:** about one photo a second while somebody is seen and the phone is fairly still. Blurred ones, closed eyes and repeats go.
+- At most 15 photos of fireworks or 20 of people stay, "Not saved yet": the user chooses. What something better replaced is deleted at once.
+- **Heat:** nothing is merged or cleaned while it runs, and a warm phone takes one photo instead of three, every 4 seconds. **Neither real fireworks nor 15 minutes on a real phone were tried.**
+
 ### Decided for build 12
 - **A photo with much grain never goes out uncleaned.** Where merging costs detail, only that part is taken from the first photo alone (`Merge.hold`). If cleaning costs detail, it is done again more softly. Leaving the light uncleaned is only allowed for photos with little grain.
 - **A new cleaner for the light** (`Clean.alike`): on five sizes of grain, each place takes the mean of those near it that look the same. Single dark dots are pulled to what is around them. Colour is cleaned as before.

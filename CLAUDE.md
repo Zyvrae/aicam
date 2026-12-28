@@ -69,6 +69,7 @@ design/study/   drawn reference for the viewfinder. Not app code
 - **Deleting is instant:** hide first, clean up behind. Nothing the user waits for may queue behind photo work (`Turns`).
 - Every feature reads `DeviceCapabilities`. Unsupported modes and lenses are not shown, not greyed out.
 - **Little light:** up to 8 photos in at most 2.5 s, with "Hold still". Otherwise all are taken within a second.
+- **Photos of fireworks** (`Note.sparks`) are never merged, cleaned, softened or brightened, and Auto photos runs no heavy work while it is on.
 - **A photo with much grain is never handed back uncleaned.** A check that fails means softer cleaning, or less merging in that place.
 - **Grain is cleaned before sharpening,** by our own arithmetic. No AI touches a photo's pixels. The order is merge, clean, light and colour, Look, sharpen.
 - **A photo is on disk before it is worked on,** so closing the app loses nothing.

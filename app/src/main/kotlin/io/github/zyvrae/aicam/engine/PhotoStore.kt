@@ -46,7 +46,12 @@ data class Note(
     val work: String? = null,
     /** Taken in little light, with many photos. */
     val dark: Boolean = false,
-)
+    /** What "Auto photos" was waiting for when it took this one: "Fireworks" or "People". */
+    val party: String? = null,
+) {
+    /** Sparks on a black sky: never merged, cleaned or brightened. */
+    val sparks get() = party == "Fireworks"
+}
 
 /** A photo we took, with its untouched original in the app's own storage. */
 data class Frame(

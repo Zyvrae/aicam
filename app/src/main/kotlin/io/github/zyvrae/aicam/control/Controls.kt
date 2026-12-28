@@ -123,7 +123,7 @@ fun Pill(text: String, icon: Icon?, onClick: () -> Unit, modifier: Modifier = Mo
         }
     }
 
-enum class ShutterLook { Photo, CoachReady, Video, Recording }
+enum class ShutterLook { Photo, CoachReady, Video, Recording, Start, Stop }
 
 /** A white disc in a ring of dots. The dots fill with orchid when the coach says the shot is ready. */
 @Composable
@@ -142,15 +142,17 @@ fun Shutter(
         ShutterLook.Video -> "Start recording"
         ShutterLook.CoachReady -> "Take photo, the shot is ready"
         ShutterLook.Photo -> "Take photo"
+        ShutterLook.Start -> "Start Auto photos"
+        ShutterLook.Stop -> "Stop Auto photos"
     }
     Press(label, { haptics.play(Feel.Shutter); onClick() }, modifier.size(size), give = .93f, atOnce = true) {
         Canvas(Modifier.fillMaxSize()) {
             val r = this.size.minDimension / 2
             val ring = r - 4.dp.toPx()
-            if (look == ShutterLook.Recording) {
+            if (look == ShutterLook.Recording || look == ShutterLook.Stop) {
                 drawCircle(Ink.White, ring - 1.dp.toPx(), style = Stroke(3.dp.toPx()))
                 stop.rewind()
-                stop.addSquircle(Rect(center, 13.dp.toPx()), 8.dp.toPx())
+                (if (look == ShutterLook.Stop) 22.dp else 13.dp).toPx().let { stop.addSquircle(Rect(center, it), it * .6f) }
                 drawPath(stop, Ink.Ember)
                 return@Canvas
             }

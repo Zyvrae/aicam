@@ -1,5 +1,6 @@
 package io.github.zyvrae.aicam.screen.finder
 
+import io.github.zyvrae.aicam.coach.Party
 import androidx.compose.foundation.Canvas
 import io.github.zyvrae.aicam.design.Icon
 import io.github.zyvrae.aicam.control.RoundButton
@@ -152,6 +153,7 @@ fun LiveView(state: FinderState, image: ImageBitmap, onTurnOn: (() -> Unit)?, mo
                 !shown -> null
                 state.said != null -> state.said
                 state.recording -> if (small) "Not saved" else "Video is not saved yet"
+                state.mode == Mode.Auto -> if (state.partyOn) "Auto photos is on" else if (state.party == Party.Fireworks) "Point at the sky, then start" else "Point at the people, then start"
                 state.mode == Mode.Portrait -> "Blur comes later"
                 state.mode == Mode.Night -> if (state.camera?.enhanced != null) "Your phone's night mode is on" else "Merges several photos. Hold still"
                 else -> null

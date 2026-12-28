@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.min
 import io.github.zyvrae.aicam.coach.CoachPhase
+import io.github.zyvrae.aicam.coach.Party
 import io.github.zyvrae.aicam.coach.StepCloser
 import io.github.zyvrae.aicam.control.Chip
 import io.github.zyvrae.aicam.control.Closeness
@@ -250,6 +251,12 @@ private fun Modifier.glass() = clip(remember { Squircle(24.dp) }).background(Col
 /** The recording clock and the scripted level. Both stop with the recording. */
 @Composable
 private fun Clocks(state: FinderState) {
+    if (state.partyOn) {
+        LaunchedEffect(state) { while (true) { delay(1000); state.tick() } }
+        // The screen going dark would end it.
+        val view = androidx.compose.ui.platform.LocalView.current
+        androidx.compose.runtime.DisposableEffect(view) { view.keepScreenOn = true; onDispose { view.keepScreenOn = false } }
+    }
     if (!state.recording || state.paused) return
     LaunchedEffect(state) { while (true) { delay(1000); state.tick() } }
     LaunchedEffect(state) {
@@ -291,10 +298,12 @@ private fun CameraSettings(state: FinderState) {
 @Composable
 private fun OptionsLine(state: FinderState, vertical: Boolean, modifier: Modifier) {
     val parts = buildList<@Composable () -> Unit> {
-        if (state.live && state.capabilities.hasFlash) add {
+        if (state.live && state.capabilities.hasFlash && state.mode != Mode.Auto) add {
             Press(if (state.torch) "Turn the light off" else "Turn the light on", { state.torch = !state.torch }) { Glyph(if (state.torch) Icon.Flash else Icon.FlashOff) }
         }
-        if (state.recording) {
+        if (state.partyOn) {
+            // Nothing to change now. The sign is on the picture.
+        } else if (state.recording) {
             if (!vertical) add {
                 Row(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
                     Canvas(Modifier.size(8.dp)) { drawCircle(Ink.Ember) }
@@ -304,7 +313,7 @@ private fun OptionsLine(state: FinderState, vertical: Boolean, modifier: Modifie
             // Balances the light button, so the words sit in the middle.
             if (!vertical) add { Spacer(Modifier.size(48.dp)) }
         } else {
-            if (state.mode != Mode.Video) add {
+            if (state.mode != Mode.Video && state.mode != Mode.Auto) add {
                 val times = listOf(0, 3, 5, 10)
                 Press(if (state.timer == 0) "Timer off" else "Timer, ${state.timer} seconds", { state.timer = times[(times.indexOf(state.timer) + 1) % 4] }) {
                     if (state.timer == 0) Glyph(Icon.Timer) else Words("${state.timer} s", Type.Label, maxLines = 1)
@@ -362,7 +371,7 @@ private fun Tray(state: FinderState, onDebug: (() -> Unit)?) = FlowRow(
 @Composable
 private fun ModeStrip(state: FinderState) {
     // The strip keeps its place while recording, so nothing jumps.
-    if (state.recording) Box(Modifier.fillMaxWidth().height(Strip).dotGrid())
+    if (state.recording || state.partyOn) Box(Modifier.fillMaxWidth().height(Strip).dotGrid())
     else PeekStrip(state.modes, state.mode, Mode::title, state::choose, Modifier.dotGrid())
 }
 
@@ -375,6 +384,7 @@ private fun ControlCard(
             Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
                 when {
                     state.recording -> RecordingInfo(state)
+                    state.mode == Mode.Auto -> PartyInfo(state)
                     state.coach.active -> CoachInfo(state)
                     state.mode == Mode.Pro -> ProInfo(state)
                     else -> ZoomInfo(state)
@@ -393,9 +403,10 @@ private fun ControlCard(
             }
             if (stacked && !state.recording && state.mode.coached) { coachButton(Modifier.fillMaxWidth()); Spacer(Modifier.height(4.dp)) }
             Box(Modifier.fillMaxWidth()) {
-                val shutter = if (narrow) 76.dp else 84.dp
+                val shutter = if (state.partyOn) 92.dp else if (narrow) 76.dp else 84.dp
                 val look = when {
                     state.recording -> ShutterLook.Recording
+                    state.mode == Mode.Auto -> if (state.partyOn) ShutterLook.Stop else ShutterLook.Start
                     state.mode == Mode.Video -> ShutterLook.Video
                     state.coach.phase == CoachPhase.Ready -> ShutterLook.CoachReady
                     else -> ShutterLook.Photo
@@ -538,6 +549,21 @@ private fun CoachInfo(state: FinderState) = Column(horizontalAlignment = Alignme
     if (phase.aligning && !big) Closeness(state::closeness, Modifier.padding(top = 6.dp))
     // The coach has done its part. From here the zoom is the user's again.
     if (phase == CoachPhase.Ready && !big && under == null) Ring(state.zoom, Modifier.padding(top = 6.dp))
+}
+
+/** Before: what to wait for. While it is on: for how long, and how many good ones there are. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PartyInfo(state: FinderState) = Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    if (state.partyOn) {
+        val m = state.seconds / 60; val s = state.seconds % 60
+        DotNumber("%02d:%02d".format(m, s), "On for $m minutes $s seconds", pitch = 5.dp)
+        Words(if (state.picked == 0) "Waiting for a good moment" else if (state.picked == 1) "1 good photo so far" else "${state.picked} good photos so far", Type.Selected, Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite })
+        if (state.warm) Words("Phone is warm, taking fewer", Type.Body, Modifier.padding(top = 2.dp), Ink.Muted)
+    } else Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+        Party.entries.forEach { p -> Chip(p.title, state.party == p, { state.choose(p) }) }
+        if (state.party == Party.Fireworks) Chip("On a stand", state.stand, { state.stand = !state.stand })
+    }
 }
 
 @Composable

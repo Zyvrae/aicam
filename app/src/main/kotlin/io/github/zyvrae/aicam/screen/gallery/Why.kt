@@ -39,7 +39,7 @@ fun why(f: Frame): List<Pair<String, String>> = buildList {
     val n = f.note
     // An AI service can find the subject and this phone the framing round it.
     val framed = listOfNotNull(n.service?.let { Services[it] ?: it }, "this phone".takeIf { n.phone }).joinToString(" and ").ifEmpty { null }
-    add("Taken by" to if (n.byItself) "The auto shutter" else "You")
+    add("Taken by" to if (n.party != null) "Auto photos, ${n.party.lowercase()}" else if (n.byItself) "The auto shutter" else "You")
     add("Framed by" to (framed?.replaceFirstChar(Char::uppercase) ?: "You"))
     n.idea?.let { add("Idea" to it) }
     n.reason?.let { add("Reason" to it) }

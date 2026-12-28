@@ -386,11 +386,47 @@ class FinderTest {
 
     @Test fun `only what the phone has is shown`() {
         open(camera = StillCamera(capabilities = DeviceCapabilities.Budget.copy(hasFront = false, hasFlash = false)))
-        assertEquals(listOf(Mode.Photo, Mode.Video), state.modes)
+        assertEquals(listOf(Mode.Photo, Mode.Auto, Mode.Video), state.modes)
         listOf("Switch camera", "Turn the light on", "Look, none").forEach { compose.onNodeWithContentDescription(it).assertDoesNotExist() }
         compose.runOnIdle { state.use(DeviceCapabilities.Everything) }
         compose.waitForIdle()
         assertEquals(Mode.entries.toList(), state.modes)
+    }
+
+    @Test fun `auto photos of fireworks takes bursts, keeps the best and cleans nothing`() {
+        val w = 300; val h = 400
+        fun sky(size: Int) = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).apply {
+            eraseColor(0xFF080808.toInt())
+            val c = android.graphics.Canvas(this); val p = android.graphics.Paint().apply { color = 0xFFFF6030.toInt(); strokeWidth = 2f }
+            for (k in 0 until 40) { val a = k * 6.283 / 40; c.drawLine(150f, 160f, 150 + (Math.cos(a) * size).toFloat(), 160 + (Math.sin(a) * size).toFloat(), p) }
+        }
+        val camera = StillCamera(own = sky(130)); camera.dim = true; val store = StillStore()
+        open(camera = camera, store = store)
+        compose.runOnIdle { state.choose(Mode.Auto) }; compose.waitForIdle()
+        assertEquals("until it starts the user can see to aim", null, camera.lastManual.iso)
+        compose.onNodeWithContentDescription("Start Auto photos").performClick(); compose.waitForIdle()
+        assertTrue(state.partyOn); assertEquals("low ISO, one shutter, far focus", Triple(200, 1_000_000_000L / 30, 0f), camera.lastManual.let { Triple(it.iso, it.shutterNs, it.focus) })
+        compose.onNodeWithContentDescription("Stop Auto photos").assertExists()
+        fun light(v: Int) { compose.runOnIdle { camera.watcher!!(io.github.zyvrae.aicam.engine.LumaGrid(48, 64).apply { for (i in cells.indices) cells[i] = (if (i % 6 == 0) v else 8).toByte() }) }; compose.mainClock.advanceTimeBy(80); compose.waitForIdle() }
+        fun until(what: () -> Boolean) = compose.waitUntil(10_000) { compose.mainClock.advanceTimeBy(50); what() }
+        compose.mainClock.advanceTimeBy(1_000)
+        repeat(20) { light(8) }
+        assertEquals("nothing happens in a dark sky", 0, camera.shots)
+        light(120); light(220)
+        until { state.picked == 1 }
+        assertEquals("three in a row", 3, camera.shots); assertEquals("one of them stays", 1, store.kept.size)
+        val f = store.kept.values.single()
+        assertTrue(f.note.byItself && f.note.sparks && !f.note.dark && store.beside.isEmpty())
+        assertEquals("nothing is saved unasked", 0, store.photos.size)
+        compose.onNodeWithContentDescription("Stop Auto photos").performClick()
+        until { state.said != null }
+        assertEquals("1 photo waits in your photos", state.said); assertEquals(null, camera.watcher); assertEquals("the camera decides again", null, camera.lastManual.iso)
+        assertEquals("never merged or cleaned", emptyList<String>(), store.finished)
+    }
+
+    @Test fun `leaving the app ends auto photos`() {
+        open(camera = StillCamera()); compose.runOnIdle { state.choose(Mode.Auto) }; compose.runOnIdle { state.press() }; compose.waitForIdle()
+        assertTrue(state.partyOn); compose.runOnIdle { state.away() }; assertEquals(false, state.partyOn)
     }
 
     @Test fun `losing a mode falls back to photo`() {
@@ -1067,7 +1103,8 @@ class FinderTest {
         Preset.entries.forEach { preset ->
             show(preset)
             val clickable = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick)).fetchSemanticsNodes()
-            assertTrue(clickable.size >= 3)
+            // While Auto photos is on there is only the button that stops it, and the photos.
+            assertTrue(clickable.size >= if (preset == Preset.Party) 1 else 3)
             clickable.forEach {
                 val min = with(it.layoutInfo.density) { 48.dp.roundToPx() } - 1
                 assertTrue("$preset ${it.config} ${it.size}", it.size.width >= min && it.size.height >= min)

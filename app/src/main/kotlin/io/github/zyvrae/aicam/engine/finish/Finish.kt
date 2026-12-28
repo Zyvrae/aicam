@@ -49,9 +49,11 @@ class Recipe internal constructor(
     internal val base: Base,
     /** It was cleaned before, all scales of grain at once. Then nothing is softened here, and only what stands well out of the last grain is an edge. */
     private val clean: Boolean = false,
+    /** Fireworks: nothing may be softened, sharpened or lifted. */
+    private val sparks: Boolean = false,
 ) {
     /** The same decisions for the same photo in another size, where grain and edges are not the same. */
-    fun with(grain: Float, crisp: Float, clean: Boolean = false, strain: Float = 0f) = Finish.noise(grain).let { n -> Recipe(grain, if (clean) 0f else n, exposure, shadows, highlights, red, blue, black, contrast, colour, Finish.sharpen(crisp, n) * Finish.calm(strain), base, clean) }
+    fun with(grain: Float, crisp: Float, clean: Boolean = false, strain: Float = 0f) = if (sparks) this else Finish.noise(grain).let { n -> Recipe(grain, if (clean) 0f else n, exposure, shadows, highlights, red, blue, black, contrast, colour, Finish.sharpen(crisp, n) * Finish.calm(strain), base, clean) }
 
     /** How much edges are sharpened, and which differences are too small to be edges. */
     fun edges(edit: Edit) = Edges(sharpen * edit.auto.coerceIn(0f, 1f), maxOf(grain, .6f) / 255f * if (clean) 2f else 1.1f - .6f * noise * edit.auto.coerceIn(0f, 1f))
@@ -168,6 +170,13 @@ object Finish {
         val colour = if (grey) 0f else ((.42f - vivid) * .55f + .05f).coerceIn(.03f, .2f) * (if (people) .65f else 1f)
         val noise = noise(grain)
         return Recipe(grain, noise, ev, shadows, highlights, red, blue, black, contrast, colour, sharpen(crisp, noise), base(y, w, h))
+    }
+
+    /** For fireworks: the sky black, the colours strong, and every spark as it was. */
+    fun sparks(small: Pixels): Recipe {
+        val all = IntArray(small.width * small.height).also { small.read(0, small.height, it) }
+        val sky = FloatArray(all.size) { luma(all[it]) / 255f }.apply { sort() }[all.size / 2]
+        return Recipe(0f, 0f, 0f, 0f, 0f, 1f, 1f, (sky * 1.1f).coerceIn(.01f, .09f), .06f, .16f, 0f, study(small, 0f, 0f).base, clean = true, sparks = true)
     }
 
     /** Grain of one photo by the root of how many were merged, in steps of 255, that may be brightened as much as the scene asks for. */

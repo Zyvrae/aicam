@@ -21,6 +21,15 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import io.github.zyvrae.aicam.engine.finish.Merge
+import io.github.zyvrae.aicam.engine.live.glance
+import io.github.zyvrae.aicam.engine.LumaGrid
+import io.github.zyvrae.aicam.coach.fireworks
+import io.github.zyvrae.aicam.coach.PeoplePick
+import io.github.zyvrae.aicam.coach.Party
+import io.github.zyvrae.aicam.coach.Pick
+import io.github.zyvrae.aicam.coach.Best
+import io.github.zyvrae.aicam.coach.BurstWatch
 import io.github.zyvrae.aicam.coach.CoachEvent
 import io.github.zyvrae.aicam.coach.Command
 import io.github.zyvrae.aicam.coach.LongestWish
@@ -88,11 +97,11 @@ import io.github.zyvrae.aicam.engine.Shown
 import io.github.zyvrae.aicam.engine.Shapes
 import io.github.zyvrae.aicam.engine.Shape
 import io.github.zyvrae.aicam.engine.Times
-import io.github.zyvrae.aicam.engine.Source
 import io.github.zyvrae.aicam.engine.fake.SampleScene
 import io.github.zyvrae.aicam.engine.fake.SceneHeight
 import io.github.zyvrae.aicam.engine.fake.SceneWidth
 import io.github.zyvrae.aicam.engine.fake.ScriptedCoach
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -118,12 +127,14 @@ import kotlin.math.sqrt
 import kotlin.math.tan
 
 enum class Mode(val title: String) {
-    Night("Night"), Portrait("Portrait"), Photo("Photo"), Video("Video"), Pro("Pro");
+    Night("Night"), Portrait("Portrait"), Photo("Photo"), /** "Auto photos": good moments by themselves. */ Auto("Auto"), Video("Video"), Pro("Pro");
 
     val coached get() = this == Photo || this == Night
 }
 
 private const val HoldStill = "Hold still"
+/** Auto photos ends by itself after this. */
+private const val PartyMs = 30 * 60_000L
 
 /** [portrait] is width over height with the phone upright. */
 enum class Ratio(val title: String, val portrait: Float) { Classic("3:4", 3f / 4), Tall("9:16", 9f / 16), Square("1:1", 1f), /** The whole screen, whatever its shape is. The view's own size says which. */ Full("Full", 9f / 20) }
@@ -168,7 +179,7 @@ const val Mono = "Pepper"
 data class FocusPoint(val at: Offset, val locked: Boolean, val step: Int = 0)
 
 /** The states the user signs off, and the ones the debug tools can jump to. */
-enum class Preset { Idle, Scanning, Guiding, Almost, Merged, Ready, Lost, NothingFound, Offline, LimitReached, Failed, TimedOut, SlowDown, SwitchedOff, AlreadyGood, FirstUse, Recording, Night, Portrait, Pro }
+enum class Preset { Idle, Scanning, Guiding, Almost, Merged, Ready, Lost, NothingFound, Offline, LimitReached, Failed, TimedOut, SlowDown, SwitchedOff, AlreadyGood, FirstUse, Recording, Night, Portrait, Pro, Party }
 
 /** The camera needs a moment to arrive at a new zoom. A picture before that shows something else. */
 private const val ZoomSettlesMs = 250L
@@ -371,6 +382,8 @@ class FinderState(
                 Mode.Night -> c.night
                 Mode.Portrait -> c.portrait
                 Mode.Pro -> c.manual.any
+                // It needs a real camera.
+                Mode.Auto -> live
                 else -> true
             }
         }
@@ -378,7 +391,7 @@ class FinderState(
 
     val glow by derivedStateOf {
         when {
-            recording -> Glow.Ember
+            recording || partyOn -> Glow.Ember
             coach.active && !coach.phase.message -> Glow.Orchid
             mode == Mode.Video || mode == Mode.Pro -> Glow.Indigo
             else -> Glow.Graphite
@@ -388,13 +401,15 @@ class FinderState(
     /** What the camera should be set to now. */
     val manual: Manual get() = when (mode) {
         Mode.Pro -> pro.manual
+        // The camera would make a black sky grey and burn the burst. One fixed light, and the focus far away.
+        Mode.Auto -> if (partyOn && party == Party.Fireworks) sparkLight() else Manual(steadyPhoto = steadyLens.takeIf { capabilities.steadyPhoto })
         Mode.Video -> Manual(frameRate = if (sixty && 60 in capabilities.frameRates) 60 else 30, steady = steady && capabilities.steadyVideo)
         else -> Manual(steadyPhoto = steadyLens.takeIf { capabilities.steadyPhoto })
     }
-    val exposureStep: Int get() = focus?.step ?: if (mode == Mode.Pro) pro.exposureStep else lift
+    val exposureStep: Int get() = focus?.step ?: if (partyOn && party == Party.Fireworks) { if (sparkLight().exposure) 0 else -(2 / capabilities.manual.exposureStep.coerceAtLeast(.05f)).roundToInt().coerceAtMost(capabilities.manual.exposureSteps) } else if (mode == Mode.Pro) pro.exposureStep else lift
 
     /** Faces matter in these modes, while the camera is what the user looks at. */
-    val seesPeople by derivedStateOf { live && camera?.status == CameraStatus.Running && (mode.coached || mode == Mode.Portrait) && !viewing && !settings && review == null && talk == null }
+    val seesPeople by derivedStateOf { live && camera?.status == CameraStatus.Running && (mode.coached || mode == Mode.Portrait || mode == Mode.Auto && party == Party.People) && !viewing && !settings && review == null && talk == null }
     /** The phone's movement counts: something in the scene is being followed. */
     val watching by derivedStateOf { coach.active && !coach.phase.message || live && (anyone || spot != null || autoShutter && taken != null) }
     /** The photo may be taken by itself as soon as the phone is held still. */
@@ -1027,6 +1042,7 @@ class FinderState(
 
     /** The shutter always works, whatever the coach is doing. */
     fun press() {
+        if (mode == Mode.Auto) { if (partyOn) stopParty() else startParty(); return }
         if (mode == Mode.Video) { if (recording) stopRecording() else startRecording(); return }
         if (countdown > 0) { timerJob?.cancel(); countdown = 0; return }
         if (timer == 0) { take(); return }
@@ -1195,7 +1211,7 @@ class FinderState(
     }
 
     /** Goes on with what was left undone when the app was closed. */
-    private fun goOn(all: List<Frame>) = all.filter { (it.raw || it.interrupted) && it.id !in working && it.id !in saving }.reversed().forEach { f ->
+    private fun goOn(all: List<Frame>) = if (partyOn) Unit else all.filter { (it.raw || it.interrupted) && it.id !in working && it.id !in saving }.reversed().forEach { f ->
         val done = Job(); working[f.id] = done
         doing[f.id] = scope.launch {
             try { shaped(f); if (f.raw) finish(f.id, shot?.takeIf { it.frame?.id == f.id }) } finally { working -= f.id; doing -= f.id; done.complete() }
@@ -1666,6 +1682,100 @@ class FinderState(
         }
     }
 
+    /** What "Auto photos" waits for, and whether the phone stands by itself. */
+    var party by mutableStateOf(Party.Fireworks); private set
+    var stand by mutableStateOf(false)
+    var partyOn by mutableStateOf(false); private set
+    /** How many good ones it holds now. */
+    var picked by mutableIntStateOf(0); private set
+    /** The phone is warm, so fewer are taken. */
+    var warm by mutableStateOf(false); private set
+    private var partyJob: Job? = null
+    fun choose(next: Party) { if (partyOn || next == party) return; blind(); party = next }
+
+    /** ISO low and the same shutter all the time. Null values leave it to the camera, on phones that allow nothing else. */
+    private fun sparkLight(): Manual {
+        val can = capabilities.manual; val iso = can.iso; val shutter = can.shutterNs
+        val far = 0f.takeIf { can.nearestFocus != null }
+        val lens = if (stand) false.takeIf { capabilities.steadyPhoto } else steadyLens.takeIf { capabilities.steadyPhoto }
+        return if (iso == null || shutter == null) Manual(focus = far, steadyPhoto = lens)
+        else Manual((if (stand) 100 else 200).coerceIn(iso), (1_000_000_000L / if (stand) 8 else 30).coerceIn(shutter), far, steadyPhoto = lens)
+    }
+
+    private fun startParty() {
+        val cam = camera ?: return; val from = store ?: return
+        if (partyOn || !live || cam.status != CameraStatus.Running) return
+        hush(); tray = false; review = null; torch = false; unfocus()
+        seconds = 0; picked = 0; warm = false; partyOn = true
+        val kind = party; val shape = aspect; val begin = now()
+        val watch = BurstWatch(); val flash = Channel<Unit>(Channel.CONFLATED)
+        val before = cam.watcher
+        val ear = { g: LumaGrid -> before?.invoke(g); if (watch.see(g, now())) flash.trySend(Unit); Unit }
+        if (kind == Party.Fireworks) cam.watcher = ear
+        partyJob = scope.launch {
+            val best = Best(if (kind == Party.Fireworks) 15 else 20); val people = PeoplePick(); var group = 0
+            try {
+                // The new light first, or it would be taken for a burst.
+                delay(700)
+                if (kind == Party.Fireworks) { watch.rest(now(), 0); flash.tryReceive() }
+                while (partyOn && now() - begin < PartyMs) {
+                    warm = !cam.strong
+                    if (kind == Party.Fireworks) { if (withTimeoutOrNull(1_000) { flash.receive() } == null) continue }
+                    else {
+                        delay(if (warm) 2_500 else 900)
+                        // Somebody is there, and the phone is held fairly still.
+                        if (faces.isEmpty() || speed > .5f) continue
+                    }
+                    if (!partyOn) break
+                    group++
+                    val rated = score?.takeIf { now() - scoreAt < 1_000 }?.total
+                    shooting = true
+                    // A burst opens within a second or so: several in a row, and the best stays.
+                    val films = ArrayList<Film>()
+                    try { for (i in 0 until if (kind == Party.People || warm) 1 else 3) { films += cam.shoot() ?: break; if (!partyOn) break } } finally { shooting = taking > 0 }
+                    watch.rest(now(), if (warm) 4_000 else 300)
+                    flash.tryReceive()
+                    val dark = cam.dim
+                    val picks = withContext(Dispatchers.Default) { films.map { f -> pick(f, kind, people, rated, group) } }
+                    val at = picks.indices.maxByOrNull { picks[it].score } ?: continue
+                    val p = picks[at]
+                    if (p.score <= 0 || !best.wants(p)) continue
+                    val film = films[at]
+                    val known = film.from?.let { shapes.known(it, shape <= 1f) }
+                    if (known != null) film.stretch = known.stretch
+                    val note = noted(true, null).copy(shape = known, upright = shape <= 1f, dark = kind == Party.People && dark, party = kind.title)
+                    val got = from.keep(film, shape, Edit(), note)
+                    if (got !is Keep) { trouble = Trouble((got as NoKeep).reason, null); break }
+                    frames = listOf(got.frame) + frames
+                    best.put(Pick(got.frame.id, p.score, p.view, p.group)).forEach { id -> frames.firstOrNull { it.id == id && it.saved == null }?.let(::drop) }
+                    picked = best.size
+                }
+            } finally {
+                if (cam.watcher === ear) cam.watcher = before
+                partyOn = false
+            }
+            // Nothing heavy ran until now, which kept the phone cool.
+            val top = best.top?.let { t -> frames.firstOrNull { it.id == t.id } }
+            if (top != null) from.show(top, ThumbSide)?.let { b -> shot = Shot((shot?.number ?: 0) + 1, b.asImageBitmap(), null, Kept.Waiting).also { it.frame = top } }
+            say(when (best.size) { 0 -> "No good moment this time"; 1 -> "1 photo waits in your photos"; else -> "${best.size} photos wait in your photos" }, 5_000)
+            goOn(frames)
+        }
+    }
+    /** Ends after the photo that is being taken. */
+    fun stopParty() { partyOn = false }
+
+    /** Looks at one photo, in a small copy and only in memory. */
+    private suspend fun pick(f: Film, kind: Party, people: PeoplePick, rated: Int?, group: Int): Pick {
+        val b = glance(f.jpeg) ?: return Pick("", 0f, null, group)
+        val up = if (f.turn == 0) b else Bitmap.createBitmap(b, 0, 0, b.width, b.height, android.graphics.Matrix().apply { postRotate(f.turn.toFloat()) }, false)
+        val p = BitmapPixels(up)
+        return if (kind == Party.Fireworks) Pick("", fireworks(p), null, group)
+        else Pick("", people.score(lookFor(up).orEmpty(), Merge.sharpness(p), rated), SameView.of(p), group)
+    }
+
+    /** A photo of its own that something better took the place of. The user never saw it. */
+    private fun drop(f: Frame) { gone += f.id; frames = frames.filter { it.id != f.id }; scope.launch { store?.forget(f) } }
+
     private fun startRecording() { seconds = 0; paused = false; tray = false; recording = true }
     private fun stopRecording() { recording = false; paused = false }
     fun tick() { seconds++ }
@@ -1676,7 +1786,7 @@ class FinderState(
         timerJob?.cancel(); countdown = 0
         if (coach.active) cancelCoach()
         stopRecording()
-        unfocus()
+        unfocus(); stopParty()
         val before = mode
         mode = next
         // Faces look better from a step back, so portrait starts at 2x where the phone can.
@@ -1688,7 +1798,7 @@ class FinderState(
     /** The screen went away. Nothing may keep running, and a coach that missed the movement would point the wrong way. */
     fun away() {
         timerJob?.cancel(); countdown = 0
-        stopRecording()
+        stopRecording(); stopParty()
         torch = false
         unfocus()
         closeTalk()
@@ -1697,6 +1807,7 @@ class FinderState(
     }
 
     fun flip() {
+        stopParty()
         blind()
         if (coach.active) cancelCoach()
         unfocus()
@@ -1750,6 +1861,7 @@ class FinderState(
             Preset.Recording -> { mode = Mode.Video; recording = true; seconds = 12 }
             Preset.Night -> mode = Mode.Night
             Preset.Portrait -> mode = Mode.Portrait
+            Preset.Party -> { mode = Mode.Auto; partyOn = true; seconds = 754; picked = 7 }
             Preset.Pro -> mode = Mode.Pro
         }
     }

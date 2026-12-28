@@ -62,8 +62,8 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
         val draft = at("new-$id").apply { if (!mkdirs()) throw IOException("no folder") }
         try {
             File(draft, "original.jpg").writeBytes(film.jpeg)
-            val frame = Frame(id, edit, note, raw = true)
-            File(draft, About).writeText(JSONObject().put("turn", film.turn).put("mirror", film.mirror).put("aspect", aspect.toDouble()).put("stretch", film.stretch.toDouble()).put("raw", true).put("frame", write(frame)).toString())
+            val frame = Frame(id, edit, note, raw = !note.sparks)
+            File(draft, About).writeText(JSONObject().put("turn", film.turn).put("mirror", film.mirror).put("aspect", aspect.toDouble()).put("stretch", film.stretch.toDouble()).put("raw", frame.raw).put("frame", write(frame)).toString())
             if (!draft.renameTo(at(id))) throw IOException("not moved")
             return frame
         } catch (e: Exception) { draft.deleteRecursively(); throw e }
@@ -274,7 +274,8 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
         val k = 400f / maxOf(picture.width, picture.height)
         val small = Bitmap.createScaledBitmap(picture, (picture.width * k).toInt().coerceAtLeast(8), (picture.height * k).toInt().coerceAtLeast(8), true)
         val sight = LookBook.sight(BitmapPixels(small), people.isNotEmpty())
-        return Finish.study(BitmapPixels(small), 0f, 0f, people, left ?: 0f, strain(id)).also { synchronized(judged) { judged[id] = it }; synchronized(sights) { sights[id] = sight } }
+        val sparks = about(id).optJSONObject("frame")?.optJSONObject("note")?.optString("party") == "Fireworks"
+        return (if (sparks) Finish.sparks(BitmapPixels(small)) else Finish.study(BitmapPixels(small), 0f, 0f, people, left ?: 0f, strain(id))).also { synchronized(judged) { judged[id] = it }; synchronized(sights) { sights[id] = sight } }
     }
     private val sights = object : LinkedHashMap<String, Sight>(16, .75f, true) { override fun removeEldestEntry(eldest: Map.Entry<String, Sight>) = size > 12 }
 
@@ -363,7 +364,7 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
         private fun write(f: Frame): JSONObject {
             val n = f.note
             val note = JSONObject().put("byItself", n.byItself).putOpt("service", n.service).put("phone", n.phone).putOpt("idea", n.idea).putOpt("reason", n.reason)
-                .putOpt("score", n.score).put("parts", pairs(n.parts)).putOpt("wish", n.wish).putOpt("scene", n.scene).put("upright", n.upright).put("dark", n.dark).putOpt("mood", n.mood).put("zoom", n.zoom.toDouble()).putOpt("lens", n.lens).putOpt("way", n.way).put("outOf", n.outOf).put("merged", n.merged)
+                .putOpt("score", n.score).put("parts", pairs(n.parts)).putOpt("wish", n.wish).putOpt("scene", n.scene).put("upright", n.upright).put("dark", n.dark).putOpt("party", n.party).putOpt("mood", n.mood).put("zoom", n.zoom.toDouble()).putOpt("lens", n.lens).putOpt("way", n.way).put("outOf", n.outOf).put("merged", n.merged)
                 .putOpt("shape", n.shape?.let { s -> JSONObject().put("stretch", s.stretch.toDouble()).putOpt("measured", s.measured?.toDouble()).put("remembered", s.remembered).putOpt("sizes", s.sizes).putOpt("from", s.from).put("waits", s.waits).put("chosen", s.chosen) })
             return JSONObject().put("edit", write(f.edit)).put("note", note).putOpt("saved", f.saved?.toString()).putOpt("savedEdit", f.savedEdit?.let(::write))
                 .put("width", f.width).put("height", f.height).put("steps", pairs(f.steps))
@@ -394,7 +395,7 @@ class Roll(private val folder: File, private val table: (String?) -> Cube?, priv
                     n.getBoolean("byItself"), n.text("service"), n.getBoolean("phone"), n.text("idea"), n.text("reason"), if (n.isNull("score")) null else n.getInt("score"),
                     n.pairs("parts").map { it.getString(0) to it.getInt(1) }, n.text("wish"), n.getDouble("zoom").toFloat(), n.text("lens"), n.text("way"), n.getInt("outOf"), n.getInt("merged"), 0, null,
                     n.optJSONObject("shape")?.let(::shape),
-                    n.text("scene"), n.text("mood"), n.optBoolean("upright", true), dark = n.optBoolean("dark"),
+                    n.text("scene"), n.text("mood"), n.optBoolean("upright", true), dark = n.optBoolean("dark"), party = n.text("party"),
                 ),
                 o.text("saved")?.let(Uri::parse), o.optJSONObject("savedEdit")?.let(::edit), o.optInt("width"), o.optInt("height"),
                 o.pairs("steps").map { it.getString(0) to it.getString(1) },
